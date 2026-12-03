@@ -25,6 +25,12 @@ use std::time::{Duration, Instant, SystemTime};
 /// ferro-usb-lock's sign that the screen is locked.
 const LOCKED: &str = "/run/ferro/usb-locked";
 
+/// There while it's watching (gone at power off: /run is in memory).
+/// Found when it starts, it was killed while on (kill -9 can't be caught,
+/// and the service comes straight back to watch what's plugged in then):
+/// that sets it off.
+const WATCHING: &str = "/run/ferro/usbkill-watching";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -377,6 +383,10 @@ fn watch() -> i32 {
     let mut base = None;
     let mut asleep = slept();
     let mut quiet_until = Instant::now();
+    // What was plugged in before sleeping, while the ports settle after.
+    let mut before_sleep: Option<Vec<ferro_usbkill::Device>> = None;
+    // Killed while it was on (and started again): set off, with its rules.
+    let mut killed = Path::new(WATCHING).exists();
     loop {
         // Stopped while watching, other than by the computer shutting down:
         // someone getting it out of the way. That sets it off.
@@ -384,6 +394,7 @@ fn watch() -> i32 {
             if base.is_some() && !shutting_down() {
                 fire(&c, "the service was stopped while it was on");
             }
+            let _ = std::fs::remove_file(WATCHING);
             note("stopped");
             return 0;
         }
@@ -405,10 +416,15 @@ fn watch() -> i32 {
                 note(&format!("rules: left out, {b}"));
             }
             base = None;
+            if killed && text.is_some() && c.enabled && (c.when == When::Always || Path::new(LOCKED).exists()) && Path::new(WATCHING).exists() {
+                fire(&c, "the service was killed while it was on");
+                killed = false;
+            }
         }
         let armed = c.enabled && (c.when == When::Always || Path::new(LOCKED).exists());
         if !armed {
             if base.take().is_some() {
+                let _ = std::fs::remove_file(WATCHING);
                 note("stopped watching");
             }
             wait(fd, 1000);
@@ -420,9 +436,20 @@ fn watch() -> i32 {
         if s > asleep + Duration::from_secs(1) {
             asleep = s;
             quiet_until = Instant::now() + Duration::from_secs(5);
+            before_sleep = base.clone();
         }
         let ports = scan(&ports_dir());
         if Instant::now() < quiet_until {
+            // The devices are numbered anew after sleep, so not judged as
+            // usual until they've settled; but one that wasn't there before
+            // sleeping, and isn't allowed, still sets it off. Sleep (a lid
+            // closed and opened) isn't a way round it.
+            if let Some(had) = &before_sleep {
+                let new = ports.iter().find(|d| !c.allowed(d) && !had.iter().any(|h| h.id == d.id && h.serial == d.serial));
+                if let (true, Some(d)) = (c.on_new, new) {
+                    fire(&c, &format!("plugged in while waking from sleep: {} ({})", d.name, d.id));
+                }
+            }
             base = Some(ports);
         } else if let Some(before) = &base {
             match judge(&c, before, &ports) {
@@ -435,7 +462,12 @@ fn watch() -> i32 {
             }
         } else {
             note(&format!("watching {} devices", ports.len()));
+            let _ = std::fs::create_dir_all("/run/ferro");
+            let _ = std::fs::write(WATCHING, b"");
             base = Some(ports);
+        }
+        if Instant::now() >= quiet_until {
+            before_sleep = None;
         }
         wait(fd, c.interval_ms);
     }
