@@ -16,6 +16,11 @@
 #                                          /Drives/NAME
 #   ferro-drive open-all                   open every remembered drive that's
 #                                          plugged in (the service, at startup)
+#   ferro-drive format DEVICE NAME         erase a USB stick or memory card
+#                                          (Files' Format...): a new empty
+#                                          filesystem of the kind it had,
+#                                          named NAME, owned by whoever asked
+#   ferro-drive label DEVICE NAME          rename one (Files' Rename...)
 #
 # The rules, here so nothing that calls this can get round them:
 # - never the disk FerroOS runs from (/, /boot, the EFI partition) or the
@@ -24,6 +29,14 @@
 # - a whole disk only (sda, nvme1n1, ...), never a partition of one;
 # - a passphrase of at least 12 characters;
 # - a name of letters, digits, spaces, - and _, at most 16 long.
+#
+#
+# Format and Rename (Files) only ever change a USB stick or memory card:
+# - a partition of one (sdb1, mmcblk0p1) or the whole stick, by that name;
+# - its disk removable or plugged in while running (the kernel says), never
+#   a fixed disk, a disc, the system's disk, or the stick FerroOS started
+#   from; not an encrypted drive, nor one in use by anything else;
+# - holding FAT, exFAT, NTFS or ext4/ext2, kept as it is.
 #
 # A remembered drive's key is a random 64-byte file in /etc/ferro/drive-keys,
 # readable by root alone, on the encrypted system disk: the drive is only as
@@ -160,7 +173,98 @@ open_remembered() {
     echo "$at"
 }
 
+NL='
+'
+OLD_IFS=$IFS
+
+# Checks DEVICE may be formatted or renamed (the rules above); sets $fs,
+# its filesystem, and $short, its disk's name.
+removable_drive() {
+    dev=$1
+    printf '%s' "$dev" | grep -Eqx '/dev/(sd[a-z]+[0-9]*|mmcblk[0-9]+(p[0-9]+)?)' ||
+        fail "$dev isn't a USB stick or memory card"
+    [ -b "$dev" ] || fail "$dev isn't plugged in"
+    kind=$(lsblk -d -n -o TYPE "$dev" 2>/dev/null)
+    case "$kind" in part | disk) ;; *) fail "$dev isn't a USB stick or memory card" ;; esac
+    short=$(lsblk -n -s -o NAME,TYPE "$dev" 2>/dev/null | awk '$2 == "disk" { sub(/^[^a-zA-Z0-9]*/, "", $1); print $1 }' | tail -n1)
+    [ -n "$short" ] || fail "can't tell which disk $dev is on"
+    system_disks | grep -qx "$short" && fail "$dev holds FerroOS itself"
+    [ "$(cat "/sys/block/$short/removable" 2>/dev/null)" = 1 ] ||
+        [ "$(lsblk -d -n -o HOTPLUG "/dev/$short" 2>/dev/null | tr -d ' ')" = 1 ] ||
+        fail "$dev is on a disk that's built in: only USB sticks and memory cards"
+    fs=$(lsblk -d -n -o FSTYPE "$dev" 2>/dev/null | tr -d ' ')
+    case "$fs" in vfat | exfat | ntfs | ext4 | ext2) ;; *) fail "$dev holds ${fs:-nothing known} (only FAT, exFAT, NTFS or ext4)" ;; esac
+    for h in /sys/class/block/"${dev#/dev/}"/holders/*; do
+        [ -e "$h" ] && fail "$dev is in use"
+    done
+    # Only the one being changed may be mounted on its disk... and only
+    # where people's drives are, never part of the system.
+    IFS=$NL
+    for m in $(lsblk -n -l -o MOUNTPOINT "$dev" 2>/dev/null); do
+        case "$m" in /media/* | /run/media/*) ;; *) fail "$dev is mounted at $m" ;; esac
+    done
+    IFS=$OLD_IFS
+}
+
+# Whether NAME will do for filesystem $fs.
+check_drive_name() {
+    case "$fs" in vfat) room=11 ;; exfat) room=15 ;; ntfs) room=32 ;; *) room=16 ;; esac
+    printf '%s' "$1" | grep -Eqx "[A-Za-z0-9 _-]{1,$room}" ||
+        fail "the name can have letters, digits, spaces, - and _, at most $room"
+}
+
+# Unmounted (it's mounted again by Files, as whoever asked), with the drive
+# watcher keeping away meanwhile.
+let_go() {
+    mkdir -p /run/ferro-drive
+    : >"/run/ferro-drive/busy-$short"
+    trap 'rm -f "/run/ferro-drive/busy-$short"' EXIT
+    sync
+    IFS=$NL
+    for m in $(lsblk -n -l -o MOUNTPOINT "$1" 2>/dev/null); do
+        umount "$m" 2>/dev/null || fail "something on it is still open: close it first"
+        rmdir "$m" 2>/dev/null
+    done
+    IFS=$OLD_IFS
+}
+
 case "${1:-}" in
+format)
+    [ $# -eq 3 ] || fail "usage: ferro-drive format DEVICE NAME"
+    removable_drive "$2"
+    check_drive_name "$3"
+    who=$(owner)
+    [ -n "$who" ] || fail "can't tell who asked (run it through pkexec)"
+    let_go "$2"
+    wipefs -q -a "$2" 2>/dev/null
+    case "$fs" in
+        vfat) mkfs.vfat -I -n "$(printf '%s' "$3" | tr '[:lower:]' '[:upper:]')" "$2" >/dev/null ;;
+        exfat) mkfs.exfat -L "$3" "$2" >/dev/null ;;
+        ntfs) mkfs.ntfs -Q -F -L "$3" "$2" >/dev/null ;;
+        ext4 | ext2)
+            # -m 0: no space held back for root; it's for files. Its top
+            # folder is whoever asked's.
+            "mkfs.$fs" -q -F -m 0 -L "$3" -E root_owner="$(id -u "$who"):$(id -g "$who")" "$2" ;;
+    esac || fail "couldn't make the new filesystem"
+    udevadm settle 2>/dev/null
+    echo "Formatted: $2"
+    ;;
+label)
+    [ $# -eq 3 ] || fail "usage: ferro-drive label DEVICE NAME"
+    removable_drive "$2"
+    check_drive_name "$3"
+    let_go "$2"
+    case "$fs" in
+        vfat) fatlabel "$2" "$(printf '%s' "$3" | tr '[:lower:]' '[:upper:]')" >/dev/null ;;
+        exfat) exfatlabel "$2" "$3" >/dev/null ;;
+        ntfs) ntfslabel "$2" "$3" >/dev/null ;;
+        ext4 | ext2) e2label "$2" "$3" ;;
+    esac || fail "couldn't rename it"
+    # The kernel and udisks read the new name.
+    udevadm trigger --action=change "$2" 2>/dev/null
+    udevadm settle 2>/dev/null
+    echo "Renamed: $2"
+    ;;
 encrypt)
     [ $# -ge 3 ] || fail "usage: ferro-drive encrypt DISK NAME [auto]"
     disk=$2
@@ -272,7 +376,7 @@ open-all)
     done
     ;;
 *)
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

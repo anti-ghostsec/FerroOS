@@ -18,6 +18,97 @@ pub struct DetectedDrive {
     pub label: String,
     pub path: PathBuf,
     pub icon: Icon,
+    /// A USB stick or memory card that can be formatted and renamed: its
+    /// device (`/dev/sdb1`) and filesystem. Not the system's disk, nor a
+    /// CD/DVD/Blu-ray, nor an encrypted drive, nor a network share.
+    pub erasable: Option<Erasable>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Erasable {
+    pub device: String,
+    pub fstype: String,
+}
+
+/// Filesystems Format and Rename know: kept as they are when formatting.
+pub const KNOWN_FS: [&str; 5] = ["vfat", "exfat", "ntfs", "ext4", "ext2"];
+
+/// The longest name each filesystem holds (FAT's is 11 characters).
+pub fn name_room(fstype: &str) -> usize {
+    match fstype {
+        "vfat" => 11,
+        "exfat" => 15,
+        "ntfs" => 32,
+        _ => 16,
+    }
+}
+
+/// Whether `name` will do as a drive's name: letters, digits, spaces, - and
+/// _, as many as its filesystem holds (`ferro-drive` checks again).
+pub fn check_drive_name(name: &str, fstype: &str) -> Result<(), String> {
+    let room = name_room(fstype);
+    if name.is_empty() {
+        return Err("Type a name for the drive.".into());
+    }
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_')) {
+        return Err("A drive's name can have letters, digits, spaces, - and _ only.".into());
+    }
+    if name.chars().count() > room {
+        return Err(format!("That name is too long: this drive holds at most {room} characters."));
+    }
+    Ok(())
+}
+
+/// The name a drive has now (its filesystem's label), or nothing.
+pub fn drive_label(device: &str) -> String {
+    std::process::Command::new("lsblk")
+        .args(["-n", "-d", "-o", "LABEL", device])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// The part of Format and Rename that needs root, `ferro-drive`, which
+/// checks again that the drive is a USB stick or memory card and not the
+/// system's: asked for through pkexec, so the administrator's password is
+/// asked first. `what` is "format" or "label". Mounted again afterwards.
+pub fn change_drive(what: &str, drive: &Erasable, name: &str) -> Result<(), String> {
+    let out = std::process::Command::new("pkexec")
+        .env("FERRO_ADMIN_FOR", if what == "format" { "Format a drive" } else { "Rename a drive" })
+        .args(["/usr/local/sbin/ferro-drive", what, &drive.device, name])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("Couldn't ask for the administrator's password: {e}"))?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        let why = said.lines().rev().find_map(|l| l.strip_prefix("ferro-drive: ")).map(str::to_owned);
+        return Err(match why {
+            Some(w) => format!("The drive wasn't changed: {w}."),
+            None if out.status.code() == Some(127) => "The drive wasn't changed: the administrator's password wasn't given.".into(),
+            None => "The drive wasn't changed.".into(),
+        });
+    }
+    // Back where it's opened from, as when it was plugged in.
+    let _ = std::process::Command::new("udisksctl").args(["mount", "--no-user-interaction", "-b", &drive.device]).output();
+    Ok(())
+}
+
+/// A removable drive's partition (or whole stick) that may be formatted and
+/// renamed: by its device name, a USB disk or memory card, not a disc.
+fn erasable(blocks: &[Block], b: &Block, removable: bool) -> Option<Erasable> {
+    let dev = b.name.strip_prefix("/dev/")?;
+    let disk_like = |n: &str, p: &str| n.strip_prefix(p).is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphanumeric()));
+    let named = disk_like(dev, "sd") || disk_like(dev, "mmcblk");
+    let top = top_disk(blocks, b);
+    (removable
+        && named
+        && matches!(b.kind.as_str(), "part" | "disk")
+        && top.kind == "disk"
+        && KNOWN_FS.contains(&b.fstype.as_str())
+        && !system_disks(blocks).contains(&top.name))
+    .then(|| Erasable { device: b.name.clone(), fstype: b.fstype.clone() })
 }
 
 /// One line of `lsblk -P`.
@@ -233,7 +324,8 @@ pub fn on_phone(path: &Path) -> bool {
 }
 
 pub fn detect_drives() -> Vec<DetectedDrive> {
-    let mut drives = vec![DetectedDrive { letter: 'C', label: "Local Disk".to_string(), path: PathBuf::from("/"), icon: icons::DRIVE }];
+    let mut drives =
+        vec![DetectedDrive { letter: 'C', label: "Local Disk".to_string(), path: PathBuf::from("/"), icon: icons::DRIVE, erasable: None }];
     let mut letters = (b'D'..=b'Z').map(char::from);
 
     let blocks = lsblk().unwrap_or_default();
@@ -248,16 +340,17 @@ pub fn detect_drives() -> Vec<DetectedDrive> {
         let removable = b.removable || top_disk(&blocks, b).removable;
         let path = PathBuf::from(&b.mountpoint);
         known.push(path.clone());
-        drives.push(DetectedDrive { letter, label: label_for(b, removable), path, icon: icons::DRIVE });
+        let erasable = erasable(&blocks, b, removable);
+        drives.push(DetectedDrive { letter, label: label_for(b, removable), path, icon: icons::DRIVE, erasable });
     }
     for (label, path) in other_mounts(&known) {
         let Some(letter) = letters.next() else { break };
-        drives.push(DetectedDrive { letter, label, path, icon: icons::DRIVE });
+        drives.push(DetectedDrive { letter, label, path, icon: icons::DRIVE, erasable: None });
     }
     if let Some(root) = phones_root() {
         for (label, path) in phone_mounts(&fs::read_to_string("/proc/mounts").unwrap_or_default(), &root) {
             let Some(letter) = letters.next() else { break };
-            drives.push(DetectedDrive { letter, label, path, icon: icons::PHONE });
+            drives.push(DetectedDrive { letter, label, path, icon: icons::PHONE, erasable: None });
         }
     }
     drives
@@ -372,6 +465,34 @@ NAME="/dev/sdc1" PKNAME="/dev/sdc" TYPE="part" FSTYPE="vfat" PARTTYPE="0xc" LABE
         let blocks = parse_lsblk(text);
         let names: Vec<&str> = candidates(&blocks).iter().map(|b| b.name.as_str()).collect();
         assert_eq!(names, ["/dev/sdc1"]);
+    }
+
+    /// Format and Rename: only a USB stick or memory card, never the
+    /// system's disk, the stick FerroOS started from, a fixed disk, a disc
+    /// or an encrypted drive.
+    #[test]
+    fn only_removable_drives_are_erasable() {
+        let disc = "\nNAME=\"/dev/sr0\" PKNAME=\"\" TYPE=\"rom\" FSTYPE=\"udf\" PARTTYPE=\"\" LABEL=\"Jan\" SIZE=\"91G\" RM=\"1\" HOTPLUG=\"1\" MOUNTPOINT=\"/media/ana/Jan\"";
+        let crypt = "\nNAME=\"/dev/sdd\" PKNAME=\"\" TYPE=\"disk\" FSTYPE=\"crypto_LUKS\" PARTTYPE=\"\" LABEL=\"\" SIZE=\"1T\" RM=\"0\" HOTPLUG=\"1\" MOUNTPOINT=\"\"\nNAME=\"/dev/mapper/luks-1\" PKNAME=\"/dev/sdd\" TYPE=\"crypt\" FSTYPE=\"ext4\" PARTTYPE=\"\" LABEL=\"Safe\" SIZE=\"1T\" RM=\"0\" HOTPLUG=\"0\" MOUNTPOINT=\"/media/ana/Safe\"";
+        let blocks = parse_lsblk(&format!("{LIVE}{disc}{crypt}"));
+        let erasable_ones: Vec<&str> = blocks
+            .iter()
+            .filter(|b| erasable(&blocks, b, b.removable || top_disk(&blocks, b).removable).is_some())
+            .map(|b| b.name.as_str())
+            .collect();
+        assert_eq!(erasable_ones, ["/dev/mmcblk0p1"]);
+        let card = blocks.iter().find(|b| b.name == "/dev/mmcblk0p1").unwrap();
+        assert_eq!(erasable(&blocks, card, true).unwrap(), Erasable { device: "/dev/mmcblk0p1".into(), fstype: "exfat".into() });
+    }
+
+    #[test]
+    fn drive_names() {
+        assert!(check_drive_name("MY STICK", "vfat").is_ok());
+        assert!(check_drive_name("MY STICK 2024", "vfat").is_err(), "FAT holds 11");
+        assert!(check_drive_name("MY STICK 2024", "exfat").is_ok());
+        assert!(check_drive_name("", "exfat").is_err());
+        assert!(check_drive_name("a/b", "ext4").is_err());
+        assert!(check_drive_name("$(x)", "ext4").is_err());
     }
 
     #[test]

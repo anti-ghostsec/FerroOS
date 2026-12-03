@@ -178,6 +178,9 @@ enum Asking {
     OffDrive(Vec<PathBuf>),
     #[allow(dead_code)]
     Rename(PathBuf),
+    /// A drive's new name (typed), or Format: erasing it, then its name.
+    DriveRename(drives::Erasable),
+    DriveFormat(drives::Erasable),
     /// Find: what to look for, typed in the box.
     Find,
     /// Only telling: OK puts it away.
@@ -423,6 +426,9 @@ struct Window {
     /// telling about that (what's selected) instead of the last action.
     status_shown: std::cell::RefCell<(String, Option<usize>, usize)>,
     prompt: Option<(Prompt, Asking)>,
+    /// The place down the left that was right-clicked, and if it's a drive
+    /// that may be formatted and renamed, that drive.
+    side_menu: Option<(PathBuf, String, Option<drives::Erasable>)>,
     /// The work running aside reports here, then wakes the window by
     /// writing a byte to this pipe.
     wake: i32,
@@ -1078,6 +1084,24 @@ impl Window {
             if let Some(i) = view::side_hit(self.w, self.h, self.places.len(), px, py) {
                 let to = self.places[i].path.clone();
                 self.go(to)?;
+                return Ok(true);
+            }
+        }
+        // Right-click: Open, and for a USB stick or memory card, Rename and
+        // Format (not the system's disk, a disc, or an encrypted drive).
+        if e.detail == 3 {
+            if let Some(i) = view::side_hit(self.w, self.h, self.places.len(), px, py) {
+                let place = &self.places[i];
+                let drive = drives::detect_drives().into_iter().find(|d| d.letter != 'C' && d.path == place.path);
+                let erasable = drive.as_ref().and_then(|d| d.erasable.clone());
+                let name = drive.map(|d| format!("{} ({}:)", without_size(&d.label), d.letter)).unwrap_or_else(|| place.label.clone());
+                let mut items = vec![("Open", MenuAction::PlaceOpen)];
+                if erasable.is_some() {
+                    items.extend([("Rename...", MenuAction::DriveRename), ("Format...", MenuAction::DriveFormat)]);
+                }
+                self.side_menu = Some((place.path.clone(), name, erasable));
+                self.menu = Some(view::make_menu(px, py, items, self.w, self.h));
+                self.paint()?;
                 return Ok(true);
             }
         }
@@ -2039,6 +2063,25 @@ impl Window {
                 launch("sh", &["-c", &cmd]);
             }
             MenuAction::Find => self.ask_find()?,
+            MenuAction::PlaceOpen => {
+                if let Some((path, _, _)) = self.side_menu.take() {
+                    self.go(path)?;
+                }
+            }
+            MenuAction::DriveRename | MenuAction::DriveFormat => {
+                let Some((_, name, Some(drive))) = self.side_menu.take() else { return Ok(()) };
+                let label = drives::drive_label(&drive.device);
+                let room = drives::name_room(&drive.fstype);
+                let (message, asking) = if action == MenuAction::DriveFormat {
+                    (
+                        format!("Format {name}? Everything on it will be erased, for good. The administrator's password is asked next. Its new name (at most {room} letters):"),
+                        Asking::DriveFormat(drive),
+                    )
+                } else {
+                    (format!("Rename {name}. Its new name (at most {room} letters):"), Asking::DriveRename(drive))
+                };
+                self.prompt = Some((Prompt { message, input: Some(label), notice: false }, asking));
+            }
             MenuAction::Refresh => {
                 if let Some(q) = self.search.clone() {
                     self.start_find(q)?;
@@ -2252,8 +2295,10 @@ impl Window {
             }
         }
         if reload {
+            // Drives may have come or gone (formatted, renamed).
+            self.places = places();
             if self.is_my_computer {
-                self.paint()?;
+                self.go_computer()?;
             } else if let Some(q) = self.search.clone() {
                 self.start_find(q)?;
             } else {
@@ -2338,6 +2383,16 @@ impl Window {
         tags
     }
 
+    /// Out of a drive about to be formatted or renamed (it's unmounted for
+    /// that): to My Computer, if this window is on it.
+    fn leave_drive(&mut self, drive: &drives::Erasable) -> Res<()> {
+        let on_it = drives::detect_drives().into_iter().any(|d| d.erasable.as_ref() == Some(drive) && self.dir.starts_with(&d.path));
+        if on_it && !self.is_my_computer {
+            self.go_computer()?;
+        }
+        Ok(())
+    }
+
     /// Says what went wrong, in a box that waits for OK.
     fn tell(&mut self, mut why: String) -> Res<()> {
         self.status.clear();
@@ -2392,6 +2447,25 @@ impl Window {
                     if !search::parse(&typed).is_empty() {
                         return self.start_find(typed.trim().to_owned());
                     }
+                }
+                Asking::DriveRename(drive) | Asking::DriveFormat(drive)
+                    if drives::check_drive_name(prompt.input.as_deref().unwrap_or("").trim(), &drive.fstype).is_err() =>
+                {
+                    let why = drives::check_drive_name(prompt.input.as_deref().unwrap_or("").trim(), &drive.fstype).unwrap_err();
+                    return self.tell(why);
+                }
+                Asking::DriveRename(drive) => {
+                    let name = prompt.input.unwrap_or_default().trim().to_owned();
+                    self.status = format!("Renaming the drive to {name}...");
+                    self.leave_drive(&drive)?;
+                    return self.aside(move || drives::change_drive("label", &drive, &name).map(|()| format!("Renamed the drive {name}")));
+                }
+                Asking::DriveFormat(drive) => {
+                    let name = prompt.input.unwrap_or_default().trim().to_owned();
+                    self.status = "Formatting the drive...".into();
+                    self.leave_drive(&drive)?;
+                    self.clipboard = None;
+                    return self.aside(move || drives::change_drive("format", &drive, &name).map(|()| format!("Formatted the drive: {name}")));
                 }
                 Asking::Rename(path) => {
                     let new_name = prompt.input.unwrap_or_default();
@@ -2750,6 +2824,7 @@ fn run() -> Res<()> {
         status: String::new(),
         status_shown: std::cell::RefCell::new((String::new(), None, 0)),
         prompt: None,
+        side_menu: None,
         wake,
         report,
         reports,

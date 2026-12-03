@@ -305,6 +305,10 @@ pub enum MenuAction {
     EditPaste,
     EditDelete,
     EditSelectAll,
+    /// A place down the left: opened; a drive there renamed or formatted.
+    PlaceOpen,
+    DriveRename,
+    DriveFormat,
     /// Opens a menu beside: New (SUB_NEW), View (SUB_VIEW), Sort by
     /// (SUB_SORT) or Send To (SUB_SEND).
     Submenu(u8),
