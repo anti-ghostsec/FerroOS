@@ -1,5 +1,6 @@
 //! ferro-automount: USB sticks and SD cards appear in My Computer (under
-//! /media/<you>) as soon as they're plugged in. Every two seconds it looks
+//! /media/<you>) as soon as they're plugged in, and CDs and DVDs as soon
+//! as one's put in. Every two seconds it looks
 //! at the kernel's list of drives and asks udisks to mount anything new on
 //! USB or a card reader; udisks decides how (NTFS left dirty by an unplug is
 //! repaired by ntfs-3g, see harden.sh) and who may. What can't be mounted
@@ -24,10 +25,14 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// Drives on USB or a card reader (by where the kernel found them), never
-/// the built-in disk, a loop file or the encrypted system itself.
+/// Drives on USB or a card reader (by where the kernel found them), and
+/// CDs and DVDs (with a disc in: one without has no size, see `candidate`);
+/// never the built-in disk, a loop file or the encrypted system itself.
 fn removable(name: &str) -> bool {
-    if ["loop", "ram", "zram", "dm-", "md", "sr", "nvme"].iter().any(|p| name.starts_with(p)) {
+    if name.starts_with("sr") {
+        return true;
+    }
+    if ["loop", "ram", "zram", "dm-", "md", "nvme"].iter().any(|p| name.starts_with(p)) {
         return false;
     }
     let Ok(real) = fs::canonicalize(Path::new("/sys/class/block").join(name)) else { return false };

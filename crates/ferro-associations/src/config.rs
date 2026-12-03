@@ -86,6 +86,8 @@ pub fn default_associations() -> Vec<AssociationEntry> {
         AssociationEntry { ext: "mp4".into(), desc: "MP4 Video".into(), command: "ferro-video %f".into() },
         AssociationEntry { ext: "m4v".into(), desc: "MP4 Video".into(), command: "ferro-video %f".into() },
         AssociationEntry { ext: "mkv".into(), desc: "Matroska Video".into(), command: "ferro-video %f".into() },
+        AssociationEntry { ext: "vob".into(), desc: "DVD Video".into(), command: "ferro-video %f".into() },
+        AssociationEntry { ext: "ifo".into(), desc: "DVD Video".into(), command: "ferro-video %f".into() },
         AssociationEntry { ext: "webm".into(), desc: "WebM Video".into(), command: "ferro-video %f".into() },
         AssociationEntry { ext: "avi".into(), desc: "AVI Video".into(), command: "ferro-video %f".into() },
         AssociationEntry { ext: "mov".into(), desc: "QuickTime Video".into(), command: "ferro-video %f".into() },

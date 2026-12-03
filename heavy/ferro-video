@@ -10,9 +10,23 @@ D=/usr/local/share/ferro/mpv
 # Delete moves videos here; the player itself can't make folders.
 mkdir -p "$HOME/.local/share/Trash" 2>/dev/null
 # ferro-info only asks the desktop to open the Info window, nothing more.
+# A DVD (a file in its VIDEO_TS folder, that folder, or the disc's top
+# folder): played as a DVD, with its menus and chapters and the whole film,
+# not its pieces one by one. Encrypted (shop-bought) discs also need
+# libdvdcss, which FerroOS doesn't include.
+dvd=
+if [ $# -eq 1 ]; then
+    case "$1" in
+        */[Vv][Ii][Dd][Ee][Oo]_[Tt][Ss]/*) dvd=${1%/[Vv][Ii][Dd][Ee][Oo]_[Tt][Ss]/*} ;;
+        */[Vv][Ii][Dd][Ee][Oo]_[Tt][Ss]) dvd=${1%/*} ;;
+        *) [ -d "$1/VIDEO_TS" ] || [ -d "$1/video_ts" ] && dvd=$1 ;;
+    esac
+fi
+[ -n "$dvd" ] && set -- --dvd-device="$dvd" -- dvd://
+[ -n "$dvd" ] || set -- -- "$@"
 exec ferro-jail --exec /usr/bin/mpv --exec /usr/local/bin/ferro-info mpv \
     --include="$D/mpv.conf" --input-conf="$D/input.conf" --osc=no \
     --script="$D/osc.lua" --script="$D/ferro-thumbs.lua" \
     --script="$D/ferro-delete.lua" --script="$D/ferro-menu.lua" \
     --script="$D/ferro-awake.lua" \
-    --force-window=yes -- "$@"
+    --force-window=yes "$@"
