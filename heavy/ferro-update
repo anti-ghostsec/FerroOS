@@ -6,15 +6,18 @@
 #
 #   ferro-update               install the newest release's FerroOS programs
 #   ferro-update FILE          install from a ferroos-heavy-update.tar.gz you
-#                              have (its FILE.minisig beside it)
+#                              have (its FILE.minisig and FILE.pqsig beside it)
 #   ferro-update --check FILE  only say whether FILE would be installed:
 #                              changes nothing, asks for no password
 #
 # Each release publishes ferroos-heavy-update.tar.gz: what that release's
 # image puts in /usr/local, nothing else. It's fetched over HTTPS from the
-# FerroOS releases on GitHub. Each is signed (minisign) with FerroOS's
-# release key, whose public half is below: only a bundle with a good
-# signature, for a release no older than the one installed, goes in. That
+# FerroOS releases on GitHub. Each is signed twice, with FerroOS's two
+# release keys, whose public halves are below: minisign's (Ed25519, an
+# elliptic curve) and SLH-DSA's (FIPS 205, which rests on hash functions
+# alone, so a break in elliptic curves, by mathematics or a quantum
+# computer, isn't one in it). Only a bundle with both signatures good, for
+# a release no older than the one installed, goes in. That
 # holds for a file you have just the same, and there's no switch to turn it
 # off: what goes in runs as root. (A build of your own is tried out with
 # tools/heavy/install-here.sh, which doesn't come through here.) Anything
@@ -35,6 +38,10 @@ BUNDLE=ferroos-heavy-update.tar.gz
 # MINISIGN_SECRET_KEY repository secret), and publishes nothing while this
 # is still the placeholder.
 PUBKEY=RWQEzC0eP9R4JRArq2/Lu6i7CMipnLZxho2hzinHo3WaJzYuFZedq+48
+# And its second key (SLH-DSA-SHA2-256s): the base64 between the BEGIN and
+# END lines of the public key file, as one line. The workflow signs with
+# its secret half (the SLH_DSA_SECRET_KEY repository secret).
+PQ_PUBKEY=MFAwCwYJYIZIAWUDBAMYA0EAp5mnIO0whVqJFmQyafOqc7CxSCeCothGmJpEsBUe4AJtIuQil0IssMJHZtJN8FrtZzXQwh/VjIo5Y86f0gJn1Q==
 # The release installed, and when the commit of the last update was made
 # (from its signature): an update older than either is refused, so an old
 # release, holes and all, can't be passed off as the newest.
@@ -60,6 +67,8 @@ fi
 # none is installed, rather than any.
 printf '%s' "$PUBKEY" | grep -Eqx 'RW[A-Za-z0-9+/]{54}' ||
     fail "this ferro-update was built without FerroOS's release key, so it can't tell a real update from a forged one; nothing was changed"
+printf '%s' "$PQ_PUBKEY" | grep -Eqx '[A-Za-z0-9+/]{110}==' ||
+    fail "this ferro-update was built without FerroOS's second release key, so it can't tell a real update from a forged one; nothing was changed"
 
 if [ -n "$check" ]; then
     work=$(mktemp -d "${TMPDIR:-/tmp}/ferro-update.XXXXXX") || fail "no room to work in"
@@ -103,10 +112,21 @@ if [ $# -ge 1 ]; then
     else
         fail "$1 has no signature beside it ($1.minisig, from the same release); nothing was changed"
     fi
+    if [ -f "$1.pqsig" ]; then
+        cp -- "$1.pqsig" "$work/$BUNDLE.pqsig" || fail "can't read $1.pqsig"
+    elif [ -n "$handed" ]; then
+        # Handed over by a ferro-update from before updates were signed
+        # twice: the second signature is fetched now, as above.
+        get "$BUNDLE.pqsig" ||
+            fail "this update came through an older ferro-update, which checked only one of its two signatures, and the other can't be fetched now (no internet?). Run ferro-update again to check it and finish"
+    else
+        fail "$1 has only one of its two signatures beside it (no $1.pqsig, from the same release); nothing was changed"
+    fi
 else
     echo "Downloading FerroOS's newest programs..."
     get "$BUNDLE" || fail "couldn't download $BUNDLE (no internet, or the newest release has no update bundle)"
     get "$BUNDLE.minisig" || fail "the newest release's update isn't signed; nothing was changed"
+    get "$BUNDLE.pqsig" || fail "the newest release's update has only one of its two signatures; nothing was changed"
     get "$BUNDLE.sha256" 2>/dev/null && sums=1
 fi
 if [ -n "$sums" ]; then
@@ -123,6 +143,15 @@ if ! command -v minisign >/dev/null 2>&1 && [ -z "$check" ]; then
 fi
 command -v minisign >/dev/null 2>&1 ||
     fail "can't check the update's signature without minisign (sudo apt install minisign); nothing was changed"
+# OpenSSL (3.5 or newer) checks the second one. The images from before it
+# was needed don't have it: it's Debian's package, checked by apt.
+pq_ready() { openssl list -signature-algorithms 2>/dev/null | grep -q 'SLH-DSA-SHA2-256s'; }
+if ! pq_ready && [ -z "$check" ]; then
+    echo "Adding OpenSSL (checks the update's second signature)..."
+    apt-get install -y -q --no-install-recommends openssl >/dev/null 2>&1
+fi
+pq_ready ||
+    fail "can't check the update's second signature without OpenSSL 3.5 or newer (sudo apt install openssl); nothing was changed"
 
 is_release() { printf '%s' "$1" | grep -Eqx 'v[0-9]{1,6}(\.[0-9]{1,6}){0,3}'; }
 is_time() { printf '%s' "$1" | grep -Eqx '[0-9]{1,12}'; }
@@ -147,6 +176,24 @@ signed() {
         fail "the signature is FerroOS's, but not for an update bundle; nothing was changed"
     release=$2
     when=$3
+    pq_signed ferroos "$work/$BUNDLE" "$release" "$when" ||
+        fail "the update's second signature (SLH-DSA) doesn't check out (it isn't FerroOS's, it's for something else, or it was changed on the way); $unchanged"
+}
+
+# pq_signed KIND FILE RELEASE TIME: FILE.pqsig is FerroOS's second
+# signature of FILE. Its first line, which is what's signed, says what
+# minisign's trusted comment does (KIND RELEASE TIME) and the file's
+# SHA-512; the second is the signature, in base64.
+pq_signed() {
+    sig="$2.pqsig"
+    [ "$(wc -l <"$sig")" = 2 ] || return 1
+    sed -n 1p "$sig" | tr -d '\n' >"$work/pq.statement"
+    sed -n 2p "$sig" | base64 -d >"$work/pq.sig" 2>/dev/null || return 1
+    printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$PQ_PUBKEY" >"$work/pq.pub"
+    out=$(openssl pkeyutl -verify -pubin -inkey "$work/pq.pub" -rawin -in "$work/pq.statement" -sigfile "$work/pq.sig" 2>/dev/null) || return 1
+    [ "$out" = "Signature Verified Successfully" ] || return 1
+    sum=$(sha512sum "$2" | cut -d' ' -f1)
+    [ "$(cat "$work/pq.statement")" = "ferroos-pq-v1 $1 $3 $4 $sum" ]
 }
 signed
 had=$(tr -d ' \n' 2>/dev/null <"$RELEASE_FILE")
@@ -190,7 +237,7 @@ inside=$(grep -Ex '(\./)?usr/local/share/ferro/release' "$work/names" | head -n 
     fail "the bundle isn't the release its signature is for; nothing was changed"
 
 if [ -n "$check" ]; then
-    echo "FerroOS $release, signed with FerroOS's release key${had:+ (installed: $had)}: ferro-update would install it."
+    echo "FerroOS $release, signed with both of FerroOS's release keys${had:+ (installed: $had)}: ferro-update would install it."
     exit 0
 fi
 

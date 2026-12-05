@@ -122,6 +122,9 @@ gstreamer1.0-alsa
 librsvg2-common
 python3
 minisign
+# OpenSSL, which ferro-update checks each update's second signature
+# (SLH-DSA, which doesn't rest on elliptic curves) with.
+openssl
 
 # Preinstalled productivity & media tools
 mpv

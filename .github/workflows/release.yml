@@ -180,7 +180,36 @@ jobs:
           minisign -V -P "$pubkey" -m build/ferroos-heavy-update.tar.gz
           minisign -V -P "$pubkey" -m build/ferro-update
           minisign -V -P "$pubkey" -m build/ferroos-heavy.iso
-          sh heavy/ferro-update --check build/ferroos-heavy-update.tar.gz
+
+      # And again with FerroOS's second key, SLH-DSA (FIPS 205), which rests
+      # on hash functions alone: a break in elliptic curves (minisign's
+      # Ed25519), by mathematics or a quantum computer, isn't one in it.
+      # ferro-update takes a bundle only with both. OpenSSL 3.5 or newer
+      # does SLH-DSA; the runner's is older, so it's done in Debian 13
+      # (the image pinned by its digest), and the release's own
+      # ferro-update checks the bundle there, as it will on a computer.
+      - name: Sign the update again (SLH-DSA)
+        env:
+          SLH_DSA_SECRET_KEY: ${{ secrets.SLH_DSA_SECRET_KEY }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          [ -n "$SLH_DSA_SECRET_KEY" ] || { echo "SLH_DSA_SECRET_KEY isn't set: no release without both signatures" >&2; exit 1; }
+          WHEN=$(git log -1 --format=%ct "$GITHUB_SHA")
+          export WHEN
+          docker run --rm -e SLH_DSA_SECRET_KEY -e TAG -e WHEN -v "$PWD:/w" -w /w \
+            debian@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 sh -euc '
+              apt-get update -q >/dev/null
+              apt-get install -y -q --no-install-recommends openssl minisign >/dev/null
+              key=$(mktemp)
+              trap "rm -f \"$key\"" EXIT
+              printf "%s\n" "$SLH_DSA_SECRET_KEY" >"$key"
+              sh tools/heavy/pq-sign.sh "$key" ferroos "$TAG" "$WHEN" build/ferroos-heavy-update.tar.gz
+              sh tools/heavy/pq-sign.sh "$key" ferroos-update "$TAG" "$WHEN" build/ferro-update
+              sh tools/heavy/pq-sign.sh "$key" ferroos-iso "$TAG" "$WHEN" build/ferroos-heavy.iso
+              # Signed with the key ferro-update trusts: it takes the bundle.
+              sh heavy/ferro-update --check build/ferroos-heavy-update.tar.gz
+              chmod 644 build/*.pqsig'
+          cp heavy/ferroos-slh-dsa.pub build/
 
       # A signed statement, kept by GitHub (Sigstore), that this ISO was built
       # by this workflow from this commit. Unlike a checksum published next
@@ -203,11 +232,15 @@ jobs:
             build/ferroos-heavy.iso
             build/ferroos-heavy.iso.sha256
             build/ferroos-heavy.iso.minisig
+            build/ferroos-heavy.iso.pqsig
             build/ferroos-heavy-update.tar.gz
             build/ferroos-heavy-update.tar.gz.sha256
             build/ferroos-heavy-update.tar.gz.minisig
+            build/ferroos-heavy-update.tar.gz.pqsig
             build/ferro-update
             build/ferro-update.minisig
+            build/ferro-update.pqsig
+            build/ferroos-slh-dsa.pub
           draft: false
           prerelease: false
           body: |
@@ -218,12 +251,17 @@ jobs:
             ### Included Assets
             - `ferroos-heavy.iso`: Live and installable Hybrid ISO image (BIOS & UEFI Secure Boot).
             - `ferroos-heavy.iso.sha256`: SHA-256 checksum (catches a damaged download).
-            - `ferroos-heavy-update.tar.gz` and its `.minisig`: what `ferro-update` fetches on an installed system, signed with FerroOS's release key.
+            - `ferroos-heavy-update.tar.gz` with its `.minisig` and `.pqsig`: what `ferro-update` fetches on an installed system, signed with both of FerroOS's release keys (it takes it only if both check out).
 
-            - `ferroos-heavy.iso.minisig`: the ISO's signature with FerroOS's release key.
+            - `ferroos-heavy.iso.minisig`: the ISO's signature with FerroOS's release key (minisign, Ed25519).
+            - `ferroos-heavy.iso.pqsig`: its second signature, with FerroOS's SLH-DSA key (`ferroos-slh-dsa.pub`, also in the repository's `heavy` folder), which doesn't rest on elliptic curves.
 
             To check the ISO is FerroOS's, with no internet needed (minisign is in Debian, Ubuntu and FerroOS; the key is FerroOS's release key, also in the README):
             `minisign -Vm ferroos-heavy.iso -P RWQEzC0eP9R4JRArq2/Lu6i7CMipnLZxho2hzinHo3WaJzYuFZedq+48`
+
+            Its second signature (OpenSSL 3.5 or newer): the first line of the `.pqsig` must end with the ISO's `sha512sum`, and
+            `head -n1 ferroos-heavy.iso.pqsig | tr -d '\n' >s; tail -n1 ferroos-heavy.iso.pqsig | base64 -d >sig; openssl pkeyutl -verify -pubin -inkey ferroos-slh-dsa.pub -rawin -in s -sigfile sig`
+            must say "Signature Verified Successfully".
 
             Online, that it really was built by this repository's release workflow:
             `gh attestation verify ferroos-heavy.iso --repo anti-ghostsec/FerroOS`
