@@ -538,11 +538,12 @@ chmod 755 /var/lib/ferro/programs
 # sudo, check-password answers only for the asking account, one check at a
 # time machine-wide, slower after each wrong answer. The lock screen runs
 # as an account of its own (ferro-lock, so none of the person's programs can
-# end it); it may ask for the locked person's password only.
+# end it); it may ask for the locked person's password only, and power the
+# computer off at once (the panic key, Ctrl+Alt+End, held by the lock).
 id ferro-lock >/dev/null 2>&1 ||
     useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group ferro-lock
 printf '%s\n' '%sudo ALL=(root) NOPASSWD: /usr/local/lib/ferro-heavy/check-password' \
-    'ferro-lock ALL=(root) NOPASSWD: /usr/local/lib/ferro-heavy/check-password' >/etc/sudoers.d/60-ferro-lock
+    'ferro-lock ALL=(root) NOPASSWD: /usr/local/lib/ferro-heavy/check-password, /sbin/poweroff -ff' >/etc/sudoers.d/60-ferro-lock
 chmod 0440 /etc/sudoers.d/60-ferro-lock
 
 # Tor on needs no password; off asks (ferro-ui's admin.rs says why), so a

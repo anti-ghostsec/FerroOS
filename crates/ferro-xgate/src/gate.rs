@@ -39,6 +39,10 @@ pub struct Proc {
 struct State {
     /// Each connection's ids (its base) and whose they are.
     owners: HashMap<u32, Proc>,
+    /// The connections (by base) of the programs the gate trusts (the
+    /// window manager, the taskbar's menus, the lock): no program counts as
+    /// their family, though what they start descends from them.
+    trusted: std::collections::HashSet<u32>,
     /// May see the screen until it quits, and what it's called (for the taskbar's light).
     always: HashMap<Proc, String>,
     once: HashMap<Proc, Instant>,
@@ -343,6 +347,9 @@ impl Gate {
             }
         };
         let trusted = why.is_ok();
+        if trusted {
+            self.state.lock().unwrap().trusted.insert(setup.base);
+        }
         eprintln!(
             "ferro-xgate: {} (process {pid}) connected, {}",
             trust::name(pid),
@@ -366,6 +373,7 @@ impl Gate {
 
         let mut s = self.state.lock().unwrap();
         s.owners.remove(&base);
+        s.trusted.remove(&base);
         if !s.owners.values().any(|&p| p == who) {
             s.once.remove(&who);
             s.refused.remove(&who);
@@ -845,10 +853,13 @@ impl World for Seen<'_> {
         if id == 0 {
             return false;
         }
-        let Some(owner) = self.gate.state.lock().unwrap().owners.get(&(id & !self.gate.mask)).copied() else {
-            return false;
+        let base = id & !self.gate.mask;
+        let (owner, owner_trusted) = {
+            let s = self.gate.state.lock().unwrap();
+            let Some(&owner) = s.owners.get(&base) else { return false };
+            (owner, s.trusted.contains(&base))
         };
-        owner == self.who || trust::started_by(self.who.pid, (owner.pid, owner.start)) || trust::started_by(owner.pid, (self.who.pid, self.who.start))
+        kin_of(self.who, owner, owner_trusted, trust::started_by)
     }
 
     fn focused(&self) -> bool {
@@ -857,6 +868,16 @@ impl World for Seen<'_> {
         }
         self.for_program.is_some_and(|p| self.in_use(p, true))
     }
+}
+
+/// Whether a window of `owner`'s is `who`'s, or its family's: a program
+/// that started it (a player drawing in the window of the program that
+/// started it, `mpv --wid`), or one it started. Never through a program the
+/// gate trusts: the window manager owns every window's frame, and
+/// everything started from the Start menu descends from it, so through it
+/// any program would be family of every other program's window.
+fn kin_of(who: Proc, owner: Proc, owner_trusted: bool, started_by: impl Fn(u32, (u32, u64)) -> bool) -> bool {
+    owner == who || (!owner_trusted && (started_by(who.pid, (owner.pid, owner.start)) || started_by(owner.pid, (who.pid, who.start))))
 }
 
 impl Seen<'_> {
@@ -903,6 +924,36 @@ mod tests {
     use super::*;
 
     const LE: Order = Order(true);
+
+    /// A family of processes: the window manager (10) started a shell (20),
+    /// which started a player (30); a menu program (40) is the window
+    /// manager's too.
+    #[test]
+    fn family_never_through_a_trusted_program() {
+        let p = |pid| Proc { pid, start: u64::from(pid) * 7 };
+        let parents = |pid: u32| match pid {
+            30 => Some(20),
+            20 | 40 => Some(10),
+            _ => None,
+        };
+        let started_by = |pid: u32, older: (u32, u64)| {
+            let mut q = pid;
+            while let Some(up) = parents(q) {
+                if up == older.0 {
+                    return p(up).start == older.1;
+                }
+                q = up;
+            }
+            false
+        };
+        let (wm, shell, player, menu_program) = (p(10), p(20), p(30), p(40));
+        assert!(kin_of(menu_program, menu_program, false, started_by), "its own");
+        assert!(kin_of(player, shell, false, started_by), "the program that started it");
+        assert!(kin_of(shell, player, false, started_by), "one it started");
+        assert!(!kin_of(menu_program, wm, true, started_by), "not the window manager's frames, around every window");
+        assert!(!kin_of(menu_program, shell, false, started_by), "not another program the window manager started");
+        assert!(kin_of(menu_program, wm, false, started_by), "(were the window manager not trusted, it would be)");
+    }
 
     #[test]
     fn a_black_picture_the_right_size() {

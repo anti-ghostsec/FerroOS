@@ -54,10 +54,12 @@ pub fn command(c: &Choice) -> Option<String> {
     let saver = c.saver?;
     Some(if c.lock {
         format!(
-            "PATH=/usr/local/bin:$PATH; {}; {}; ferro-screensaver --{saver} --lock || until {}; do sleep 1; done; {}",
+            "PATH=/usr/local/bin:$PATH; {}; {}; {}; ferro-screensaver --{saver} --lock || until {}; do sleep 1; done; {}; {}",
             crate::HUSH,
+            crate::QUIET,
             crate::USB_LOCK,
             crate::LOGON,
+            crate::UNQUIET,
             crate::UNHUSH
         )
     } else {
@@ -141,6 +143,7 @@ mod tests {
         assert_eq!(c, Choice { saver: Some("blank"), minutes: 1, lock: true }, "locked with no saver: black");
         let cmd = command(&c).unwrap();
         assert!(cmd.contains("ferro-screensaver --blank --lock ||") && cmd.contains("until ") && cmd.contains("ferro-usb-lock lock"), "{cmd}");
+        assert!(cmd.contains("ferro-quiet on") && cmd.contains("ferro-quiet off \"$quiet\""), "no sound while locked: {cmd}");
         assert_eq!(choice("screensaver = matrix\nscreensaver_timeout = 999").minutes, 60);
     }
 
@@ -166,6 +169,34 @@ mod tests {
         };
         assert_eq!(run("false\n"), "set-paused true\nset-paused false\n", "held, then shown");
         assert_eq!(run("true\n"), "set-paused true\n", "paused before: left paused");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// heavy/ferro-quiet, with a stand-in amixer: the sound is turned off
+    /// while locked and back as it was after, whichever kind of volume.
+    #[test]
+    fn sound_comes_back_as_it_was() {
+        let quiet = concat!(env!("CARGO_MANIFEST_DIR"), "/../../heavy/ferro-quiet");
+        let dir = std::env::temp_dir().join(format!("ferro-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, body) in [
+            ("amixer", "#!/bin/sh\nif [ \"$1\" = sget ]; then cat \"$(dirname \"$0\")/state\"; else echo \"$*\" >>\"$(dirname \"$0\")/log\"; fi\n"),
+            ("dbus-send", "#!/bin/sh\nexit 1\n"),
+        ] {
+            std::fs::write(dir.join(name), body).unwrap();
+            std::fs::set_permissions(dir.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let run = |state: &str| {
+            std::fs::write(dir.join("state"), state).unwrap();
+            let _ = std::fs::remove_file(dir.join("log"));
+            let script = format!("PATH={}:$PATH; quiet=$(sh {quiet} on); sh {quiet} off \"$quiet\"", dir.display());
+            std::process::Command::new("/bin/sh").args(["-c", &script]).status().unwrap();
+            std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+        };
+        assert_eq!(run("  Front Left: Playback 52 [60%] [-9.00dB] [on]\n"), "-q sset Master mute\n-q sset Master unmute\n");
+        assert_eq!(run("  Front Left: Playback 0 [60%] [off]\n"), "", "off already: left off");
+        assert_eq!(run("  Front Left: 180 [71%]\n"), "-q sset Master 0%\n-q sset Master 71%\n", "no switch: turned down, then back");
+        assert_eq!(run("  Front Left: 0 [0%]\n"), "", "down already: left down");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

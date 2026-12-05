@@ -883,7 +883,7 @@ if [ -x /usr/local/sbin/ferro-endtask ] && [ -d /etc/sudoers.d ]; then
     if id ferro-lock >/dev/null 2>&1; then
         C=/usr/local/lib/ferro-heavy/check-password
         sudo_rule 60-ferro-lock "%sudo ALL=(root) NOPASSWD: $C
-ferro-lock ALL=(root) NOPASSWD: $C"
+ferro-lock ALL=(root) NOPASSWD: $C, /sbin/poweroff -ff"
     fi
 fi
 # The desktop's graphics card came later (ferro-gpu, Display Properties'

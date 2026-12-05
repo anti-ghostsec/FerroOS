@@ -188,6 +188,7 @@ FerroOS Heavy delivers a responsive, nostalgic Windows 95 user interface designe
   - **Blank Screen**: Energy-saving power black display.
 - **Custom Screensavers**: Drop any executable or shell script into `~/.local/share/ferro/screensavers/` to automatically register it in the Appearance picker.
 - **Instant Lock (`Win+L`)**: Press `Win+L` at any time to instantly lock the screen and require user authentication.
+- **Quiet while locked**: when the screen locks, whatever was playing goes silent (a video in Wisp, music, a film) and players that can be paused are paused, so nobody in the room hears it. The sound comes back once your password's been typed; paused players stay paused until you press play.
 
 ### Streamlined System Tray & Status Display
 - Located in the taskbar notification area beside the clock and volume controls.

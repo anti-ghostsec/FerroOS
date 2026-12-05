@@ -129,6 +129,9 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
     let mut matrix_rain = MatrixRain::new(w);
 
     let mut surface = Surface::new(w as usize, h as usize);
+    // The panic key (Ctrl+Alt+End) works over the lock too: it holds the
+    // keyboard, so the desktop never sees it.
+    let keys = if locking { ferro_ui::Keymap::load(&conn).ok() } else { None };
 
     let mut initial_pos: Option<(i32, i32)> = None;
 
@@ -140,6 +143,9 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
                 Event::ClientMessage(_) if !locking => return Ok(()),
                 Event::VisibilityNotify(e) if locking && e.state != Visibility::UNOBSCURED => ferro_ui::raise(&conn, win)?,
                 ref e if preview.is_none() && ferro_ui::another_window_moved(e, win) => ferro_ui::raise(&conn, win)?,
+                Event::KeyPress(ref e) if u16::from(e.state) & 0x0c == 0x0c && keys.as_ref().is_some_and(|k| k.typed(e) == ferro_ui::Key::End) => {
+                    panic_off();
+                }
                 Event::KeyPress(_) | Event::ButtonPress(_) => {
                     if preview.is_none() {
                         wake_up(&conn, lock)?;
@@ -182,6 +188,15 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
         sleep(Duration::from_millis(33)); // ~30 fps
     }
 }
+
+/// Off at once, as the desktop's panic key does (and the password box's).
+/// The lock's own account may run just this through sudo.
+fn panic_off() {
+    let _ = Command::new("/bin/sh").args(["-c", PANIC]).status();
+}
+
+/// The desktop's panic key's command (ferro-wm's).
+const PANIC: &str = "sudo -n /sbin/poweroff -ff || systemctl poweroff --force || systemctl poweroff -i";
 
 /// Where the lock screen's password box notes who unlocked it: the
 /// session's own private folder, not the shared /tmp.

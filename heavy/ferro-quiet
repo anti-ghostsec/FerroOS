@@ -1,0 +1,68 @@
+#!/bin/sh
+# ferro-quiet: no sound from the computer while its screen is locked.
+# Whatever was playing (a video in Wisp, music, a film) would otherwise go
+# on being heard by anyone in the room until someone logged back in.
+#
+#   ferro-quiet on          the sound turned off, and players that can be
+#                           paused (MPRIS) paused; prints what to give back
+#   ferro-quiet off STATE   the sound as it was (STATE: what `on` printed)
+#
+# The lock (the window manager's, and the screensaver's when it locks) runs
+# `quiet=$(ferro-quiet on)` first and `ferro-quiet off "$quiet"` once the
+# password's been given. Nothing is written anywhere: what to give back is
+# kept by the lock's own shell. Sound that was already off stays off.
+#
+# Turning the sound off comes first and at once: a player that's stopped
+# answering can't hold up the lock. Pausing them is done aside.
+
+set -u
+
+case "${1:-}" in
+on)
+    # Players that tell (browsers, music players): paused, each given at
+    # most a second to answer.
+    (
+        names=$(dbus-send --session --print-reply --reply-timeout=1000 --dest=org.freedesktop.DBus \
+            /org/freedesktop/DBus org.freedesktop.DBus.ListNames 2>/dev/null |
+            sed -n 's/.*string "\(org\.mpris\.MediaPlayer2\.[A-Za-z0-9_.-]*\)".*/\1/p')
+        for p in $names; do
+            st=$(dbus-send --session --print-reply --reply-timeout=1000 --dest="$p" /org/mpris/MediaPlayer2 \
+                org.freedesktop.DBus.Properties.Get string:org.mpris.MediaPlayer2.Player string:PlaybackStatus 2>/dev/null)
+            case "$st" in
+                *'"Playing"'*)
+                    dbus-send --session --type=method_call --dest="$p" /org/mpris/MediaPlayer2 \
+                        org.mpris.MediaPlayer2.Player.Pause 2>/dev/null ;;
+            esac
+        done
+    ) </dev/null >/dev/null 2>&1 &
+    # Then everything else too: the volume all programs play through
+    # (Volume Control's). One with an on/off switch is switched off; one
+    # without (HDMI's, made by ferro-audio) is turned right down.
+    m=$(amixer sget Master 2>/dev/null) || exit 0
+    case "$m" in
+        *'[on]'*)
+            amixer -q sset Master mute 2>/dev/null && echo switch ;;
+        *'[off]'*) ;;
+        *)
+            vol=$(printf '%s\n' "$m" | sed -n 's/.*\[\([0-9]\{1,3\}\)%\].*/\1/p' | head -n1)
+            if [ -n "$vol" ] && [ "$vol" -gt 0 ]; then
+                amixer -q sset Master 0% 2>/dev/null && echo "volume $vol"
+            fi ;;
+    esac
+    ;;
+off)
+    case "${2:-}" in
+        switch) amixer -q sset Master unmute 2>/dev/null ;;
+        "volume "*)
+            vol=${2#volume }
+            case "$vol" in
+                '' | *[!0-9]*) ;;
+                *) amixer -q sset Master "$vol%" 2>/dev/null ;;
+            esac ;;
+    esac
+    ;;
+*)
+    echo "usage: ferro-quiet on | off STATE" >&2
+    exit 2 ;;
+esac
+exit 0
