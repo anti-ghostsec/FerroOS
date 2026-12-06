@@ -411,7 +411,12 @@ mod linux {
                 return 1;
             }
         };
-        eprintln!("fetch: TLS {:?}, ECH {}", stream.conn.protocol_version().map_or("?".into(), |v| format!("{v:?}")), tls::ech_status_text(&stream));
+        eprintln!(
+            "fetch: TLS {:?}, key exchange {}, ECH {}",
+            stream.conn.protocol_version().map_or("?".into(), |v| format!("{v:?}")),
+            stream.conn.negotiated_key_exchange_group().map_or("?".into(), |g| format!("{:?}", g.name())),
+            tls::ech_status_text(&stream)
+        );
         let req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nAccept: */*\r\nConnection: close\r\n\r\n");
         if let Err(e) = stream.write_all(req.as_bytes()).and_then(|()| stream.flush()) {
             eprintln!("fetch: {e}");

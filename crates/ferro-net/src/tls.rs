@@ -105,7 +105,7 @@ pub static HPKE_SUITES: &[&dyn Hpke] = &[&AES128, &CHACHA];
 /// HTTPS record) is given, GREASE ECH otherwise. `alpn` lists the HTTP
 /// versions to offer, preferred first.
 pub fn client_config(ech_configs: Option<&[u8]>, alpn: &[&[u8]]) -> Result<Arc<ClientConfig>, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(provider());
     let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     let mode = match ech_configs {
         Some(list) => EchMode::Enable(EchConfig::new(EchConfigListBytes::from(list.to_vec()), HPKE_SUITES)?),
@@ -117,6 +117,92 @@ pub fn client_config(ech_configs: Option<&[u8]>, alpn: &[&[u8]]) -> Result<Arc<C
     let mut config = ClientConfig::builder_with_provider(provider).with_ech(mode)?.with_root_certificates(roots).with_no_client_auth();
     config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     Ok(Arc::new(config))
+}
+
+/// ring's, with X25519MLKEM768 offered first: the key is agreed with
+/// X25519 and ML-KEM-768 (FIPS 203) together, as Chrome and Firefox do, so
+/// recorded traffic stays secret unless both are broken, an elliptic curve
+/// by mathematics or a quantum computer and a lattice too. A server that
+/// doesn't know it answers to the X25519 share sent alongside.
+fn provider() -> rustls::crypto::CryptoProvider {
+    let mut p = rustls::crypto::ring::default_provider();
+    p.kx_groups.insert(0, &X25519_MLKEM768);
+    p
+}
+
+// ---- X25519MLKEM768 (draft-ietf-tls-ecdhe-mlkem) ------------------------------------
+
+use ml_kem::{Decapsulate, KeyExport, MlKem768};
+use rustls::crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup};
+use rustls::{NamedGroup, PeerMisbehaved};
+
+const MLKEM_EK: usize = 1184;
+const MLKEM_CT: usize = 1088;
+const X25519_LEN: usize = 32;
+
+#[derive(Debug)]
+struct X25519MlKem768;
+static X25519_MLKEM768: X25519MlKem768 = X25519MlKem768;
+
+impl SupportedKxGroup for X25519MlKem768 {
+    fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
+        let x25519 = rustls::crypto::ring::kx_group::X25519.start()?;
+        let mut seed = ml_kem::Seed::default();
+        rustls::crypto::ring::default_provider().secure_random.fill(&mut seed)?;
+        let dk = ml_kem::DecapsulationKey::<MlKem768>::from_seed(seed);
+        // The client's share: ML-KEM's encapsulation key, then X25519's.
+        let mut share = dk.encapsulation_key().to_bytes().to_vec();
+        share.extend_from_slice(x25519.pub_key());
+        if share.len() != MLKEM_EK + X25519_LEN {
+            return Err(rustls::Error::General("X25519MLKEM768: a key share of the wrong size".into()));
+        }
+        Ok(Box::new(Hybrid { x25519, dk, share }))
+    }
+
+    fn name(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
+
+    fn usable_for_version(&self, version: rustls::ProtocolVersion) -> bool {
+        version == rustls::ProtocolVersion::TLSv1_3
+    }
+}
+
+struct Hybrid {
+    x25519: Box<dyn ActiveKeyExchange>,
+    dk: ml_kem::DecapsulationKey<MlKem768>,
+    share: Vec<u8>,
+}
+
+impl ActiveKeyExchange for Hybrid {
+    /// The server's share is ML-KEM's ciphertext, then X25519's key; the
+    /// secret, ML-KEM's then X25519's.
+    fn complete(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, rustls::Error> {
+        if peer.len() != MLKEM_CT + X25519_LEN {
+            return Err(PeerMisbehaved::InvalidKeyShare.into());
+        }
+        let (ct, theirs) = peer.split_at(MLKEM_CT);
+        let ct = ml_kem::Ciphertext::<MlKem768>::try_from(ct).map_err(|_| rustls::Error::from(PeerMisbehaved::InvalidKeyShare))?;
+        let mut secret = self.dk.decapsulate(&ct).to_vec();
+        secret.extend_from_slice(self.x25519.complete(theirs)?.secret_bytes());
+        Ok(SharedSecret::from(secret))
+    }
+
+    fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
+        Some((NamedGroup::X25519, self.x25519.pub_key()))
+    }
+
+    fn complete_hybrid_component(self: Box<Self>, peer: &[u8]) -> Result<SharedSecret, rustls::Error> {
+        self.x25519.complete(peer)
+    }
+
+    fn pub_key(&self) -> &[u8] {
+        &self.share
+    }
+
+    fn group(&self) -> NamedGroup {
+        NamedGroup::X25519MLKEM768
+    }
 }
 
 pub type TlsStream = StreamOwned<ClientConnection, TcpStream>;
@@ -345,6 +431,40 @@ impl DohClient {
 
 #[cfg(test)]
 mod tests {
+    /// X25519MLKEM768 against a server's part played here: the share is
+    /// ML-KEM's key then X25519's, the secret ML-KEM's then X25519's, both
+    /// sides agree, and a share of the wrong size is refused.
+    /// Over the internet (only when asked: `cargo test -- --ignored`):
+    /// Cloudflare's DNS server, which FerroOS's resolver uses, takes it.
+    #[test]
+    #[ignore]
+    fn cloudflare_takes_x25519_mlkem768() {
+        let config = super::client_config(None, &[b"http/1.1"]).unwrap();
+        let s = super::connect("1.1.1.1:443".parse().unwrap(), "cloudflare-dns.com", config).unwrap();
+        assert_eq!(s.conn.negotiated_key_exchange_group().unwrap().name(), rustls::NamedGroup::X25519MLKEM768);
+    }
+
+    #[test]
+    fn x25519_mlkem768_agrees_with_a_server() {
+        use ml_kem::Encapsulate;
+        let client = super::X25519_MLKEM768.start().unwrap();
+        let share = client.pub_key().to_vec();
+        assert_eq!(share.len(), super::MLKEM_EK + super::X25519_LEN);
+        assert_eq!(client.hybrid_component().unwrap().1, &share[super::MLKEM_EK..]);
+        let (ek, their_x) = share.split_at(super::MLKEM_EK);
+        let ek = ml_kem::EncapsulationKey::<ml_kem::MlKem768>::new(ek.try_into().unwrap()).unwrap();
+        let (ct, k) = ek.encapsulate();
+        let server_x = rustls::crypto::ring::kx_group::X25519.start().unwrap();
+        let mut reply = ct.to_vec();
+        reply.extend_from_slice(server_x.pub_key());
+        let x_secret = server_x.complete(their_x).unwrap();
+        let mut want = k.to_vec();
+        want.extend_from_slice(x_secret.secret_bytes());
+        assert_eq!(client.complete(&reply).unwrap().secret_bytes(), &want[..]);
+        let client = super::X25519_MLKEM768.start().unwrap();
+        assert!(client.complete(&reply[1..]).is_err());
+    }
+
     use super::*;
 
     #[test]
