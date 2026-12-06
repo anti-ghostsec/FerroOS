@@ -5,8 +5,9 @@
 #
 # Every push to Folio's main branch publishes it as the newest release of
 # github.com/anti-ghostsec/folio. So Folio is as new as Folio, not as the
-# last FerroOS release. Each build is signed (minisign) with Folio's release
-# key, whose public half is below: only a build with a good signature, for
+# last FerroOS release. Each build is signed twice, with minisign (Ed25519) and SLH-DSA (which doesn't
+# rest on elliptic curves), with Folio's release
+# key, whose public half is below: only a build with both signatures good, for
 # the commit announced and no older than the one installed, goes in. The
 # copy FerroOS came with (or the last one installed) stays when there's no
 # newer build, no internet, or the download is damaged or unsigned.
@@ -22,8 +23,12 @@ CACHE=$ROOT/var/lib/ferro/folio
 ARCHIVE=folio-linux.tar.gz
 # Folio's release signing key (minisign.pub in github.com/anti-ghostsec/folio).
 PUBKEY=RWTEJ8g7bKtgx/Zk5kM551F8fWKxy5SO+IONH1RLoZptKuOzRIf62S6U
+# And its second key (SLH-DSA-SHA2-256s, slh-dsa.pub in the same place):
+# the base64 between its BEGIN and END lines, as one line.
+PQ_PUBKEY=MFAwCwYJYIZIAWUDBAMYA0EAKOUqpLC5fD0EQJGfyHSPfYorD0J+LN8BsnBFVtYeo2+h4BsxelmFtLkZ8zkkgc5WocZ0jKNNBIg1BGuIqOILSA==
 # Another key only when testing in a scratch root, never for the real system.
 [ -n "$ROOT" ] && [ -n "${FERRO_FOLIO_PUBKEY:-}" ] && PUBKEY=$FERRO_FOLIO_PUBKEY
+[ -n "$ROOT" ] && [ -n "${FERRO_FOLIO_PQ_PUBKEY:-}" ] && PQ_PUBKEY=$FERRO_FOLIO_PQ_PUBKEY
 [ -n "$ROOT" ] || [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
 say() { echo "Folio: $*"; }
 get() { # URL FILE
@@ -38,6 +43,8 @@ fi
 [ -f "$LIB/folio.py" ] || { say "not installed here; nothing to update."; exit 0; }
 command -v minisign >/dev/null 2>&1 ||
     { say "can't check a new build's signature without minisign (sudo apt install minisign); keeping this one."; exit 0; }
+openssl list -signature-algorithms 2>/dev/null | grep -q 'SLH-DSA-SHA2-256s' ||
+    { say "can't check a new build's second signature without OpenSSL 3.5 or newer (sudo apt install openssl); keeping this one."; exit 0; }
 work=$(mktemp -d "${TMPDIR:-/tmp}/ferro-folio.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT INT TERM
 
@@ -51,14 +58,17 @@ if [ "$latest" = "$have" ]; then
 fi
 
 if [ -f "$CACHE/$ARCHIVE" ] && [ "$(tr -d ' \n' 2>/dev/null <"$CACHE/commit")" = "$latest" ]; then
-    cp "$CACHE/$ARCHIVE" "$CACHE/$ARCHIVE.sha256" "$CACHE/$ARCHIVE.minisig" "$work/" 2>/dev/null || rm -f "$CACHE/commit"
+    cp "$CACHE/$ARCHIVE" "$CACHE/$ARCHIVE.sha256" "$CACHE/$ARCHIVE.minisig" "$CACHE/$ARCHIVE.pqsig" "$work/" 2>/dev/null ||
+        rm -f "$CACHE/commit" "$work/$ARCHIVE.minisig"
 fi
-if [ ! -f "$work/$ARCHIVE.minisig" ]; then
+if [ ! -f "$work/$ARCHIVE.minisig" ] || [ ! -f "$work/$ARCHIVE.pqsig" ]; then
     say "downloading the newest build..."
     get "$RELEASES/$ARCHIVE" "$work/$ARCHIVE" && get "$RELEASES/$ARCHIVE.sha256" "$work/$ARCHIVE.sha256" ||
         { say "couldn't download it; keeping this one."; exit 0; }
     get "$RELEASES/$ARCHIVE.minisig" "$work/$ARCHIVE.minisig" 2>/dev/null ||
         { say "the newest build isn't signed; keeping this one."; exit 0; }
+    get "$RELEASES/$ARCHIVE.pqsig" "$work/$ARCHIVE.pqsig" 2>/dev/null ||
+        { say "the newest build has only one of its two signatures; keeping this one."; exit 0; }
 fi
 want=$(cut -d' ' -f1 "$work/$ARCHIVE.sha256")
 [ -n "$want" ] && [ "$want" = "$(sha256sum "$work/$ARCHIVE" | cut -d' ' -f1)" ] ||
@@ -82,6 +92,20 @@ if printf '%s' "$had" | grep -Eqx '[0-9]{1,12}' && [ "$when" -lt "$had" ]; then
     say "the newest build is older than the one installed; keeping this one."
     exit 0
 fi
+# And signed with Folio's second key: its first line, which is what's
+# signed, names the same build and time as minisign's trusted comment, and
+# the download's SHA-512; the second is the signature, in base64.
+pq_ok() {
+    sig="$work/$ARCHIVE.pqsig"
+    [ "$(wc -l <"$sig")" = 2 ] || return 1
+    sed -n 1p "$sig" | tr -d '\n' >"$work/pq.statement"
+    sed -n 2p "$sig" | base64 -d >"$work/pq.sig" 2>/dev/null || return 1
+    printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$PQ_PUBKEY" >"$work/pq.pub"
+    out=$(openssl pkeyutl -verify -pubin -inkey "$work/pq.pub" -rawin -in "$work/pq.statement" -sigfile "$work/pq.sig" 2>/dev/null) || return 1
+    [ "$out" = "Signature Verified Successfully" ] || return 1
+    [ "$(cat "$work/pq.statement")" = "pq-v1 folio $latest $when $(sha512sum "$work/$ARCHIVE" | cut -d' ' -f1)" ]
+}
+pq_ok || { say "the download's second signature (SLH-DSA) doesn't check out; keeping this one."; exit 0; }
 
 # Only folio/..., plain files and folders, nothing climbing out.
 tar -tvzf "$work/$ARCHIVE" >"$work/list" 2>/dev/null && tar -tzf "$work/$ARCHIVE" >"$work/names" 2>/dev/null ||
@@ -98,7 +122,7 @@ new=$work/new/folio
 
 # Kept for the next FerroOS update, which puts its own Folio back first.
 mkdir -p -m 755 "$CACHE"
-cp "$work/$ARCHIVE" "$work/$ARCHIVE.sha256" "$work/$ARCHIVE.minisig" "$CACHE/" && echo "$latest" >"$CACHE/commit"
+cp "$work/$ARCHIVE" "$work/$ARCHIVE.sha256" "$work/$ARCHIVE.minisig" "$work/$ARCHIVE.pqsig" "$CACHE/" && echo "$latest" >"$CACHE/commit"
 
 # The folder swapped whole (a Folio that's open keeps the files it loaded),
 # then the record of it.
