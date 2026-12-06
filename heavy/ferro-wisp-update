@@ -129,7 +129,8 @@ new=$work/new/wisp
     { say "the download isn't a whole Wisp; keeping this one."; exit 0; }
 chmod 755 "$new/wisp"
 # A build for newer libraries than these wouldn't start.
-if ! ldd "$new/wisp" >"$work/ldd" 2>&1 || grep -q 'not found' "$work/ldd"; then
+if ! ldd "$new/wisp" >"$work/ldd" 2>&1 || grep -q 'not found' "$work/ldd" ||
+    { [ -f "$new/lib/gio/libgioopenssl.so" ] && { ! ldd "$new/lib/gio/libgioopenssl.so" >"$work/ldd" 2>&1 || grep -q 'not found' "$work/ldd"; }; }; then
     say "the newest build needs libraries this system hasn't got; keeping this one (the next FerroOS update adds them)."
     exit 0
 fi
@@ -155,6 +156,16 @@ cp -r "$new/plugins" "$PLUGINS.new" && chmod -R u=rwX,go=rX "$PLUGINS.new" &&
     { [ ! -e "$PLUGINS" ] || mv "$PLUGINS" "$PLUGINS.old"; } && mv "$PLUGINS.new" "$PLUGINS" && rm -rf "$PLUGINS.old" ||
     say "couldn't update its plugins."
 [ -d "$PLUGINS" ] && rm -rf "$ROOT/usr/local/share/ferro/wisp"
+# Its TLS module (lib/gio: HTTPS keys agreed with ML-KEM too), swapped whole
+# the same way; a build without one has the old one taken away.
+rm -rf "$LIB/lib.new" "$LIB/lib.old"
+if [ -d "$new/lib" ]; then
+    cp -r "$new/lib" "$LIB/lib.new" && chmod -R u=rwX,go=rX "$LIB/lib.new" &&
+        { [ ! -e "$LIB/lib" ] || mv "$LIB/lib" "$LIB/lib.old"; } && mv "$LIB/lib.new" "$LIB/lib" && rm -rf "$LIB/lib.old" ||
+        say "couldn't update its TLS module."
+else
+    rm -rf "$LIB/lib"
+fi
 echo "$latest" >"$LIB/commit" && chmod 644 "$LIB/commit"
 echo "$when" >"$LIB/built" && chmod 644 "$LIB/built"
 say "updated to the newest build (${latest%"${latest#???????}"}). Open windows keep the old one until Wisp is closed."
