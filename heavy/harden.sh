@@ -260,6 +260,25 @@ Section "Extensions"
 EndSection
 EOF
 
+# ---- Laptop touchpads: a tap clicks (selects), two taps double-click
+# (open), two fingers right-click, three middle-click, tap and drag moves
+# things (no drag lock, so two taps never get stuck dragging), and a palm
+# while typing does nothing. libinput leaves tapping off unless told.
+# Every touchpad, the logon screen's too.
+cat >/etc/X11/xorg.conf.d/40-ferro-touchpad.conf <<'EOF'
+Section "InputClass"
+    Identifier "FerroOS touchpads"
+    MatchIsTouchpad "on"
+    Driver "libinput"
+    Option "Tapping" "on"
+    Option "TappingButtonMap" "lrm"
+    Option "TappingDrag" "on"
+    Option "TappingDragLock" "off"
+    Option "DisableWhileTyping" "on"
+EndSection
+EOF
+chmod 644 /etc/X11/xorg.conf.d/40-ferro-touchpad.conf
+
 # ---- Modesetting driver with Glamor acceleration and hardware TearFree VSync
 cat >/etc/X11/xorg.conf.d/20-modesetting.conf <<'EOF'
 Section "Device"

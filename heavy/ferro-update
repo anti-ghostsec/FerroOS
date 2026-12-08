@@ -786,6 +786,25 @@ for record in /var/lib/ferro/programs/*.conf; do
         echo "Updated the Start menu entry of $name."
     rm -f "$entry.new"
 done
+# Older systems left laptop touchpads without tap-to-click (libinput's
+# default): a tap clicks now, after a restart.
+T=/etc/X11/xorg.conf.d/40-ferro-touchpad.conf
+if [ ! -e "$T" ]; then
+    mkdir -p /etc/X11/xorg.conf.d
+    cat >"$T.new" <<'EOF'
+Section "InputClass"
+    Identifier "FerroOS touchpads"
+    MatchIsTouchpad "on"
+    Driver "libinput"
+    Option "Tapping" "on"
+    Option "TappingButtonMap" "lrm"
+    Option "TappingDrag" "on"
+    Option "TappingDragLock" "off"
+    Option "DisableWhileTyping" "on"
+EndSection
+EOF
+    chmod 644 "$T.new" && mv -f "$T.new" "$T" && echo "Tapping a laptop's touchpad clicks now (after a restart)."
+fi
 # Older sessions started udiskie (45 MB of Python) to mount USB sticks:
 # ferro-automount does it in a fraction of that. ferro-inhibit too, which
 # had nothing to do (screen blanking is off).
