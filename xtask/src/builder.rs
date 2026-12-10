@@ -521,6 +521,7 @@ pub fn heavy_iso() {
         ("in/heavy/ferro-drives.service".to_owned(), read("ferro-drives.service").into_bytes()),
         ("in/heavy/ferro-usbkill.service".to_owned(), read("ferro-usbkill.service").into_bytes()),
         ("in/heavy/ferro-bootcheck".to_owned(), read("ferro-bootcheck").into_bytes()),
+        ("in/heavy/ferro-boot-password".to_owned(), read("ferro-boot-password").into_bytes()),
         ("in/heavy/ferro-bootcheck.service".to_owned(), read("ferro-bootcheck.service").into_bytes()),
         ("in/heavy/ferro-pkexec".to_owned(), read("ferro-pkexec").into_bytes()),
         ("in/heavy/ferro-sound".to_owned(), read("ferro-sound").into_bytes()),
