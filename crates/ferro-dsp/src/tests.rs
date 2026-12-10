@@ -171,6 +171,57 @@ fn limiter_never_goes_past_full_scale() {
     }
 }
 
+/// How much louder (dB) `input` comes out with `boost`, once settled,
+/// measured where `heard` says.
+fn boosted_where(boost: f32, input: &[f32], heard: impl Fn(usize) -> bool) -> f64 {
+    let (mut l, mut r) = (input.to_vec(), input.to_vec());
+    let mut e = Enhancer::new(RATE);
+    e.set(&Settings { boost, ..on() });
+    run(&mut e, &mut l, &mut r);
+    assert!(l.iter().all(|v| v.abs() <= CEILING));
+    let pick = |x: &[f32]| x.iter().enumerate().skip(x.len() / 2).filter(|(i, _)| heard(*i)).map(|(_, &v)| v).collect::<Vec<_>>();
+    20.0 * (rms(&pick(&l)) / rms(&pick(input))).log10()
+}
+
+fn boosted(boost: f32, input: &[f32]) -> f64 {
+    boosted_where(boost, input, |_| true)
+}
+
+#[test]
+fn boost_makes_sound_already_at_full_scale_louder() {
+    // A tone as loud as it can be: was 0.8 dB louder at +12 dB.
+    assert!(boosted(12.0, &sine(440.0, 0.9, RATE, 48000)) > 3.0);
+    // Music: quieter between beats at full scale. Each beat turned the
+    // whole sound down for a while; now only the beats are rounded off.
+    let beat = |i: usize| i % 4800 < 240;
+    let music: Vec<f32> = sine(300.0, 0.1, RATE, 96000).iter().enumerate().map(|(i, v)| if beat(i) { v * 9.5 } else { *v }).collect();
+    let between = |i: usize| i % 4800 > 240 + 480;
+    for (boost, at_least) in [(12.0, 11.5), (6.0, 5.8)] {
+        let got = boosted_where(boost, &music, between);
+        assert!(got > at_least, "+{boost} dB: {got:.1} dB");
+    }
+    // No boost: loud sound as it was.
+    assert!(boosted(0.0, &sine(440.0, 0.9, RATE, 48000)).abs() < 0.01);
+}
+
+#[test]
+fn soft_clip_is_smooth_and_stays_under_the_ceiling() {
+    use crate::enhancer::soft_clip;
+    assert_eq!(soft_clip(0.3, 0.5, 0.98), 0.3);
+    assert_eq!(soft_clip(-0.5, 0.5, 0.98), -0.5);
+    let mut last = 0.0;
+    for i in 0..4000 {
+        let v = f64::from(i) * 0.001;
+        let y = soft_clip(v, 0.5, 0.98);
+        assert!(y >= last && y < 0.98 && soft_clip(-v, 0.5, 0.98) == -y);
+        // No corner at the knee: the slope there is 1 on both sides.
+        if (0.499..0.501).contains(&v) {
+            assert!((y - v).abs() < 1e-5);
+        }
+        last = y;
+    }
+}
+
 #[test]
 fn bad_samples_come_out_as_silence() {
     let mut e = Enhancer::new(RATE);

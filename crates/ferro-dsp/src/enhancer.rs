@@ -34,6 +34,22 @@ const LEVEL_GAIN_UP: f64 = 0.200;
 /// How quickly the boost follows a change, and the limiter lets go.
 const GAIN_SECONDS: f64 = 0.010;
 const RELEASE_SECONDS: f64 = 0.120;
+/// With the boost on, sound past this much of the ceiling is rounded off
+/// (see `soft_clip`) rather than limited.
+const KNEE: f64 = 0.6;
+
+/// `v` as it is up to `knee`; past it, bent smoothly (same slope at the
+/// knee) toward `ceiling`, never reaching it.
+#[inline]
+pub(crate) fn soft_clip(v: f64, knee: f64, ceiling: f64) -> f64 {
+    let a = v.abs();
+    if a <= knee || ceiling <= knee {
+        return v;
+    }
+    let room = ceiling - knee;
+    (knee + room * ((a - knee) / room).tanh()).copysign(v)
+}
+
 /// How long On and Off take to fade one into the other (no click).
 const FADE_SECONDS: f64 = 0.020;
 
@@ -295,6 +311,13 @@ impl Enhancer {
             }
             self.gain += (self.gain_to - self.gain) * self.gain_step;
             x = x.map(|v| v * self.gain);
+            // Boosted, what goes past the knee is rounded off toward the
+            // ceiling instead of the whole sound being turned down again:
+            // music made as loud as it can be (most of it) still comes out
+            // louder. A limiter alone held it where it was: the boost did
+            // nothing to it. Not boosted, the knee is the ceiling: as it was.
+            let knee = ceiling * (1.0 / self.gain).clamp(KNEE, 1.0);
+            x = x.map(|v| soft_clip(v, knee, ceiling));
             // The limiter: down at once to what keeps the louder channel
             // under the ceiling, back up slowly.
             let peak = x[0].abs().max(x[1].abs());
