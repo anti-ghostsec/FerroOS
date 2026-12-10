@@ -90,6 +90,23 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# Pictures are decoded, resized and drawn at full speed, not smallest size:
+# a comic's page took seconds otherwise.
+[profile.release.package.ferro-viewer]
+opt-level = 3
+[profile.release.package.image]
+opt-level = 3
+[profile.release.package.zune-jpeg]
+opt-level = 3
+[profile.release.package.image-webp]
+opt-level = 3
+[profile.release.package.png]
+opt-level = 3
+[profile.release.package.fdeflate]
+opt-level = 3
+[profile.release.package.zlib-rs]
+opt-level = 3
+
 # Debug info: file and line numbers for our code, none for dependencies,
 # or the build folder grows by tens of gigabytes.
 [profile.dev]

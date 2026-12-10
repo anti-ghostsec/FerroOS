@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection as _};
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
@@ -244,10 +244,45 @@ fn comic_id(bytes: &[u8], pages: &[(usize, String)]) -> [u8; 32] {
 /// A comic book open: the archive as read from disk (it's never unpacked
 /// there), its pictures in order, and the one showing.
 struct Comic {
-    bytes: Vec<u8>,
+    bytes: std::sync::Arc<Vec<u8>>,
     pages: Vec<(usize, String)>,
     page: usize,
     id: [u8; 32],
+    /// Pages either side of the one showing, ready to show at once: the
+    /// next made aside while this one is read, the one just left kept.
+    ready: Vec<(usize, Ready)>,
+    /// The page being made ready aside, and where it comes.
+    coming: Option<(usize, std::sync::mpsc::Receiver<Option<Ready>>)>,
+}
+
+/// A page made ready: its picture, and that resized for the window (the
+/// size it was made for, and the result) when it needs to be.
+struct Ready {
+    media: LoadedMedia,
+    smooth: Option<((i32, i32), DecodedImage)>,
+}
+
+/// The size a comic's page is shown at in a viewport `vw` wide (as wide as
+/// the window: see `compute_scale_and_pos`).
+fn comic_fit(vw: i32, w: usize, h: usize) -> (i32, i32) {
+    let scale = (vw as f32 / w as f32).min(10.0);
+    ((w as f32 * scale).round() as i32, (h as f32 * scale).round() as i32)
+}
+
+/// Page `index` (named `name`) of a comic, decoded, and resized to fit a
+/// viewport `vw` wide when `smooth` (as `prepare_smooth` would).
+fn make_ready(bytes: &[u8], index: usize, name: &str, vw: Option<i32>) -> Option<Ready> {
+    let data = comic_page(bytes, index, MAX_PAGE_BYTES)?;
+    let media = LoadedMedia::from_bytes(data, &extension(Path::new(name)), bytes.len() as u64)?;
+    let smooth = match (vw, &media.single) {
+        (Some(vw), Some(f)) => {
+            let (dw, dh) = comic_fit(vw, f.width, f.height);
+            let same = dw as usize == f.width && dh as usize == f.height;
+            (!same && dw > 0 && dh > 0 && dw as usize * dh as usize <= SMOOTH_MOST).then(|| ((dw, dh), smooth_resize(f, dw as usize, dh as usize)))
+        }
+        _ => None,
+    };
+    Some(Ready { media, smooth })
 }
 
 impl Comic {
@@ -258,7 +293,7 @@ impl Comic {
             return None;
         }
         let id = comic_id(&bytes, &pages);
-        Some(Self { bytes, pages, page: 0, id })
+        Some(Self { bytes: std::sync::Arc::new(bytes), pages, page: 0, id, ready: Vec::new(), coming: None })
     }
 
     fn page_name(&self) -> &str {
@@ -267,8 +302,67 @@ impl Comic {
 
     fn load_page(&self) -> Option<LoadedMedia> {
         let (index, name) = &self.pages[self.page];
-        let data = comic_page(&self.bytes, *index, MAX_PAGE_BYTES)?;
-        LoadedMedia::from_bytes(data, &extension(Path::new(name)), self.bytes.len() as u64)
+        make_ready(&self.bytes, *index, name, None).map(|r| r.media)
+    }
+
+    /// The page after `n` (after the last, the first).
+    fn after(&self, n: usize) -> usize {
+        if n + 1 < self.pages.len() {
+            n + 1
+        } else {
+            0
+        }
+    }
+
+    fn before(&self, n: usize) -> usize {
+        if n > 0 {
+            n - 1
+        } else {
+            self.pages.len() - 1
+        }
+    }
+
+    /// The page made ready aside, if it's done (`wait`: waiting for it).
+    fn collect(&mut self, wait: bool) {
+        let Some((n, rx)) = &self.coming else { return };
+        let got = if wait { rx.recv().map_err(|_| std::sync::mpsc::TryRecvError::Disconnected) } else { rx.try_recv() };
+        match got {
+            Ok(r) => {
+                let n = *n;
+                self.coming = None;
+                if let Some(r) = r {
+                    self.ready.retain(|(m, _)| *m != n);
+                    self.ready.push((n, r));
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.coming = None,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    }
+
+    /// Page `n`, ready if it was made so (waiting for it if it's being).
+    fn take(&mut self, n: usize) -> Option<Ready> {
+        if self.coming.as_ref().is_some_and(|(m, _)| *m == n) {
+            self.collect(true);
+        }
+        let i = self.ready.iter().position(|(m, _)| *m == n)?;
+        Some(self.ready.swap_remove(i).1)
+    }
+
+    /// Makes the page after the one showing ready aside, resized for a
+    /// viewport `vw` wide; keeps only the pages either side.
+    fn look_ahead(&mut self, vw: Option<i32>) {
+        let (next, prev) = (self.after(self.page), self.before(self.page));
+        self.ready.retain(|(m, _)| *m == next || *m == prev);
+        if self.coming.is_some() || next == self.page || self.ready.iter().any(|(m, _)| *m == next) {
+            return;
+        }
+        let (bytes, (index, name)) = (self.bytes.clone(), self.pages[next].clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(make_ready(&bytes, index, &name, vw));
+        });
+        self.coming = Some((next, rx));
     }
 }
 
@@ -661,6 +755,13 @@ struct App {
     /// waiting events are in, not once per mouse move or wheel notch: the
     /// whole window goes to the X server each time.
     dirty: bool,
+    /// The window as last drawn, kept in the X server: each drawing is put
+    /// there and then copied to the window in one go, so it's never seen
+    /// half drawn (tearing); covered and shown again, it's copied back.
+    back: Option<(Pixmap, i32, i32)>,
+    /// What `back` holds, to send only the rows that changed.
+    shown_px: Vec<u32>,
+    upload: Vec<u8>,
 }
 
 struct Atoms {
@@ -749,6 +850,9 @@ impl App {
             ask: None,
             memory,
             dirty: true,
+            back: None,
+            shown_px: Vec::new(),
+            upload: Vec::new(),
             atoms,
             keymap,
         };
@@ -791,9 +895,11 @@ impl App {
         if let Some(p) = self.files.get(self.idx) {
             if is_comic(p) {
                 self.comic = Comic::open(p);
+                let vw = self.ahead_width();
                 if let Some(c) = &mut self.comic {
                     c.page = if last_page { c.pages.len() - 1 } else { self.memory.page(&c.id).unwrap_or(0).min(c.pages.len() - 1) };
                     self.media = c.load_page();
+                    c.look_ahead(vw);
                     if self.memory.choice == memory::Choice::Unasked && self.ask.is_none() && self.edit.is_none() {
                         self.ask = Some(Ask::Memory);
                     }
@@ -861,9 +967,31 @@ impl App {
     }
 
     fn show_page_at(&mut self, n: usize, top: bool) -> Res<()> {
+        let vw = self.ahead_width();
         let Some(c) = &mut self.comic else { return Ok(()) };
-        c.page = n.min(c.pages.len() - 1);
-        self.media = c.load_page();
+        let n = n.min(c.pages.len() - 1);
+        // The page left is kept, resized as it was, for scrolling back up.
+        if let Some(media) = self.media.take() {
+            let smooth = match (&self.smoothed, media.single.as_ref()) {
+                (Some((k, img)), Some(f)) if k.0 == f.pixels.as_ptr() as usize => Some(((k.3, k.4), img.clone())),
+                _ => None,
+            };
+            if n != c.page && self.edit.is_none() {
+                c.ready.retain(|(m, _)| *m != c.page);
+                c.ready.push((c.page, Ready { media, smooth }));
+            }
+        }
+        c.page = n;
+        match c.take(n) {
+            Some(r) => {
+                if let (Some((size, img)), Some(f)) = (r.smooth, r.media.single.as_ref()) {
+                    self.smoothed = Some(((f.pixels.as_ptr() as usize, f.width, f.height, size.0, size.1), img));
+                }
+                self.media = Some(r.media);
+            }
+            None => self.media = c.load_page(),
+        }
+        c.look_ahead(vw);
         // Not worth a notice on every page turned; M shows if it can't.
         let _ = self.memory.keep(&c.id, c.page);
         self.pan_x = 0;
@@ -1200,6 +1328,12 @@ impl App {
         }
     }
 
+    /// The viewport's width, for resizing pages made ready aside: only when
+    /// they'd be shown resized (fitted, smooth, not editing).
+    fn ahead_width(&self) -> Option<i32> {
+        (self.smooth && self.edit.is_none() && matches!(self.zoom, ZoomMode::Fit)).then(|| self.viewport_rect().w)
+    }
+
     fn viewport_rect(&self) -> Rect {
         Rect::new(4, TOOLBAR_H + 2, (self.w - 8).max(10), (self.h - TOOLBAR_H - STATUS_H - 4).max(10))
     }
@@ -1352,13 +1486,26 @@ impl App {
             return;
         }
 
+        let (end_x, end_y) = (end_x.min(s.width as i32), end_y.min(s.height as i32));
+        if start_x < 0 || start_y < 0 || start_x >= end_x || start_y >= end_y {
+            return;
+        }
         // Which picture column each screen column shows: the same on every row.
         let src_xs: Vec<usize> = (start_x..end_x).map(|x| ((x - dx) as usize * iw / dw as usize).min(iw - 1)).collect();
+        let stride = s.stride;
+        let px = s.pixels_mut();
         for y in start_y..end_y {
             let src_y = ((y - dy) as usize * ih / dh as usize).min(ih - 1);
             let row = &img.pixels[src_y * iw..(src_y + 1) * iw];
-            for (x, &src_x) in (start_x..end_x).zip(&src_xs) {
-                s.put(x, y, row[src_x]);
+            let out = &mut px[y as usize * stride + start_x as usize..y as usize * stride + end_x as usize];
+            if dw as usize == iw {
+                // Already its size (resized aside): the row as it is.
+                let from = (start_x - dx) as usize;
+                out.copy_from_slice(&row[from..from + out.len()]);
+            } else {
+                for (o, &src_x) in out.iter_mut().zip(&src_xs) {
+                    *o = row[src_x];
+                }
             }
         }
     }
@@ -1519,7 +1666,67 @@ impl App {
         }
 
         self.draw_dialog(&mut s);
-        ferro_ui::show(&self.conn, self.win, self.gc, self.depth, &s, self.w, self.h)
+        self.present(&s)
+    }
+
+    /// Puts what's drawn on the window: the rows that changed into `back`,
+    /// then those copied to the window at once.
+    fn present(&mut self, s: &Surface) -> Res<()> {
+        let (w, h) = (self.w, self.h);
+        let px = s.pixels();
+        if w <= 0 || h <= 0 || s.stride != w as usize || px.len() != (w * h) as usize {
+            return ferro_ui::show(&self.conn, self.win, self.gc, self.depth, s, w, h);
+        }
+        if !self.back.is_some_and(|(_, bw, bh)| bw == w && bh == h) {
+            if let Some((p, _, _)) = self.back.take() {
+                self.conn.free_pixmap(p)?;
+            }
+            let p = self.conn.generate_id()?;
+            self.conn.create_pixmap(self.depth, p, self.win, w as u16, h as u16)?;
+            self.back = Some((p, w, h));
+            self.shown_px.clear();
+        }
+        let Some((pix, _, _)) = self.back else { return Ok(()) };
+        let wu = w as usize;
+        let (top, bottom) = if self.shown_px.len() == px.len() {
+            let same = |(a, b): (&[u32], &[u32])| a == b;
+            let pairs = || px.chunks_exact(wu).zip(self.shown_px.chunks_exact(wu));
+            let Some(top) = pairs().position(|p| !same(p)) else { return Ok(()) };
+            let bottom = pairs().rposition(|p| !same(p)).unwrap_or(top) + 1;
+            (top, bottom)
+        } else {
+            (0, h as usize)
+        };
+        // In pieces no bigger than the server takes (and a megabyte).
+        let most = self.conn.maximum_request_bytes().min(1 << 20) - 64;
+        let rows_per = (most / (wu * 4)).max(1);
+        let mut row = top;
+        while row < bottom {
+            let n = rows_per.min(bottom - row);
+            self.upload.clear();
+            for p in &px[row * wu..(row + n) * wu] {
+                self.upload.extend_from_slice(&p.to_le_bytes());
+            }
+            self.conn.put_image(ImageFormat::Z_PIXMAP, pix, self.gc, w as u16, n as u16, 0, row as i16, 0, self.depth, &self.upload)?;
+            row += n;
+        }
+        self.conn.copy_area(pix, self.win, self.gc, 0, top as i16, 0, top as i16, w as u16, (bottom - top) as u16)?;
+        self.shown_px.clear();
+        self.shown_px.extend_from_slice(px);
+        self.conn.flush()?;
+        Ok(())
+    }
+
+    /// Part of the window shown again: copied back from `back`, not drawn
+    /// again, when that's the window's size.
+    fn expose(&mut self, e: &ExposeEvent) -> Res<()> {
+        match self.back {
+            Some((pix, w, h)) if w == self.w && h == self.h && !self.dirty => {
+                self.conn.copy_area(pix, self.win, self.gc, e.x as i16, e.y as i16, e.x as i16, e.y as i16, e.width, e.height)?;
+                Ok(())
+            }
+            _ => self.paint(),
+        }
     }
 
     /// A click while a question or notice is up: only its buttons count.
@@ -1939,6 +2146,9 @@ impl App {
 
     fn tick(&mut self) -> Res<()> {
         self.collect_smooth();
+        if let Some(c) = &mut self.comic {
+            c.collect(false);
+        }
         let now = Instant::now();
         let mut need_paint = false;
 
@@ -1977,7 +2187,7 @@ fn main() -> Res<()> {
     loop {
         while let Some(event) = app.conn.poll_for_event()? {
             match event {
-                Event::Expose(_) => app.paint()?,
+                Event::Expose(e) => app.expose(&e)?,
                 Event::ConfigureNotify(e) => {
                     let nw = i32::from(e.width);
                     let nh = i32::from(e.height);
@@ -2330,6 +2540,69 @@ mod tests {
             }
         }
         w.finish().unwrap().into_inner()
+    }
+
+    fn comic_of(pages: usize, w: usize, h: usize) -> Comic {
+        let jpg = encode(&picture(w, h), true).unwrap();
+        let names: Vec<String> = (0..pages).map(|i| format!("p{i}.jpg")).collect();
+        let files: Vec<(&str, &[u8], bool)> = names.iter().map(|n| (n.as_str(), jpg.as_slice(), true)).collect();
+        let bytes = make_zip(&files);
+        let pages = comic_pages(&bytes).unwrap();
+        let id = comic_id(&bytes, &pages);
+        Comic { bytes: std::sync::Arc::new(bytes), pages, page: 0, id, ready: Vec::new(), coming: None }
+    }
+
+    #[test]
+    fn the_next_page_is_made_ready_aside_resized_for_the_window() {
+        let mut c = comic_of(3, 40, 60);
+        c.look_ahead(Some(100));
+        assert_eq!(c.coming.as_ref().map(|x| x.0), Some(1));
+        // Turning to it waits for it if it isn't done, and takes it.
+        let r = c.take(1).unwrap();
+        assert!(c.coming.is_none() && c.ready.is_empty());
+        let f = r.media.single.as_ref().unwrap();
+        assert_eq!((f.width, f.height), (40, 60));
+        let ((dw, dh), img) = r.smooth.unwrap();
+        assert_eq!((dw, dh), comic_fit(100, 40, 60));
+        assert_eq!((dw, dh), (100, 150));
+        assert_eq!((img.width, img.height), (100, 150));
+        // Not resized when it isn't shown resized (zoomed, or T).
+        assert!(make_ready(&c.bytes, c.pages[0].0, &c.pages[0].1, None).unwrap().smooth.is_none());
+        assert!(make_ready(&c.bytes, c.pages[0].0, &c.pages[0].1, Some(40)).unwrap().smooth.is_none());
+        // Only the pages either side are kept; after the last, the first.
+        c.page = 2;
+        c.ready.push((0, make_ready(&c.bytes, c.pages[0].0, &c.pages[0].1, None).unwrap()));
+        c.look_ahead(None);
+        assert!(c.coming.is_none(), "the next page, the first, is ready already");
+        c.page = 1;
+        c.look_ahead(None);
+        assert!(c.ready.iter().all(|(m, _)| *m == 0 || *m == 2));
+        assert_eq!(c.coming.as_ref().map(|x| x.0), Some(2));
+        c.collect(true);
+        assert!(c.ready.iter().any(|(m, _)| *m == 2));
+        assert!(c.take(5).is_none());
+    }
+
+    #[test]
+    fn drawn_rows_are_the_pictures_whether_resized_or_not() {
+        let img = picture(30, 20);
+        let vp = Rect::new(2, 3, 25, 15);
+        for (dx, dy, dw, dh) in [(-4, -2, 30, 20), (5, 6, 30, 20), (0, 0, 61, 41), (3, -5, 12, 9)] {
+            let mut s = Surface::new(40, 30);
+            App::draw_image_scaled(&mut s, vp, &img, dx, dy, dw, dh);
+            for y in 0..30 {
+                for x in 0..40 {
+                    let inside = vp.contains(x, y) && x >= dx && x < dx + dw && y >= dy && y < dy + dh;
+                    let want = if inside {
+                        let (sx, sy) = ((x - dx) as usize * 30 / dw as usize, (y - dy) as usize * 20 / dh as usize);
+                        img.pixels[sy.min(19) * 30 + sx.min(29)]
+                    } else {
+                        0
+                    };
+                    assert_eq!(s.pixels()[y as usize * 40 + x as usize], want, "{x},{y} drawn at {dx},{dy} {dw}x{dh}");
+                }
+            }
+        }
     }
 
     #[test]
