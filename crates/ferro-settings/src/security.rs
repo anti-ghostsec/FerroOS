@@ -24,8 +24,9 @@ pub struct Check {
 /// What's to check, from what the system says about itself: `mounts` is
 /// /proc/mounts, `switches` the Network & Privacy switches, `firewall`
 /// whether nftables runs, `updated_days` since the package lists were
-/// fetched, `lockdown` and `apparmor` the kernel's own files.
-pub fn checks(mounts: &str, switches: &str, firewall: bool, updated_days: Option<u64>, lockdown: &str, apparmor: &str) -> Vec<Check> {
+/// fetched, `lockdown` and `apparmor` the kernel's own files, and `more`
+/// the rest (below).
+pub fn checks(mounts: &str, switches: &str, firewall: bool, updated_days: Option<u64>, lockdown: &str, apparmor: &str, more: &More) -> Vec<Check> {
     let on = |key: &str| switches.lines().filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == key).is_some_and(|(_, v)| v.trim() == "true");
     let root = mounts.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).find(|f| f.get(1) == Some(&"/"));
     let encrypted = root.is_some_and(|f| f[0].starts_with("/dev/mapper/") || f[0].starts_with("/dev/dm-"));
@@ -60,7 +61,81 @@ pub fn checks(mounts: &str, switches: &str, firewall: bool, updated_days: Option
             fix: None,
         },
         Check { name: "AppArmor", ok: apparmor.trim() == "Y", said: if apparmor.trim() == "Y" { "On".into() } else { "Off".into() }, fix: None },
+        Check {
+            name: "USB Kill",
+            ok: more.usb_kill,
+            said: if more.usb_kill { "On".into() } else { "Off: a plugged-in device can read or copy what's open".into() },
+            fix: Some(("Set up...", "ferro-settings --usbkill")),
+        },
+        // Only with the disk encrypted: without, the disk is read directly.
+        Check {
+            name: "Boot menu password",
+            ok: more.boot_password || !encrypted,
+            said: match (more.boot_password, encrypted) {
+                (true, _) => "On: changing how FerroOS starts asks for it".into(),
+                (false, true) => "Off: anyone at the boot menu can change how FerroOS starts".into(),
+                (false, false) => "Off (the disk isn't encrypted)".into(),
+            },
+            fix: if more.boot_password {
+                Some((
+                    "Show...",
+                    "ferro-terminal -e sh -c 'sudo /usr/local/sbin/ferro-boot-password show; echo; echo Write it down somewhere safe.; read x'",
+                ))
+            } else if encrypted {
+                Some(("Turn on", "ferro-programs --run 'Putting a password on the boot menu' --root -- /usr/local/sbin/ferro-boot-password setup"))
+            } else {
+                None
+            },
+        },
+        Check {
+            name: "Remote management (Intel AMT)",
+            ok: !more.amt,
+            said: if more.amt { "On: it reads memory over the network. Turn it off in the firmware".into() } else { "None found".into() },
+            fix: None,
+        },
     ]
+}
+
+/// What else the Security page looks at.
+#[derive(Default)]
+pub struct More {
+    /// USB Kill is on (ferro-usbkill status).
+    pub usb_kill: bool,
+    /// The boot menu has a password (ferro-boot-password).
+    pub boot_password: bool,
+    /// Intel AMT (vPro's remote management) is there and on: its parts of
+    /// the Management Engine answer, or its serial-over-network port is a
+    /// device. It reads memory over the network on its own, under the
+    /// system, and only the firmware's settings switch it off.
+    pub amt: bool,
+}
+
+/// AMT's parts of the Management Engine (its host interface and its local
+/// manageability service), as /sys/bus/mei/devices/*/uuid names them.
+const AMT_UUIDS: [&str; 2] = ["12f80028-b4b7-4b2d-aca8-46e0ff65814c", "6733a4db-0476-4e7b-b3af-bcfc29bee7a7"];
+
+/// Whether AMT is on: `mei_uuids` are the Management Engine's parts, `sol`
+/// the vendor and class of PCI 00:16.3 (AMT's serial port over the network).
+pub fn amt_on(mei_uuids: &[String], sol: Option<(&str, &str)>) -> bool {
+    mei_uuids.iter().any(|u| AMT_UUIDS.contains(&u.trim().to_ascii_lowercase().as_str()))
+        || sol.is_some_and(|(vendor, class)| vendor.trim() == "0x8086" && class.trim().starts_with("0x0700"))
+}
+
+fn read_more() -> More {
+    let read = |p: &str| std::fs::read_to_string(p).unwrap_or_default();
+    let uuids: Vec<String> = std::fs::read_dir("/sys/bus/mei/devices")
+        .map(|d| d.flatten().filter_map(|e| std::fs::read_to_string(e.path().join("uuid")).ok()).collect())
+        .unwrap_or_default();
+    let (vendor, class) = (read("/sys/bus/pci/devices/0000:00:16.3/vendor"), read("/sys/bus/pci/devices/0000:00:16.3/class"));
+    let usb_kill = std::process::Command::new("/usr/local/sbin/ferro-usbkill")
+        .arg("status")
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "on");
+    More {
+        usb_kill,
+        boot_password: std::path::Path::new("/etc/grub.d/01_ferro-password").exists(),
+        amt: amt_on(&uuids, (!vendor.is_empty()).then_some((vendor.as_str(), class.as_str()))),
+    }
 }
 
 fn read_checks() -> Vec<Check> {
@@ -76,6 +151,7 @@ fn read_checks() -> Vec<Check> {
         updated,
         &read("/sys/kernel/security/lockdown"),
         &read("/sys/module/apparmor/parameters/enabled"),
+        &read_more(),
     )
 }
 
@@ -178,15 +254,32 @@ mod tests {
     #[test]
     fn says_what_needs_a_look() {
         let mounts = "/dev/mapper/ferro-system / ext4 rw 0 0\n";
-        let c = checks(mounts, "microphone = false\ncamera = true\nvpn = true\n", true, Some(2), "none [integrity] confidentiality", "Y\n");
+        let good = More { usb_kill: true, boot_password: true, amt: false };
+        let c = checks(mounts, "microphone = false\ncamera = true\nvpn = true\n", true, Some(2), "none [integrity] confidentiality", "Y\n", &good);
         let bad: Vec<&str> = c.iter().filter(|c| !c.ok).map(|c| c.name).collect();
         assert_eq!(bad, ["Camera"]);
-        let c = checks("/dev/sda1 / ext4 rw 0 0\n", "", false, None, "[none] integrity", "N");
-        assert!(c.iter().all(|c| !c.ok || c.name == "Microphone" || c.name == "Camera"));
+        let c = checks(mounts, "vpn = true\n", true, Some(2), "[confidentiality]", "Y", &More { amt: true, ..More::default() });
+        let bad: Vec<&str> = c.iter().filter(|c| !c.ok).map(|c| c.name).collect();
+        assert_eq!(bad, ["USB Kill", "Boot menu password", "Remote management (Intel AMT)"]);
+        let c = checks("/dev/sda1 / ext4 rw 0 0\n", "", false, None, "[none] integrity", "N", &More::default());
+        assert!(c.iter().all(|c| !c.ok
+            || c.name == "Microphone"
+            || c.name == "Camera"
+            || c.name == "Boot menu password"
+            || c.name.starts_with("Remote")));
+        assert!(c.iter().find(|c| c.name == "Boot menu password").is_some_and(|c| c.fix.is_none()));
         assert_eq!(c[2].said, "Never checked");
         assert!(c[1].fix.is_some());
         for i in 0..c.len() {
             assert!(fix_button(i).x > 32 + 30 * GLYPH_W);
         }
+    }
+
+    #[test]
+    fn finds_amt() {
+        assert!(amt_on(&["12F80028-B4B7-4B2D-ACA8-46E0FF65814C\n".into()], None));
+        assert!(amt_on(&[], Some(("0x8086\n", "0x070002\n"))));
+        assert!(!amt_on(&["8e6a6715-9abc-4043-88ef-9e39c6f63e0f".into()], Some(("0x8086", "0x078000"))));
+        assert!(!amt_on(&[], None));
     }
 }

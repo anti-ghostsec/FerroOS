@@ -625,6 +625,17 @@ if [ -x /usr/local/sbin/ferro-bootcheck ] && [ -f /usr/local/lib/ferro-heavy/fer
     fi
     echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/ferro-bootcheck ] && [ -s /var/lib/ferro/boot.sums ]; then /usr/local/sbin/ferro-bootcheck record; fi"; };' >/etc/apt/apt.conf.d/60-ferro-bootcheck
 fi
+# A password on the boot menu's editing, for encrypted installations from
+# before the installer set one (FerroOS still starts without it; see
+# ferro-boot-password). Checked after every apt run, so an update of GRUB
+# never makes a start ask for it.
+if [ -x /usr/local/sbin/ferro-boot-password ] && [ -r /boot/grub/grub.cfg ] && grep -qs '^ferro-system[[:space:]]' /etc/crypttab; then
+    echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/ferro-boot-password ]; then /usr/local/sbin/ferro-boot-password check || true; fi"; };' >/etc/apt/apt.conf.d/59-ferro-boot-password
+    if [ ! -f /etc/grub.d/01_ferro-password ] && [ ! -e /etc/ferro/boot-password-off ]; then
+        /usr/local/sbin/ferro-boot-password setup || echo "ferro-update: couldn't put a password on the boot menu." >&2
+    fi
+    /usr/local/sbin/ferro-boot-password check || true
+fi
 # What's deleted (an emptied Recycle Bin) is emptied by the SSD at once, not
 # up to a week later at the weekly trim: discard on the main drive.
 if grep -Eq '^[^#[:space:]]+[[:space:]]+/[[:space:]]+ext4[[:space:]]+errors=remount-ro,noatime[[:space:]]' /etc/fstab; then
@@ -850,6 +861,17 @@ if [ -f "$X" ] && grep -q '^ *picom -b --config /etc/xdg/picom.conf' "$X"; then
     cp "$X" "$X.bak-before-gate-run"
     sed -i 's|^\( *\)picom -b --config /etc/xdg/picom.conf|\1/usr/local/bin/ferro-xgate run --detach /usr/bin/picom --config /etc/xdg/picom.conf|' "$X"
 fi
+# Sessions from before it was offered: USB Kill, when off, is offered once
+# after the next log on.
+if [ -f "$X" ] && ! grep -q 'usbkill-asked' "$X" && grep -q '^exec /usr/local/bin/ferro-wm' "$X"; then
+    cp "$X" "$X.bak-before-usbkill-ask"
+    sed -i '/^exec \/usr\/local\/bin\/ferro-wm/i\
+# USB Kill is off: offered once, a little after the first log on.\
+if [ ! -e "$HOME/.config/ferro/usbkill-asked" ] && [ "$(/usr/local/sbin/ferro-usbkill status 2>/dev/null)" = off ] && command -v notify-send >/dev/null 2>&1; then\
+    mkdir -p "$HOME/.config/ferro" && : >"$HOME/.config/ferro/usbkill-asked"\
+    (sleep 8; [ "$(notify-send -a FerroOS -t 0 -A setup='\''Set up USB Kill'\'' '\''USB Kill is off'\'' '\''With it on, a device plugged in while the screen is locked switches the computer off before it can read what is open. Your own devices can be allowed.'\'')" = setup ] && ferro-settings --usbkill) &\
+fi' "$X"
+fi
 # And for whoever is updating, at once: no need to wait for the log on.
 if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ] && [ -x /usr/local/bin/ferro-audio ]; then
     su "$SUDO_USER" -s /bin/sh -c '/usr/local/bin/ferro-audio apply' </dev/null >/dev/null 2>&1 || true
@@ -867,6 +889,21 @@ if [ -f "$G" ] && ! grep -q 'amdgpu.sg_display=0' "$G"; then
     else
         cp "$G.bak-before-sg-display" "$G"
         echo "ferro-update: couldn't change the boot options for Ryzen graphics." >&2
+    fi
+fi
+# The kernel's memory, where the disk's key is, not even read by root
+# (lockdown=confidentiality, from integrity: /proc/kcore, BPF and tracing
+# can't read it either), from the next start.
+if [ -f "$G" ] && grep -q ' lockdown=integrity ' "$G"; then
+    cp "$G" "$G.bak-before-confidentiality"
+    sed -i 's/ lockdown=integrity / lockdown=confidentiality /' "$G"
+    if grep -q ' lockdown=confidentiality ' "$G" && command -v update-grub >/dev/null 2>&1 && update-grub >/dev/null 2>&1; then
+        echo "Not even root reads the kernel's memory now (from the next restart)."
+        [ -s /var/lib/ferro/boot.sums ] && /usr/local/sbin/ferro-bootcheck record 2>/dev/null
+    else
+        cp "$G.bak-before-confidentiality" "$G"
+        command -v update-grub >/dev/null 2>&1 && update-grub >/dev/null 2>&1
+        echo "ferro-update: couldn't change the kernel's lockdown." >&2
     fi
 fi
 systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true

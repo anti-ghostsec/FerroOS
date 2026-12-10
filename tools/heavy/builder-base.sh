@@ -76,7 +76,7 @@ mkdir -p $R/usr/local/share/ferro/sounds
 install -m 644 /in/heavy/sounds/*.wav $R/usr/local/share/ferro/sounds/ || fail "sounds"
 mkdir -p $R/usr/local/sbin
 install -m 755 /in/heavy/ferro-tor /in/heavy/ferro-portal /in/heavy/ferro-restore /in/heavy/ferro-switch-hardware /in/heavy/ferro-vpn /in/heavy/ferro-vm-vpn-killswitch \
-    /in/heavy/ferro-endtask /in/heavy/ferro-usb-lock /in/heavy/ferro-drive /in/heavy/ferro-update-hold /in/heavy/ferro-trim /in/heavy/ferro-bootcheck $R/usr/local/sbin/ || fail "ferro-tor"
+    /in/heavy/ferro-endtask /in/heavy/ferro-usb-lock /in/heavy/ferro-drive /in/heavy/ferro-update-hold /in/heavy/ferro-trim /in/heavy/ferro-bootcheck /in/heavy/ferro-boot-password $R/usr/local/sbin/ || fail "ferro-tor"
 # Encrypted extra drives that open at startup are mounted under here.
 mkdir -p $R/Drives
 # Properties > Restricted's root half: run with sudo, the password asked.
@@ -306,6 +306,11 @@ if [ -s /run/ferro/boot-changed ] && command -v notify-send >/dev/null 2>&1; the
     (sleep 5; notify-send -u critical -a "FerroOS" "Startup files were changed" \
         "Files in /boot changed since FerroOS last changed them: $(head -n 3 /run/ferro/boot-changed | tr '\n' ' '). If you didn't update or change the computer's startup yourself, someone may have tampered with it to catch your passphrase. Don't trust it until you've reinstalled /boot.") &
 fi
+# USB Kill is off: offered once, a little after the first log on.
+if [ ! -e "$HOME/.config/ferro/usbkill-asked" ] && [ "$(/usr/local/sbin/ferro-usbkill status 2>/dev/null)" = off ] && command -v notify-send >/dev/null 2>&1; then
+    mkdir -p "$HOME/.config/ferro" && : >"$HOME/.config/ferro/usbkill-asked"
+    (sleep 8; [ "$(notify-send -a FerroOS -t 0 -A setup='Set up USB Kill' 'USB Kill is off' 'With it on, a device plugged in while the screen is locked switches the computer off before it can read what is open. Your own devices can be allowed.')" = setup ] && ferro-settings --usbkill) &
+fi
 exec /usr/local/bin/ferro-wm
 EOF
 chmod 755 $R/etc/X11/xinit/xinitrc
@@ -326,6 +331,10 @@ install -m 644 /in/heavy/ferro-bootcheck.service $R/usr/local/lib/ferro-heavy/ |
 install -m 644 /in/heavy/ferro-bootcheck.service $R/etc/systemd/system/ || fail "ferro-bootcheck.service"
 chroot $R systemctl enable ferro-bootcheck.service >/dev/null 2>&1 || fail "enable ferro-bootcheck"
 echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/ferro-bootcheck ] && [ -s /var/lib/ferro/boot.sums ]; then /usr/local/sbin/ferro-bootcheck record; fi"; };' >$R/etc/apt/apt.conf.d/60-ferro-bootcheck
+# The boot menu's password (ferro-boot-password, set by the installer): an
+# update of GRUB must never make FerroOS ask for it to start. Checked
+# before the startup files are noted again (60-ferro-bootcheck).
+echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/ferro-boot-password ]; then /usr/local/sbin/ferro-boot-password check || true; fi"; };' >$R/etc/apt/apt.conf.d/59-ferro-boot-password
 # The duress PIN at the disk passphrase prompt (see unlock-disk).
 mkdir -p $R/etc/initramfs-tools/hooks
 install -m 755 /in/heavy/initramfs-duress $R/etc/initramfs-tools/hooks/ferro-duress || fail "duress hook"
@@ -572,7 +581,7 @@ cat >/iso/boot/grub/grub.cfg <<'EOF'
 set timeout=5
 set default=0
 menuentry "FerroOS Heavy (try it, or install from its Start menu)" {
-    linux /live/vmlinuz boot=live quiet lockdown=integrity intel_iommu=on amd_iommu=force_isolation iommu=force iommu.passthrough=0 iommu.strict=1 efi=disable_early_pci_dma slab_nomerge randomize_kstack_offset=on vsyscall=none init_on_alloc=1 init_on_free=1 page_alloc.shuffle=1 transparent_hugepage=never dhash_entries=32768 ihash_entries=16384 thash_entries=4096 uhash_entries=512 udev.children_max=2 amdgpu.sg_display=0 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0 @BOOT_OPTIONS@
+    linux /live/vmlinuz boot=live quiet lockdown=confidentiality intel_iommu=on amd_iommu=force_isolation iommu=force iommu.passthrough=0 iommu.strict=1 efi=disable_early_pci_dma slab_nomerge randomize_kstack_offset=on vsyscall=none init_on_alloc=1 init_on_free=1 page_alloc.shuffle=1 transparent_hugepage=never dhash_entries=32768 ihash_entries=16384 thash_entries=4096 uhash_entries=512 udev.children_max=2 amdgpu.sg_display=0 i915.enable_psr=0 i915.enable_fbc=0 i915.enable_dc=0 @BOOT_OPTIONS@
     initrd /live/initrd.img
 }
 EOF

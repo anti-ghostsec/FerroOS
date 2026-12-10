@@ -9,7 +9,8 @@ A private, hardened Linux with a Windows 95 desktop. It is built on Debian, play
 - A real Windows 95 style desktop: Start menu, taskbar, My Computer, Task Manager and a green Command Prompt
 - Full-disk encryption (LUKS2 with Argon2id) and no swap
 - A duress PIN that wipes the disk's keys and powers off, at boot, logon or the lock screen
-- Never sleeps, and Ctrl+Alt+End cuts power at once, so keys don't stay in a seized machine
+- Never sleeps, and Ctrl+Alt+End wipes the disk's key and cuts power at once, even with the display hung
+- A password on the boot menu, and a warning if the startup files are changed behind your back
 - USB Kill: powers off when a device is plugged in or pulled out without your say-so
 - Tor built in, kill switches for camera, mic and network in the tray, and programs ask before they see the screen
 - Steam, Proton, Vulkan, and NVIDIA drivers with CUDA when you want them
@@ -19,7 +20,7 @@ A private, hardened Linux with a Windows 95 desktop. It is built on Debian, play
 | ![Start menu](docs/screenshots/heavy-start-menu.png) | ![Files and Command Prompt](docs/screenshots/heavy-files-and-prompt.png) |
 | ![Task Manager](docs/screenshots/heavy-taskmgr.png) | ![Logon screen](docs/screenshots/heavy-logon.png) |
 
-FerroOS has had no outside security audit. If your life depends on it, use Tails or Whonix.
+FerroOS has had no outside security audit. It can't protect against what runs beneath it, like Intel AMT or a virtual machine's host (see [what it can't protect against](docs/DETAILS.md#what-ferroos-cant-protect-against)). If your life depends on it, use Tails or Whonix.
 
 ## Install
 

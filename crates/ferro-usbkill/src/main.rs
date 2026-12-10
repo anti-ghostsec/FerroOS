@@ -14,6 +14,8 @@
 //! the rules' commands, wipes what they list, and powers off at once: no
 //! programs are asked to close, nothing gets a chance to stop it.
 
+mod panic;
+
 use ferro_usbkill::{judge, scan, Action, Bus, Config, Rule, Verdict, When, BUSES, CONFIG, LAST, LOG};
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -242,6 +244,9 @@ fn fire(c: &Config, why: &str) {
         // SAFETY: sync has no preconditions.
         unsafe { libc::sync() };
     }
+    // The disks' keys out of memory first: a restart keeps memory as it
+    // was, and powered off it fades only over seconds.
+    panic::wipe_disk_keys(Duration::from_millis(300));
     let how = if c.action == Action::Restart { libc::RB_AUTOBOOT } else { libc::RB_POWER_OFF };
     // SAFETY: reboot with a valid command; it doesn't return when it works.
     unsafe { libc::reboot(how) };
@@ -368,6 +373,16 @@ fn watch() -> i32 {
     }
     // Last to be killed when memory runs out.
     let _ = std::fs::write("/proc/self/oom_score_adj", "-1000");
+    // What it does at the end must not need the disk, paused by then.
+    panic::lock_in_memory();
+    // The panic key, from under the display (see panic.rs): always, USB
+    // Kill on or off, as the desktop's own.
+    panic::watch_keys(|| {
+        note("panic key (Ctrl+Alt+End): powering off");
+        panic::wipe_disk_keys(Duration::from_millis(300));
+        // SAFETY: reboot with a valid command; it doesn't return when it works.
+        unsafe { libc::reboot(libc::RB_POWER_OFF) };
+    });
     // SAFETY: the handler only stores to an atomic.
     unsafe {
         for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {

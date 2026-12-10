@@ -176,15 +176,17 @@ if [ -n "$FERRO_TEST_SERIAL" ]; then
 fi
 if [ "$ENCRYPT" = "1" ]; then
     mkdir -p "$T/etc/ferro"
-    # Argon2id, salted: about a second and 256 MiB per guess. Without a
+    # Argon2id, salted: about two seconds and 512 MiB per guess (it's on
+    # the unencrypted /boot, in the startup files, so a copy of the disk
+    # can be guessed at; it's checked at every start, so not more). Without a
     # PIN, the hash of random bytes no one knows: the file (copied into the
     # startup files, see initramfs-duress) looks the same either way.
     secret=$FERRO_DURESS
     [ -n "$secret" ] || secret=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
     salt=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
-    hash=$(printf '%s' "$secret" | argon2 "$salt" -id -t 3 -m 18 -p 1 -l 32 -r) || die "couldn't protect the duress PIN"
+    hash=$(printf '%s' "$secret" | argon2 "$salt" -id -t 3 -m 19 -p 1 -l 32 -r) || die "couldn't protect the duress PIN"
     secret=
-    echo "argon2id 3 18 $salt $hash" >"$T/etc/ferro/duress.hash"
+    echo "argon2id 3 19 $salt $hash" >"$T/etc/ferro/duress.hash"
     chmod 600 "$T/etc/ferro/duress.hash"
 fi
 # The name and password travel in the environment, never in the script text.
@@ -205,6 +207,13 @@ grub-install --target=x86_64-efi --efi-directory=/boot/efi --uefi-secure-boot >/
 grub-install --target=x86_64-efi --efi-directory=/boot/efi --uefi-secure-boot --removable --no-nvram >/dev/null 2>&1
 update-grub >/dev/null 2>&1
 EOF
+# A password on changing how it starts at the boot menu (FerroOS itself
+# starts without one): sudo ferro-boot-password show. Not worth failing the
+# installation for.
+if [ "$ENCRYPT" = "1" ]; then
+    chroot "$T" /usr/local/sbin/ferro-boot-password setup >/dev/null 2>&1 ||
+        echo "ferro-install: the boot menu has no password (sudo ferro-boot-password setup once it's started)" >&2
+fi
 
 echo "== finishing"
 umount "$T/sys/firmware/efi/efivars" 2>/dev/null || true
