@@ -63,7 +63,30 @@ fail() {
 # The progress goes to a copy of the output (3), not the output itself: with
 # APT::Status-Fd=1 dpkg and the packages' scripts are left without one, and a
 # script that prints (initramfs-tools's) fails, so the update did.
+# Debian signs its package lists afresh every few hours, and apt refuses a
+# signature made "in the future": with the clock behind (a new laptop's,
+# one Windows kept in local time, NTP blocked on this network), every
+# update fails with "OpenPGP signature verification failed". So before
+# fetching the lists the clock is set from the Date of an answer from
+# Debian's own server, over HTTPS with its certificate checked (good for
+# months, so a clock hours off doesn't stop that): the server apt is about
+# to ask anyway, so nothing new learns of this machine. Only when it's more
+# than a minute off; the hardware clock is left as it is (Windows on the
+# same machine may keep it in local time).
+set_clock() {
+    command -v curl >/dev/null 2>&1 || return 0
+    d=$(curl -sI -m 15 --proto =https https://deb.debian.org/debian/ 2>/dev/null | sed -n 's/^[Dd]ate: *//p' | tr -d '\r' | head -n 1)
+    [ -n "$d" ] || return 0
+    t=$(date -u -d "$d" +%s 2>/dev/null) || return 0
+    off=$((t - $(date -u +%s)))
+    [ "${off#-}" -gt 60 ] || return 0
+    date -u -s "@$t" >/dev/null 2>&1 &&
+        echo "The clock was $((${off#-} / 60)) minutes $([ "$off" -gt 0 ] && echo behind || echo ahead): set from Debian's server."
+    return 0
+}
+
 apt_get() {
+    [ "${1:-}" != update ] || set_clock
     if [ -n "$GUI" ]; then
         apt-get -y -o APT::Status-Fd=3 -o Dpkg::Use-Pty=0 \
             -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold "$@" 3>&1
