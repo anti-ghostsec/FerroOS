@@ -929,6 +929,10 @@ impl App {
         };
 
         conn.change_property32(PropMode::REPLACE, win, atoms.wm_protocols, AtomEnum::ATOM, &[atoms.wm_delete])?;
+        // One class for every viewer window, so the desktop puts it back at
+        // the size and place it was left at (ferro-wm's windows.conf), the
+        // same for every picture and comic, never which one it was.
+        conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-viewer\0ferro-viewer\0")?;
         x11rb::properties::WmSizeHints { min_size: Some((MIN_W, MIN_H)), ..Default::default() }.set_normal_hints(&conn, win)?;
         conn.map_window(win)?;
         let keymap = Keymap::load(&conn)?;

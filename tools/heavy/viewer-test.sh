@@ -74,6 +74,7 @@ w=$(viewer_window)
 [ -n "$w" ] || { cat /tmp/viewer1.log; fail "no viewer window"; }
 sleep 1
 echo "first title: $(title "$w")"
+check "the desktop can remember its size (its class)" "$(xprop -display :9 -id "$w" WM_CLASS | sed 's/^[^=]*= //')" '"ferro-viewer", "ferro-viewer"'
 eval "$(xwininfo -display :9 -id "$w" | awk '/Width:/ { print "ww=" $2 } /Height:/ { print "wh=" $2 }')"
 # No's middle (dialog_rect, dialog_buttons in ferro-viewer).
 nx=$(((ww - 360) / 2 + 360 - 87 + 37))
