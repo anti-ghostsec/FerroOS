@@ -1,0 +1,43 @@
+# The Command Prompt's window (ferro-terminal runs Alacritty with this, at
+# /usr/local/share/ferro/alacritty.toml, unless you've made settings of
+# your own in ~/.config/alacritty/alacritty.toml): green on black, Ctrl+C
+# copies and Ctrl+V pastes, as in Windows.
+
+[general]
+# No control socket for other programs to send the window commands through.
+ipc_socket = false
+
+[env]
+# What programs are told the terminal is: one every computer knows, so
+# ssh to a server without Alacritty's own description still works.
+TERM = "xterm-256color"
+
+[window]
+padding = { x = 2, y = 2 }
+# The taskbar shows what ferro-terminal named the window, not what a
+# program inside it would rename it to.
+dynamic_title = false
+
+[scrolling]
+history = 10000
+
+[font]
+size = 10.0
+normal = { family = "DejaVu Sans Mono" }
+
+[colors.primary]
+background = "#000000"
+foreground = "#33ff33"
+
+[colors.cursor]
+text = "#000000"
+cursor = "#33ff33"
+
+[cursor]
+style = { shape = "Block", blinking = "On" }
+
+[keyboard]
+bindings = [
+    { key = "C", mods = "Control", action = "Copy" },
+    { key = "V", mods = "Control", action = "Paste" },
+]

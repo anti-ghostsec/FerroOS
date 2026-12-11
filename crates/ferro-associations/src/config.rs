@@ -343,7 +343,7 @@ pub fn parse_desktop_entry_content(content: &str, working_dir: Option<&Path>) ->
         "wisp".to_string()
     } else if terminal {
         let q = shell_quote(trimmed);
-        format!("lxterminal -e {q} || x-terminal-emulator -e sh -c {q}")
+        format!("ferro-terminal -e sh -c {q}")
     } else {
         trimmed.to_string()
     };
@@ -1034,7 +1034,7 @@ mod tests {
 
         let text_term = "[Desktop Entry]\nType=Application\nName=Top\nExec=htop\nTerminal=true\n";
         let cmd_term = parse_desktop_entry_content(text_term, None).unwrap();
-        assert!(cmd_term.contains("lxterminal -e"));
+        assert!(cmd_term.starts_with("ferro-terminal -e sh -c 'htop'"), "{cmd_term}");
 
         let text_link = "[Desktop Entry]\nType=Link\nURL=https://debian.org\n";
         let cmd_link = parse_desktop_entry_content(text_link, None).unwrap();

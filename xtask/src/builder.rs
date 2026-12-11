@@ -531,6 +531,7 @@ pub fn heavy_iso() {
         // The Sound Enhancer's plugin, which alsa-lib runs in each program.
         ("in/heavy/ferro-enhancer.so".to_owned(), fs::read(crate::build_plugin()).expect("read the Sound Enhancer's plugin")),
         ("in/heavy/dunst/50-ferro.conf".to_owned(), read("dunst/50-ferro.conf").into_bytes()),
+        ("in/heavy/alacritty.toml".to_owned(), read("alacritty.toml").into_bytes()),
     ];
     // Which release this is, when the release workflow has said (heavy/release).
     if let Ok(tag) = fs::read(heavy.join("release")) {
@@ -763,6 +764,13 @@ pub fn vpn_test() {
 /// firewall reload.
 pub fn switch_test() {
     script_test("switch", "tools/heavy/switch-test.sh", &["heavy/ferro-switch-hardware", "heavy/ferro-update"]);
+}
+
+/// `cargo xtask terminal-test`: the Command Prompt (heavy/ferro-terminal) in
+/// Alacritty on a virtual screen in a VM, LXTerminal when Alacritty can't
+/// start, and fish's settings. Prints PASS/FAIL lines.
+pub fn terminal_test() {
+    script_test("terminal", "tools/heavy/terminal-test.sh", &["heavy/ferro-terminal", "heavy/alacritty.toml", "heavy/harden.sh"]);
 }
 
 /// Runs `script` in the installer's VM, with `files` from the repo under /in.

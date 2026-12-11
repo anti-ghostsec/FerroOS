@@ -47,6 +47,10 @@ x11-xserver-utils
 picom
 xfonts-base
 lxterminal
+# The Command Prompt's window (ferro-terminal; LXTerminal if it can't start)
+# and fish, the other shell it offers: both written in Rust.
+alacritty
+fish
 zenity
 
 # Networking: wired and Wi-Fi, encrypted DNS, a firewall.

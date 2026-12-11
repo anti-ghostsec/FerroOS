@@ -2091,7 +2091,7 @@ impl Wm {
                         return self.open_app_context_menu(rx, ry, ch);
                     }
                     let command = match &nested.choices[i] {
-                        Choice::Run(app) if app.terminal => Some(format!("x-terminal-emulator -e {}", app.exec)),
+                        Choice::Run(app) if app.terminal => Some(in_terminal(&app.exec)),
                         Choice::Run(app) => Some(app.exec.clone()),
                         Choice::Action { command, .. } => Some(command.clone()),
                         _ => None,
@@ -2182,7 +2182,7 @@ impl Wm {
                         _ => {}
                     }
                     let command = match &sub.choices[i] {
-                        Choice::Run(app) if app.terminal => Some(format!("x-terminal-emulator -e {}", app.exec)),
+                        Choice::Run(app) if app.terminal => Some(in_terminal(&app.exec)),
                         Choice::Run(app) => Some(app.exec.clone()),
                         Choice::Action { command, .. } => Some(command.clone()),
                         _ => None,
@@ -2447,7 +2447,7 @@ impl Wm {
                 return Ok(());
             }
             let command = chosen.and_then(|i| match &menu.choices[i] {
-                Choice::Run(app) if app.terminal => Some(format!("x-terminal-emulator -e {}", app.exec)),
+                Choice::Run(app) if app.terminal => Some(in_terminal(&app.exec)),
                 Choice::Run(app) => Some(app.exec.clone()),
                 Choice::Action { command, .. } | Choice::Found { command, .. } => Some(command.clone()),
                 Choice::ShutDown => {
@@ -5210,4 +5210,10 @@ mod tests {
             _ => panic!("Expected Entry for ToggleAlignToGrid"),
         }
     }
+}
+
+/// A Start menu program that runs in a terminal (`Terminal=true`): in the
+/// Command Prompt's window, its command line run by sh as written.
+fn in_terminal(exec: &str) -> String {
+    format!("ferro-terminal -e sh -c {}", ferro_associations::shell_quote(exec))
 }

@@ -3,9 +3,14 @@
 # running bash (a login shell, so /etc/profile and ~/.profile apply), in the
 # green-on-black look. Opens in the current folder, or the one given.
 # Everything typed goes straight to bash: ping, nslookup, apt, pipes, scripts.
+# The window is Alacritty (written in Rust: what programs print can't take
+# over the terminal through a memory bug), LXTerminal if Alacritty can't
+# start (no OpenGL at all, say).
 
 #
 #   ferro-terminal [FOLDER]            a Command Prompt, opened in FOLDER
+#   ferro-terminal --fish [FOLDER]     the same, running fish (also written
+#                                      in Rust) instead of bash
 #   ferro-terminal -e PROGRAM [ARGS]   runs PROGRAM in a terminal window
 #                                      (Uninstall, Add Programs, installers)
 #   ferro-terminal --hold -e PROGRAM [ARGS]
@@ -19,17 +24,31 @@
 SH=/bin/bash
 [ -x "$SH" ] || SH=/bin/sh
 
+fish=""
+if [ "${1:-}" = "--fish" ]; then
+    shift
+    [ -x /usr/bin/fish ] && fish=/usr/bin/fish
+fi
+
 hold=""
 if [ "${1:-}" = "--hold" ]; then
     hold=1
     shift
 fi
 
-# The keys, as Windows people expect them: Ctrl+C copies (lxterminal.conf),
+# The keys, as Windows people expect them: Ctrl+C copies (the terminals'
+# settings: heavy/alacritty.toml, lxterminal.conf),
 # so Ctrl+Z stops what's running and Ctrl+Y pauses it (Linux's Ctrl+Z; `fg`
 # brings it back). Ctrl+Shift+Z can't be told from Ctrl+Z: the terminal
 # sends the same for both. Set on the terminal before anything runs in it.
-keys='stty intr "^Z" susp "^Y" 2>/dev/null; exec "$@"'
+# Alacritty's temporary folder (below) isn't theirs: what runs gets the one
+# it would have had.
+keys='rm -f "$FERRO_TERMINAL_STARTED" 2>/dev/null; unset FERRO_TERMINAL_STARTED
+if [ -n "${FERRO_TERMINAL_TMPDIR+x}" ]; then
+    if [ -n "$FERRO_TERMINAL_TMPDIR" ]; then export TMPDIR="$FERRO_TERMINAL_TMPDIR"; else unset TMPDIR; fi
+    unset FERRO_TERMINAL_TMPDIR
+fi
+stty intr "^Z" susp "^Y" 2>/dev/null; exec "$@"'
 
 if [ "${1:-}" = "-e" ]; then
     shift
@@ -46,14 +65,47 @@ if [ "${1:-}" = "-e" ]; then
         # of the script, so a file name can't become a command.
         set -- "$SH" -c '"$@"; s=$?; echo; printf "%s has finished (exit code %s). Press any key to close this window." "${1##*/}" "$s"; stty -icanon -echo min 1 2>/dev/null; dd bs=1 count=1 >/dev/null 2>&1' ferro-terminal "$@"
     fi
-    geometry=90x28
+    cols=90 lines=28
 else
     [ -n "$1" ] && cd "$1" 2>/dev/null
     title=Terminal
-    geometry=80x24
-    set -- "$SH" -l
+    cols=80 lines=24
+    if [ -n "$fish" ]; then
+        set -- "$fish" -l
+    else
+        set -- "$SH" -l
+    fi
 fi
 set -- "$SH" -c "$keys" ferro-terminal "$@"
+
+if command -v alacritty >/dev/null 2>&1; then
+    # A file that what runs in the window removes first thing (keys above):
+    # still there once Alacritty has closed, the window never came up (no
+    # OpenGL, a broken driver), and LXTerminal opens instead. Nothing has
+    # run yet then, so nothing runs twice. In the session's own folder in
+    # RAM, never on the disk.
+    dir=${XDG_RUNTIME_DIR:-}
+    [ -n "$dir" ] && [ -d "$dir" ] && [ -w "$dir" ] || dir=/tmp
+    if mark=$(mktemp "$dir/ferro-terminal.XXXXXX" 2>/dev/null); then
+        config=""
+        # Your own Alacritty settings, if you've made some; else FerroOS's.
+        if [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/alacritty/alacritty.toml" ] && [ ! -e "$HOME/.alacritty.toml" ] &&
+            [ -f /usr/local/share/ferro/alacritty.toml ]; then
+            config=/usr/local/share/ferro/alacritty.toml
+        fi
+        # Alacritty keeps a log file while it's open (removed as it closes)
+        # in the temporary folder: the session's own, in RAM, readable by
+        # this account alone.
+        FERRO_TERMINAL_TMPDIR=${TMPDIR:-} TMPDIR=$dir FERRO_TERMINAL_STARTED=$mark alacritty ${config:+--config-file "$config"} --title "$title" \
+            --working-directory "$PWD" -o "window.dimensions.columns=$cols" -o "window.dimensions.lines=$lines" -e "$@" 2>/dev/null
+        # The window came up and has closed: done, whatever ran in it
+        # returned (a `cmd || lxterminal` shortcut mustn't open a second).
+        if [ ! -e "$mark" ]; then
+            exit 0
+        fi
+        rm -f "$mark"
+    fi
+fi
 
 if command -v lxterminal >/dev/null 2>&1; then
     # lxterminal takes the command as one line: each argument quoted.
@@ -61,6 +113,6 @@ if command -v lxterminal >/dev/null 2>&1; then
     for a in "$@"; do
         line="$line '$(printf '%s' "$a" | sed "s/'/'\\\\''/g")'"
     done
-    exec lxterminal -t "$title" --geometry=$geometry --working-directory="$PWD" -e "$line"
+    exec lxterminal -t "$title" --geometry=${cols}x$lines --working-directory="$PWD" -e "$line"
 fi
 exec x-terminal-emulator -e "$@"

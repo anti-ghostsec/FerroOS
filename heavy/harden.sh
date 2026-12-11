@@ -441,6 +441,8 @@ echo 'RESUME=none' >/etc/initramfs-tools/conf.d/resume
 # ---- Mask unused virtual consoles and periodic background scrubbers.
 systemctl mask getty@tty3.service getty@tty4.service getty@tty5.service getty@tty6.service >/dev/null 2>&1 || true
 systemctl mask e2scrub_all.timer e2scrub_all.service >/dev/null 2>&1 || true
+# man-db (which fish needs) rebuilds its index of the manuals every day.
+systemctl mask man-db.timer man-db.service >/dev/null 2>&1 || true
 
 # ---- Firmware updates (fwupd): only when asked. Its daemon isn't started at
 # boot: D-Bus starts it when fwupdmgr needs it, and it quits again after two
@@ -468,6 +470,16 @@ export LESSHISTFILE=- PYTHON_HISTORY=/dev/null
 EOF
 # Shells that aren't login shells read only bash.bashrc.
 grep -q 'FerroOS: no history' /etc/bash.bashrc 2>/dev/null || printf '\n# FerroOS: no history written to disk (profile.d/60-ferro-history.sh).\nunset HISTFILE\n' >>/etc/bash.bashrc
+# fish, the Command Prompt's other shell (ferro-terminal --fish): no history
+# written to disk either, as for bash (profile.d/60-ferro-history.sh).
+mkdir -p /etc/fish/conf.d
+cat >/etc/fish/conf.d/60-ferro.fish <<'EOF'
+# FerroOS: no history written to disk (as for bash: profile.d/60-ferro-history.sh).
+set -g fish_history ""
+set -gx LESSHISTFILE -
+set -gx PYTHON_HISTORY /dev/null
+EOF
+chmod 644 /etc/fish/conf.d/60-ferro.fish
 
 # ---- Restrictive default umask (077): files created by users are private by default.
 mkdir -p /etc/profile.d

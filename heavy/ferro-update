@@ -731,6 +731,19 @@ if ! command -v wg-quick >/dev/null 2>&1; then
     echo "Adding the VPN's tools (wireguard-tools)..."
     apt-get install -y -q --no-install-recommends wireguard-tools >/dev/null 2>&1 || echo "  (they couldn't be added: sudo apt install wireguard-tools)"
 fi
+# The Command Prompt's window is Alacritty and fish its other shell (both
+# written in Rust), from the images after v1.0.120; LXTerminal stays, for
+# when Alacritty can't start. No fish history on disk, as for bash.
+if ! command -v alacritty >/dev/null 2>&1 || ! command -v fish >/dev/null 2>&1; then
+    echo "Adding the new Command Prompt window (Alacritty) and fish..."
+    apt-get install -y -q --no-install-recommends alacritty fish >/dev/null 2>&1 || echo "  (they couldn't be added: sudo apt install alacritty fish)"
+fi
+systemctl mask man-db.timer man-db.service >/dev/null 2>&1 || true
+if [ -d /etc/fish ] && [ ! -f /etc/fish/conf.d/60-ferro.fish ]; then
+    mkdir -p /etc/fish/conf.d
+    printf '%s\n' '# FerroOS: no history written to disk (as for bash: profile.d/60-ferro-history.sh).' 'set -g fish_history ""' 'set -gx LESSHISTFILE -' 'set -gx PYTHON_HISTORY /dev/null' >/etc/fish/conf.d/60-ferro.fish
+    chmod 644 /etc/fish/conf.d/60-ferro.fish
+fi
 # ffmpeg came with the images after v1.0.39.
 if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "Adding ffmpeg (video and audio converting)..."

@@ -102,6 +102,8 @@ fi
 # Tor's built-in bridges (Network > Pluggable Transports).
 install -m 644 /in/heavy/tor-bridges.conf $R/usr/local/share/ferro/tor-bridges.conf || fail "tor bridges"
 install -m 644 /in/heavy/dunst/50-ferro.conf $R/usr/local/share/ferro/dunst-ferro.conf || fail "notifications"
+# The Command Prompt's window (Alacritty; ferro-terminal points it here).
+install -m 644 /in/heavy/alacritty.toml $R/usr/local/share/ferro/alacritty.toml || fail "terminal settings"
 mkdir -p $R/etc/xdg/dunst/dunstrc.d
 install -m 644 /in/heavy/dunst/50-ferro.conf $R/etc/xdg/dunst/dunstrc.d/50-ferro.conf || fail "notifications"
 # The Video Player (ferro-video): mpv's settings, keys and scripts. Debian's
@@ -495,6 +497,12 @@ cat >$R/usr/local/share/applications/ferro-cmd.desktop <<'EOF'
 Type=Application
 Name=Command Prompt
 Exec=ferro-terminal
+EOF
+cat >$R/usr/local/share/applications/ferro-cmd-fish.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Command Prompt (fish)
+Exec=ferro-terminal --fish
 EOF
 cat >$R/usr/local/share/applications/ferro-taskmgr.desktop <<'EOF'
 [Desktop Entry]
