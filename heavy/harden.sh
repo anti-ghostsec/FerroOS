@@ -113,6 +113,10 @@ GRUB_TIMEOUT=2
 GRUB_TERMINAL=console
 # An encrypted disk doesn't need its other systems listed by a root script.
 GRUB_DISABLE_OS_PROBER=true
+# No "recovery mode" entries: Debian gives them FerroOS's own entries'
+# --unrestricted (ferro-boot-password), so they'd start without the boot
+# menu's password. Recovery is the USB stick.
+GRUB_DISABLE_RECOVERY=true
 EOF
 
 # ---- Intel graphics stability: disable PSR, FBC, and DC states to prevent FIFO underrun & black screen flickers

@@ -773,6 +773,13 @@ pub fn terminal_test() {
     script_test("terminal", "tools/heavy/terminal-test.sh", &["heavy/ferro-terminal", "heavy/alacritty.toml", "heavy/harden.sh"]);
 }
 
+/// `cargo xtask grub-test`: the boot menu Debian's script makes with
+/// FerroOS's settings has no recovery-mode entry, and ferro-update's
+/// catch-up adds the setting safely. Prints PASS/FAIL lines.
+pub fn grub_test() {
+    script_test("grub", "tools/heavy/grub-test.sh", &["heavy/harden.sh", "heavy/ferro-update"]);
+}
+
 /// `cargo xtask viewer-test`: the Image Viewer, in its sandbox, keeps the
 /// page a comic was left at. Prints PASS/FAIL lines.
 pub fn viewer_test() {

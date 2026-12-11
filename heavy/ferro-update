@@ -919,6 +919,20 @@ if [ -f "$G" ] && grep -q ' lockdown=integrity ' "$G"; then
         echo "ferro-update: couldn't change the kernel's lockdown." >&2
     fi
 fi
+# No "recovery mode" entries in the boot menu (see harden.sh): they started
+# without the boot menu's password. From the next start.
+if [ -f "$G" ] && ! grep -q '^GRUB_DISABLE_RECOVERY=true$' "$G"; then
+    cp "$G" "$G.bak-before-no-recovery"
+    printf '%s\n' '# No "recovery mode" entries: they would start without the boot menu'"'"'s' '# password (harden.sh). Recovery is the USB stick.' 'GRUB_DISABLE_RECOVERY=true' >>"$G"
+    if command -v update-grub >/dev/null 2>&1 && update-grub >/dev/null 2>&1; then
+        echo "The boot menu has no recovery-mode entries now: every way in asks for its password."
+        [ -s /var/lib/ferro/boot.sums ] && /usr/local/sbin/ferro-bootcheck record 2>/dev/null
+    else
+        cp "$G.bak-before-no-recovery" "$G"
+        command -v update-grub >/dev/null 2>&1 && update-grub >/dev/null 2>&1
+        echo "ferro-update: couldn't take the recovery-mode entries out of the boot menu." >&2
+    fi
+fi
 systemctl disable unattended-upgrades.service >/dev/null 2>&1 || true
 # /etc/ferro: root's alone again. Importing a VPN config used to open it to
 # the sudo group, so any program running as an administrator could change
