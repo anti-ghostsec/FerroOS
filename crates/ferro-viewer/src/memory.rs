@@ -15,8 +15,10 @@
 //! <32 hex digits> <page>      newest first, at most MAX of them
 //! ```
 //!
-//! "remember no" is kept too, so the question isn't asked again; then
-//! there's no key and no pages.
+//! "remember never" is kept too, so the question isn't asked again; then
+//! there's no key and no pages. ("remember no", what No used to write, is
+//! asked again once: Esc answered No then, and Esc is also how the viewer
+//! is closed, so many a "no" was never meant.)
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -69,7 +71,7 @@ impl Memory {
             let mut w = line.split_whitespace();
             match (w.next(), w.next()) {
                 (Some("remember"), Some("yes")) => m.choice = Choice::Yes,
-                (Some("remember"), Some("no")) => m.choice = Choice::No,
+                (Some("remember"), Some("never")) => m.choice = Choice::No,
                 (Some("key"), Some(k)) => m.key = unhex::<32>(k),
                 (Some(mark), Some(page)) if unhex::<16>(mark).is_some() && m.places.len() < MAX => {
                     if let Ok(page) = page.parse() {
@@ -146,7 +148,7 @@ impl Memory {
                     s += &format!("{m} {p}\n");
                 }
             }
-            (Choice::No, _) => s += "remember no\n",
+            (Choice::No, _) => s += "remember never\n",
             _ => {}
         }
         s
@@ -267,7 +269,7 @@ mod tests {
         m.choose(true).unwrap();
         m.keep(&[1; 32], 3).unwrap();
         m.choose(false).unwrap();
-        assert_eq!(fs::read_to_string(d.join("pages")).unwrap(), "remember no\n");
+        assert_eq!(fs::read_to_string(d.join("pages")).unwrap(), "remember never\n");
         let mut m = Memory::load(Some(&d));
         assert_eq!(m.choice, Choice::No);
         m.keep(&[1; 32], 4).unwrap();
@@ -299,7 +301,14 @@ mod tests {
     fn a_damaged_file_keeps_nothing() {
         let m = Memory::parse("remember yes\nabc 4\n0123 x\n");
         assert_eq!((m.choice, m.places.len()), (Choice::Yes, 0), "no key: no pages");
-        let m = Memory::parse("remember no\nkey 00\n00000000000000000000000000000000 1\n");
+        let m = Memory::parse("remember never\nkey 00\n00000000000000000000000000000000 1\n");
         assert_eq!((m.choice, m.places.len(), m.key), (Choice::No, 0, None));
+    }
+
+    #[test]
+    fn an_old_no_is_asked_again() {
+        // What No (or Esc, closing the viewer) wrote before.
+        let m = Memory::parse("remember no\n");
+        assert_eq!((m.choice, m.places.len(), m.key), (Choice::Unasked, 0, None));
     }
 }

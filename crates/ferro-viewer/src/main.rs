@@ -81,6 +81,8 @@ const KEY_C: u8 = 54;
 const KEY_Z: u8 = 52;
 const KEY_T: u8 = 28;
 const KEY_M: u8 = 58;
+const KEY_H: u8 = 43;
+const KEY_F1: u8 = 67;
 
 /// The most one picture in a comic may unpack to. A booby-trapped archive
 /// (a "zip bomb", a few KB that unpack to gigabytes) stops there.
@@ -92,6 +94,20 @@ const MAX_UNDO_BYTES: usize = 256 << 20;
 fn dialog_rect(w: i32, h: i32) -> Rect {
     let (dw, dh) = (360, 130);
     Rect::new((w - dw) / 2, (h - dh) / 2, dw, dh)
+}
+
+/// The Help box's lines are this far apart.
+const HELP_LINE: i32 = GLYPH_H + 5;
+
+/// The Help box, for `lines` lines: in the middle, as big as they need.
+fn help_rect(w: i32, h: i32, lines: usize) -> Rect {
+    let (dw, dh) = (60 * GLYPH_W + 28, 30 + lines as i32 * HELP_LINE + 40);
+    Rect::new((w - dw) / 2, ((h - dh) / 2).max(0), dw, dh)
+}
+
+/// The Help box's OK.
+fn help_ok(r: Rect) -> Rect {
+    Rect::new(r.right() - 87, r.bottom() - 34, 75, 24)
 }
 
 /// Yes and No (or the notice's OK, in No's place).
@@ -841,6 +857,10 @@ struct App {
     ask: Option<Ask>,
     /// The page each comic was left at, if wanted.
     memory: memory::Memory,
+    /// Said already that a page couldn't be kept (once is enough).
+    told_unkept: bool,
+    /// The Help box (F1, H, or its button) is open.
+    help: bool,
     /// Something changed since the window was last drawn. Drawn once all the
     /// waiting events are in, not once per mouse move or wheel notch: the
     /// whole window goes to the X server each time.
@@ -942,6 +962,8 @@ impl App {
             edit: None,
             ask: None,
             memory,
+            told_unkept: false,
+            help: false,
             dirty: true,
             back: None,
             waiting: None,
@@ -1098,8 +1120,13 @@ impl App {
         }
         let Some(c) = &mut self.comic else { return Ok(()) };
         c.look_ahead(vw);
-        // Not worth a notice on every page turned; M shows if it can't.
-        let _ = self.memory.keep(&c.id, c.page);
+        // Said once if the page can't be kept, not on every page turned.
+        if let Err(e) = self.memory.keep(&c.id, c.page) {
+            if !self.told_unkept {
+                self.told_unkept = true;
+                self.notice = Some(format!("Couldn't keep the page you're on: {e}"));
+            }
+        }
         self.pan_x = 0;
         self.pan_y = 0;
         self.page_edge(top);
@@ -1322,7 +1349,8 @@ impl App {
     }
 
     /// "Remember your page in comics?" answered: Yes keeps the page of the
-    /// comic open from now on, No (or Esc) keeps nothing.
+    /// comic open from now on, No keeps nothing. (Esc only puts the question
+    /// away: it's how the viewer is closed, so it's no answer.)
     fn answer_memory(&mut self, yes: bool) -> Res<()> {
         self.ask = None;
         self.set_memory(yes)
@@ -1355,8 +1383,53 @@ impl App {
         self.paint()
     }
 
+    /// The toolbar's Help button, at its right end when the window's wide
+    /// enough for it (F1 opens Help either way).
+    fn help_btn(&self) -> Option<Rect> {
+        let r = Rect::new(self.w - 4 - 52, 4, 52, 24);
+        (self.edit.is_none() && r.x >= EDIT_BTN.right() + 10).then_some(r)
+    }
+
+    /// What the Help box says: the keys, and whether comics' pages are kept.
+    fn help_lines(&self) -> Vec<String> {
+        let kept = match self.memory.choice {
+            memory::Choice::Yes => "on now: M turns it off",
+            _ => "off now: M turns it on",
+        };
+        vec![
+            "Right, Space, Page Down   next picture or page".into(),
+            "Left, Page Up             the one before".into(),
+            "Home, End                 a comic's first, last page".into(),
+            "Mouse wheel               scroll; on to the next page".into(),
+            "+  -   F   1              zoom in, out; fit; actual size".into(),
+            "T                         smooth resizing on or off".into(),
+            "S   E   Delete            slideshow; edit; Recycle Bin".into(),
+            "M (in a comic)            keep each comic's page".into(),
+            format!("                          ({kept})"),
+            "Q, Esc                    close the viewer".into(),
+        ]
+    }
+
+    /// The Help box over the picture.
+    fn draw_help(&self, s: &mut Surface) {
+        let lines = self.help_lines();
+        let r = help_rect(self.w, self.h, lines.len());
+        s.fill(r, color::FACE);
+        s.bevel(r, Bevel::Window);
+        let bar = Rect::new(r.x + 3, r.y + 3, r.w - 6, 18);
+        s.fill(bar, color::NAVY);
+        s.text_bold(bar.x + 6, bar.y + 3, "Image Viewer Help", color::WHITE);
+        for (i, l) in lines.iter().enumerate() {
+            s.text(r.x + 14, r.y + 30 + i as i32 * HELP_LINE, l, color::BLACK);
+        }
+        default_button(s, help_ok(r), "OK", true);
+    }
+
     /// The question (or a notice) over the picture, with its buttons.
     fn draw_dialog(&self, s: &mut Surface) {
+        if self.help {
+            return self.draw_help(s);
+        }
         let r = dialog_rect(self.w, self.h);
         let frame = |s: &mut Surface, title: &str| {
             s.fill(r, color::FACE);
@@ -1722,6 +1795,9 @@ impl App {
             button(&mut s, SLIDESHOW_BTN, if self.slideshow { "Stop" } else { "Slideshow" }, self.files.len() > 1 || pages);
             button(&mut s, DELETE_BTN, "Delete", !self.files.is_empty());
             button(&mut s, EDIT_BTN, "Edit", has);
+            if let Some(b) = self.help_btn() {
+                button(&mut s, b, "Help", true);
+            }
         }
 
         // Viewport Frame
@@ -2007,7 +2083,21 @@ impl App {
     fn click(&mut self, e: &ButtonPressEvent) -> Res<()> {
         let (x, y) = (i32::from(e.event_x), i32::from(e.event_y));
         let now = Instant::now();
+        if self.help {
+            // A left click anywhere closes it (OK included).
+            if e.detail == 1 {
+                self.help = false;
+                return self.paint();
+            }
+            return Ok(());
+        }
         if self.confirm_delete.is_some() || self.notice.is_some() || self.ask.is_some() {
+            // Only a left click presses a button. The wheel is buttons 4 and
+            // 5: scrolling to read, with the pointer where No (or Delete's
+            // Yes) happened to be, answered the question unseen.
+            if e.detail != 1 {
+                return Ok(());
+            }
             return self.click_dialog(x, y);
         }
 
@@ -2034,6 +2124,9 @@ impl App {
                 return self.ask_delete();
             } else if EDIT_BTN.contains(x, y) {
                 return self.enter_edit();
+            } else if self.help_btn().is_some_and(|b| b.contains(x, y)) {
+                self.help = true;
+                return self.paint();
             }
             if ZOOM_OUT_BTN.contains(x, y) {
                 self.zoom_by(0.75, None);
@@ -2164,7 +2257,11 @@ impl App {
             Some(Ask::Replace(..)) => self.answer_replace(matches!(e.detail, KEY_Y | KEY_RETURN | KEY_KP_ENTER)),
             Some(Ask::Memory) => match e.detail {
                 KEY_Y | KEY_RETURN | KEY_KP_ENTER => self.answer_memory(true),
-                KEY_N | KEY_ESCAPE => self.answer_memory(false),
+                KEY_N => self.answer_memory(false),
+                KEY_ESCAPE => {
+                    self.ask = None;
+                    self.paint()
+                }
                 _ => Ok(()),
             },
             None => Ok(()),
@@ -2231,6 +2328,11 @@ impl App {
     }
 
     fn key(&mut self, e: &KeyPressEvent) -> Res<()> {
+        // Any key closes Help (Esc too, without closing the viewer).
+        if self.help {
+            self.help = false;
+            return self.paint();
+        }
         if self.confirm_delete.is_some() || self.notice.is_some() || self.ask.is_some() {
             return self.key_dialog(e);
         }
@@ -2267,6 +2369,10 @@ impl App {
             KEY_DELETE => self.ask_delete()?,
             // Only in a comic: photos never have a page kept.
             KEY_M if self.comic.is_some() => self.toggle_memory()?,
+            KEY_F1 | KEY_H => {
+                self.help = true;
+                self.paint()?;
+            }
             KEY_UP => {
                 self.pan_y += 30;
                 self.paint()?;
@@ -2552,6 +2658,15 @@ mod tests {
                 (EDIT_BTN, "Edit"),
             ],
         ]
+    }
+
+    #[test]
+    fn help_fits_the_smallest_window() {
+        // Its lines: the most there are (help_lines), at their widest.
+        let r = help_rect(MIN_W, MIN_H, 10);
+        assert!(r.x >= 0 && r.right() <= MIN_W && r.y >= 0 && r.bottom() <= MIN_H, "{r:?}");
+        assert!(14 + 60 * GLYPH_W <= r.w, "the longest line fits");
+        assert!(help_ok(r).y > r.y + 30 + 10 * HELP_LINE - 6, "OK is below the last line");
     }
 
     #[test]

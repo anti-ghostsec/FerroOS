@@ -773,6 +773,37 @@ pub fn terminal_test() {
     script_test("terminal", "tools/heavy/terminal-test.sh", &["heavy/ferro-terminal", "heavy/alacritty.toml", "heavy/harden.sh"]);
 }
 
+/// `cargo xtask viewer-test`: the Image Viewer, in its sandbox, keeps the
+/// page a comic was left at. Prints PASS/FAIL lines.
+pub fn viewer_test() {
+    let cache = cache_dir().join("builder");
+    fs::create_dir_all(&cache).expect("create builder cache");
+    let extra = vec![("in/ferro-viewer".to_owned(), fs::read(crate::build_static("ferro-viewer")).expect("read ferro-viewer"))];
+    let inst = debian::installer(&cache);
+    let script = fs::read_to_string(crate::root().join("tools/heavy/viewer-test.sh")).expect("read viewer-test.sh");
+    let initrd = vm_initrd(&inst, "viewer-vm", &script, "95%", &extra);
+    let out_img = cache.join("viewer-out.img");
+    let f = fs::File::create(&out_img).expect("create result disk");
+    f.set_len(16 << 20).expect("size result disk"); // sparse
+    drop(f);
+    run_builder(&inst, &initrd, &out_img, &[]);
+    let _ = fs::remove_file(&initrd);
+    // Its screenshots, into build/viewer-test.
+    let dest = build_dir().join("viewer-test");
+    let _ = fs::remove_dir_all(&dest);
+    fs::create_dir_all(&dest).unwrap();
+    if let Ok(f) = fs::File::open(&out_img) {
+        for entry in tar::Archive::new(f).entries().into_iter().flatten().flatten() {
+            let mut entry = entry;
+            let name = entry.path().map(|p| p.to_string_lossy().trim_start_matches("./").to_owned()).unwrap_or_default();
+            if entry.header().entry_type().is_file() && name.ends_with(".png") && !name.contains('/') {
+                let _ = io::copy(&mut entry, &mut fs::File::create(dest.join(&name)).unwrap());
+            }
+        }
+    }
+    let _ = fs::remove_file(&out_img);
+}
+
 /// Runs `script` in the installer's VM, with `files` from the repo under /in.
 fn script_test(name: &str, script: &str, files: &[&str]) {
     let cache = cache_dir().join("builder");
