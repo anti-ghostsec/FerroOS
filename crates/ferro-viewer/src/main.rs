@@ -183,11 +183,52 @@ fn scan_directory_images(path: &Path) -> (Vec<PathBuf>, usize) {
     (files, current_idx)
 }
 
+/// A comic book read where it is on the disk, a piece at a time: never
+/// all of it into memory (a book of thousands of pages is gigabytes, and
+/// reading it in first froze the window for seconds). Each copy has its
+/// own place in the file, so pages are read side by side.
+#[derive(Clone)]
+struct OnDisk {
+    file: std::sync::Arc<fs::File>,
+    pos: u64,
+    len: u64,
+}
+
+impl OnDisk {
+    fn open(path: &Path) -> Option<Self> {
+        let file = fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        Some(Self { file: std::sync::Arc::new(file), pos: 0, len })
+    }
+}
+
+impl Read for OnDisk {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let n = self.file.read_at(buf, self.pos)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl std::io::Seek for OnDisk {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            std::io::SeekFrom::Start(n) => Some(n),
+            std::io::SeekFrom::End(d) => self.len.checked_add_signed(d),
+            std::io::SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+        };
+        self.pos = at.ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        Ok(self.pos)
+    }
+}
+
+type Book = zip::ZipArchive<OnDisk>;
+
 /// The pictures in a comic book (a zip of them): each one's place in the
 /// archive and its name, in reading order. Names are only for sorting and
 /// showing; nothing is ever written out under them.
-fn comic_pages(bytes: &[u8]) -> Option<Vec<(usize, String)>> {
-    let zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+fn comic_pages_in<R: Read + std::io::Seek>(zip: &zip::ZipArchive<R>) -> Vec<(usize, String)> {
     let mut pages: Vec<(usize, String)> = (0..zip.len())
         .filter_map(|i| Some((i, zip.name_for_index(i)?.ok()?.into_owned())))
         .filter(|(_, name)| {
@@ -197,7 +238,7 @@ fn comic_pages(bytes: &[u8]) -> Option<Vec<(usize, String)>> {
         })
         .collect();
     pages.sort_by(|a, b| natural_cmp(&a.1, &b.1));
-    Some(pages)
+    pages
 }
 
 fn is_page_name(name: &str) -> bool {
@@ -206,8 +247,7 @@ fn is_page_name(name: &str) -> bool {
 
 /// One picture of a comic, unpacked in memory: `None` if it's damaged,
 /// locked, or would unpack to more than `cap` bytes.
-fn comic_page(bytes: &[u8], index: usize, cap: u64) -> Option<Vec<u8>> {
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+fn comic_page_in<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, index: usize, cap: u64) -> Option<Vec<u8>> {
     let entry = zip.by_index(index).ok()?;
     if entry.size() > cap {
         return None;
@@ -224,35 +264,57 @@ fn comic_page(bytes: &[u8], index: usize, cap: u64) -> Option<Vec<u8>> {
 /// A comic's fingerprint: SHA-256 of its pages (each one's name, size and
 /// CRC, as its table of contents lists them) and the file's size. The same
 /// comic, renamed or moved, is still the same; a different one isn't. Only
-/// a scrambled form of it is ever kept (see `memory`).
-fn comic_id(bytes: &[u8], pages: &[(usize, String)]) -> [u8; 32] {
+/// a scrambled form of it is ever kept (see `memory`). Nothing but the
+/// table of contents is read for it.
+fn comic_id_in<R: Read + std::io::Seek>(zip: &zip::ZipArchive<R>, pages: &[(usize, String)], file_len: u64) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
-    if let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) {
-        for (index, name) in pages {
-            let (size, crc) = zip.by_index_raw(*index).map_or((0, 0), |f| (f.size(), f.crc32()));
-            h.update((name.len() as u64).to_le_bytes());
-            h.update(name.as_bytes());
-            h.update(size.to_le_bytes());
-            h.update(crc.to_le_bytes());
-        }
+    for (index, name) in pages {
+        let (size, crc) = zip.by_index_data(*index).map_or((0, 0), |f| (f.size(), f.crc32()));
+        h.update((name.len() as u64).to_le_bytes());
+        h.update(name.as_bytes());
+        h.update(size.to_le_bytes());
+        h.update(crc.to_le_bytes());
     }
-    h.update((bytes.len() as u64).to_le_bytes());
+    h.update(file_len.to_le_bytes());
     h.finalize().into()
 }
 
-/// A comic book open: the archive as read from disk (it's never unpacked
-/// there), its pictures in order, and the one showing.
+#[cfg(test)]
+fn comic_pages(bytes: &[u8]) -> Option<Vec<(usize, String)>> {
+    Some(comic_pages_in(&zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?))
+}
+
+#[cfg(test)]
+fn comic_page(bytes: &[u8], index: usize, cap: u64) -> Option<Vec<u8>> {
+    comic_page_in(&mut zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?, index, cap)
+}
+
+#[cfg(test)]
+fn comic_id(bytes: &[u8], pages: &[(usize, String)]) -> [u8; 32] {
+    comic_id_in(&zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap(), pages, bytes.len() as u64)
+}
+
+/// How many pages past the one showing are made ready aside, and how many
+/// are made at once (each on a core of its own).
+const AHEAD: usize = 4;
+fn workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| n.get().saturating_sub(1)).clamp(1, AHEAD)
+}
+
+/// A comic book open: the archive where it is on the disk, its pictures in
+/// order, and the one showing.
 struct Comic {
-    bytes: std::sync::Arc<Vec<u8>>,
+    zip: Book,
+    len: u64,
     pages: Vec<(usize, String)>,
     page: usize,
     id: [u8; 32],
-    /// Pages either side of the one showing, ready to show at once: the
-    /// next made aside while this one is read, the one just left kept.
-    ready: Vec<(usize, Ready)>,
-    /// The page being made ready aside, and where it comes.
-    coming: Option<(usize, std::sync::mpsc::Receiver<Option<Ready>>)>,
+    /// Pages near the one showing, made ready (`None`: it couldn't be): the
+    /// next few made aside while this one is read, the one just left kept.
+    ready: Vec<(usize, Option<Ready>)>,
+    /// Pages being made ready aside, and where each comes.
+    coming: Vec<(usize, std::sync::mpsc::Receiver<Option<Ready>>)>,
 }
 
 /// A page made ready: its picture, and that resized for the window (the
@@ -270,10 +332,10 @@ fn comic_fit(vw: i32, w: usize, h: usize) -> (i32, i32) {
 }
 
 /// Page `index` (named `name`) of a comic, decoded, and resized to fit a
-/// viewport `vw` wide when `smooth` (as `prepare_smooth` would).
-fn make_ready(bytes: &[u8], index: usize, name: &str, vw: Option<i32>) -> Option<Ready> {
-    let data = comic_page(bytes, index, MAX_PAGE_BYTES)?;
-    let media = LoadedMedia::from_bytes(data, &extension(Path::new(name)), bytes.len() as u64)?;
+/// viewport `vw` wide when given (as `prepare_smooth` would).
+fn make_ready<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, file_len: u64, index: usize, name: &str, vw: Option<i32>) -> Option<Ready> {
+    let data = comic_page_in(zip, index, MAX_PAGE_BYTES)?;
+    let media = LoadedMedia::from_bytes(data, &extension(Path::new(name)), file_len)?;
     let smooth = match (vw, &media.single) {
         (Some(vw), Some(f)) => {
             let (dw, dh) = comic_fit(vw, f.width, f.height);
@@ -287,22 +349,19 @@ fn make_ready(bytes: &[u8], index: usize, name: &str, vw: Option<i32>) -> Option
 
 impl Comic {
     fn open(path: &Path) -> Option<Self> {
-        let bytes = fs::read(path).ok()?;
-        let pages = comic_pages(&bytes)?;
+        let disk = OnDisk::open(path)?;
+        let len = disk.len;
+        let zip = zip::ZipArchive::new(disk).ok()?;
+        let pages = comic_pages_in(&zip);
         if pages.is_empty() {
             return None;
         }
-        let id = comic_id(&bytes, &pages);
-        Some(Self { bytes: std::sync::Arc::new(bytes), pages, page: 0, id, ready: Vec::new(), coming: None })
+        let id = comic_id_in(&zip, &pages, len);
+        Some(Self { zip, len, pages, page: 0, id, ready: Vec::new(), coming: Vec::new() })
     }
 
     fn page_name(&self) -> &str {
         &self.pages[self.page].1
-    }
-
-    fn load_page(&self) -> Option<LoadedMedia> {
-        let (index, name) = &self.pages[self.page];
-        make_ready(&self.bytes, *index, name, None).map(|r| r.media)
     }
 
     /// The page after `n` (after the last, the first).
@@ -322,47 +381,78 @@ impl Comic {
         }
     }
 
-    /// The page made ready aside, if it's done (`wait`: waiting for it).
-    fn collect(&mut self, wait: bool) {
-        let Some((n, rx)) = &self.coming else { return };
-        let got = if wait { rx.recv().map_err(|_| std::sync::mpsc::TryRecvError::Disconnected) } else { rx.try_recv() };
-        match got {
-            Ok(r) => {
-                let n = *n;
-                self.coming = None;
-                if let Some(r) = r {
-                    self.ready.retain(|(m, _)| *m != n);
-                    self.ready.push((n, r));
-                }
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.coming = None,
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+    /// The pages worth having ready: the one showing, the next few, and
+    /// the one before.
+    fn wanted(&self) -> Vec<usize> {
+        let mut w = vec![self.page];
+        let mut n = self.page;
+        for _ in 0..AHEAD {
+            n = self.after(n);
+            w.push(n);
         }
+        w.push(self.before(self.page));
+        w
     }
 
-    /// Page `n`, ready if it was made so (waiting for it if it's being).
-    fn take(&mut self, n: usize) -> Option<Ready> {
-        if self.coming.as_ref().is_some_and(|(m, _)| *m == n) {
-            self.collect(true);
+    /// The pages made ready aside that are done; true if any came.
+    fn collect(&mut self) -> bool {
+        let mut came = false;
+        let wanted = self.wanted();
+        let mut i = 0;
+        while i < self.coming.len() {
+            match self.coming[i].1.try_recv() {
+                Ok(r) => {
+                    let (n, _) = self.coming.swap_remove(i);
+                    if wanted.contains(&n) && !self.ready.iter().any(|(m, _)| *m == n) {
+                        self.ready.push((n, r));
+                    }
+                    came = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    let (n, _) = self.coming.swap_remove(i);
+                    self.ready.push((n, None));
+                    came = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => i += 1,
+            }
         }
+        came
+    }
+
+    /// Page `n`, if it's been made ready (`Some(None)`: it couldn't be).
+    fn take(&mut self, n: usize) -> Option<Option<Ready>> {
         let i = self.ready.iter().position(|(m, _)| *m == n)?;
         Some(self.ready.swap_remove(i).1)
     }
 
-    /// Makes the page after the one showing ready aside, resized for a
-    /// viewport `vw` wide; keeps only the pages either side.
-    fn look_ahead(&mut self, vw: Option<i32>) {
-        let (next, prev) = (self.after(self.page), self.before(self.page));
-        self.ready.retain(|(m, _)| *m == next || *m == prev);
-        if self.coming.is_some() || next == self.page || self.ready.iter().any(|(m, _)| *m == next) {
+    fn has(&self, n: usize) -> bool {
+        self.ready.iter().any(|(m, _)| *m == n) || self.coming.iter().any(|(m, _)| *m == n)
+    }
+
+    /// Starts making page `n` ready aside, resized for a viewport `vw` wide.
+    fn start(&mut self, n: usize, vw: Option<i32>) {
+        if self.has(n) {
             return;
         }
-        let (bytes, (index, name)) = (self.bytes.clone(), self.pages[next].clone());
+        let (mut zip, len, (index, name)) = (self.zip.clone(), self.len, self.pages[n].clone());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(make_ready(&bytes, index, &name, vw));
+            let _ = tx.send(make_ready(&mut zip, len, index, &name, vw));
         });
-        self.coming = Some((next, rx));
+        self.coming.push((n, rx));
+    }
+
+    /// Makes the next few pages ready aside (a few at a time), resized for
+    /// a viewport `vw` wide; lets go of pages no longer near.
+    fn look_ahead(&mut self, vw: Option<i32>) {
+        let wanted = self.wanted();
+        self.ready.retain(|(m, _)| wanted.contains(m));
+        for &n in &wanted[1..wanted.len() - 1] {
+            if self.coming.len() >= workers() {
+                break;
+            }
+            self.start(n, vw);
+        }
     }
 }
 
@@ -759,6 +849,9 @@ struct App {
     /// there and then copied to the window in one go, so it's never seen
     /// half drawn (tearing); covered and shown again, it's copied back.
     back: Option<(Pixmap, i32, i32)>,
+    /// The comic's page showing isn't ready yet: shown when it is, from its
+    /// top (true) or bottom. Until then the wheel doesn't turn past it.
+    waiting: Option<bool>,
     /// What `back` holds, to send only the rows that changed.
     shown_px: Vec<u32>,
     upload: Vec<u8>,
@@ -851,6 +944,7 @@ impl App {
             memory,
             dirty: true,
             back: None,
+            waiting: None,
             shown_px: Vec::new(),
             upload: Vec::new(),
             atoms,
@@ -895,18 +989,24 @@ impl App {
         if let Some(p) = self.files.get(self.idx) {
             if is_comic(p) {
                 self.comic = Comic::open(p);
-                let vw = self.ahead_width();
+                self.waiting = None;
                 if let Some(c) = &mut self.comic {
                     c.page = if last_page { c.pages.len() - 1 } else { self.memory.page(&c.id).unwrap_or(0).min(c.pages.len() - 1) };
-                    self.media = c.load_page();
-                    c.look_ahead(vw);
+                    // Shown when it's ready; the window doesn't wait for it.
+                    c.start(c.page, None);
+                    self.waiting = Some(!last_page);
                     if self.memory.choice == memory::Choice::Unasked && self.ask.is_none() && self.edit.is_none() {
                         self.ask = Some(Ask::Memory);
                     }
                 }
             } else {
+                self.waiting = None;
                 self.media = LoadedMedia::load(p);
             }
+        }
+        let vw = self.ahead_width();
+        if let Some(c) = &mut self.comic {
+            c.look_ahead(vw);
         }
         self.pan_x = 0;
         self.pan_y = 0;
@@ -944,6 +1044,9 @@ impl App {
     /// notch turns the page (so a page is never skipped by a fast spin
     /// that only meant to reach its bottom).
     fn wheel_read(&mut self, down: bool) -> Res<()> {
+        if self.waiting.is_some() {
+            return Ok(());
+        }
         let step = (self.viewport_rect().h / 5).max(40);
         let (above, below) = self.scroll_room();
         if down {
@@ -978,19 +1081,22 @@ impl App {
             };
             if n != c.page && self.edit.is_none() {
                 c.ready.retain(|(m, _)| *m != c.page);
-                c.ready.push((c.page, Ready { media, smooth }));
+                c.ready.push((c.page, Some(Ready { media, smooth })));
             }
         }
         c.page = n;
+        self.waiting = None;
         match c.take(n) {
-            Some(r) => {
-                if let (Some((size, img)), Some(f)) = (r.smooth, r.media.single.as_ref()) {
-                    self.smoothed = Some(((f.pixels.as_ptr() as usize, f.width, f.height, size.0, size.1), img));
+            Some(r) => self.install(r),
+            None => {
+                // Not ready yet: on its way, before the pages after it.
+                if let Some(c) = &mut self.comic {
+                    c.start(n, None);
                 }
-                self.media = Some(r.media);
+                self.waiting = Some(top);
             }
-            None => self.media = c.load_page(),
         }
+        let Some(c) = &mut self.comic else { return Ok(()) };
         c.look_ahead(vw);
         // Not worth a notice on every page turned; M shows if it can't.
         let _ = self.memory.keep(&c.id, c.page);
@@ -1328,6 +1434,43 @@ impl App {
         }
     }
 
+    /// Shows a page made ready (and its resized picture, if it was made).
+    fn install(&mut self, r: Option<Ready>) {
+        match r {
+            Some(r) => {
+                if let (Some((size, img)), Some(f)) = (r.smooth, r.media.single.as_ref()) {
+                    self.smoothed = Some(((f.pixels.as_ptr() as usize, f.width, f.height, size.0, size.1), img));
+                }
+                self.media = Some(r.media);
+            }
+            None => self.media = None,
+        }
+    }
+
+    /// Pages made ready aside that have come; the one waited for shown.
+    fn arrivals(&mut self) -> Res<()> {
+        let vw = self.ahead_width();
+        let Some(c) = &mut self.comic else { return Ok(()) };
+        if !c.collect() {
+            return Ok(());
+        }
+        if let Some(top) = self.waiting {
+            if let Some(r) = c.take(c.page) {
+                self.waiting = None;
+                self.install(r);
+                self.pan_x = 0;
+                self.pan_y = 0;
+                self.page_edge(top);
+                self.update_title()?;
+                self.paint()?;
+            }
+        }
+        if let Some(c) = &mut self.comic {
+            c.look_ahead(vw);
+        }
+        Ok(())
+    }
+
     /// The viewport's width, for resizing pages made ready aside: only when
     /// they'd be shown resized (fitted, smooth, not editing).
     fn ahead_width(&self) -> Option<i32> {
@@ -1607,7 +1750,13 @@ impl App {
                 Self::draw_box(&mut s, on_screen, vp.inset(1));
             }
         } else {
-            let msg = if self.files.is_empty() { "No images in folder" } else { "Failed to load image" };
+            let msg = if self.files.is_empty() {
+                "No images in folder"
+            } else if self.waiting.is_some() {
+                "Loading the page..."
+            } else {
+                "Failed to load image"
+            };
             let tx = vp.x + (vp.w - text_width(msg)) / 2;
             let ty = vp.y + (vp.h - GLYPH_H) / 2;
             s.text(tx, ty, msg, color::SHADOW);
@@ -2146,9 +2295,7 @@ impl App {
 
     fn tick(&mut self) -> Res<()> {
         self.collect_smooth();
-        if let Some(c) = &mut self.comic {
-            c.collect(false);
-        }
+        self.arrivals()?;
         let now = Instant::now();
         let mut need_paint = false;
 
@@ -2542,45 +2689,72 @@ mod tests {
         w.finish().unwrap().into_inner()
     }
 
-    fn comic_of(pages: usize, w: usize, h: usize) -> Comic {
+    /// A comic of `pages` pages, written to a file of its own (removed
+    /// when the test's done with it: it's open, read where it is).
+    fn comic_of(tag: &str, pages: usize, w: usize, h: usize) -> Comic {
         let jpg = encode(&picture(w, h), true).unwrap();
         let names: Vec<String> = (0..pages).map(|i| format!("p{i}.jpg")).collect();
         let files: Vec<(&str, &[u8], bool)> = names.iter().map(|n| (n.as_str(), jpg.as_slice(), true)).collect();
-        let bytes = make_zip(&files);
-        let pages = comic_pages(&bytes).unwrap();
-        let id = comic_id(&bytes, &pages);
-        Comic { bytes: std::sync::Arc::new(bytes), pages, page: 0, id, ready: Vec::new(), coming: None }
+        let path = std::env::temp_dir().join(format!("ferro-viewer-{tag}-{}.cbz", std::process::id()));
+        fs::write(&path, make_zip(&files)).unwrap();
+        let c = Comic::open(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        c
+    }
+
+    /// Waits for what's being made ready aside.
+    fn settle(c: &mut Comic) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !c.coming.is_empty() && Instant::now() < end {
+            c.collect();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(c.coming.is_empty());
     }
 
     #[test]
-    fn the_next_page_is_made_ready_aside_resized_for_the_window() {
-        let mut c = comic_of(3, 40, 60);
+    fn a_comic_is_read_where_it_is_and_the_next_pages_made_ready_aside() {
+        let mut c = comic_of("ahead", 9, 40, 60);
+        assert_eq!(c.pages.len(), 9);
+        c.page = 7;
         c.look_ahead(Some(100));
-        assert_eq!(c.coming.as_ref().map(|x| x.0), Some(1));
-        // Turning to it waits for it if it isn't done, and takes it.
-        let r = c.take(1).unwrap();
-        assert!(c.coming.is_none() && c.ready.is_empty());
+        assert!(!c.coming.is_empty() && c.coming.len() <= workers());
+        settle(&mut c);
+        // Topping up as they come: the next four (after the last, the
+        // first). The page itself is asked for when it's turned to, and
+        // the one before is the page left.
+        for _ in 0..AHEAD {
+            c.look_ahead(Some(100));
+            settle(&mut c);
+        }
+        let mut have: Vec<usize> = c.ready.iter().map(|(m, _)| *m).collect();
+        have.sort();
+        assert_eq!(have, [0, 1, 2, 8]);
+        let r = c.take(8).unwrap().unwrap();
         let f = r.media.single.as_ref().unwrap();
         assert_eq!((f.width, f.height), (40, 60));
         let ((dw, dh), img) = r.smooth.unwrap();
         assert_eq!((dw, dh), comic_fit(100, 40, 60));
-        assert_eq!((dw, dh), (100, 150));
         assert_eq!((img.width, img.height), (100, 150));
-        // Not resized when it isn't shown resized (zoomed, or T).
-        assert!(make_ready(&c.bytes, c.pages[0].0, &c.pages[0].1, None).unwrap().smooth.is_none());
-        assert!(make_ready(&c.bytes, c.pages[0].0, &c.pages[0].1, Some(40)).unwrap().smooth.is_none());
-        // Only the pages either side are kept; after the last, the first.
+        assert!(c.take(8).is_none());
+        // Further on, the pages left far behind are let go.
         c.page = 2;
-        c.ready.push((0, make_ready(&c.bytes, c.pages[0].0, &c.pages[0].1, None).unwrap()));
         c.look_ahead(None);
-        assert!(c.coming.is_none(), "the next page, the first, is ready already");
-        c.page = 1;
-        c.look_ahead(None);
-        assert!(c.ready.iter().all(|(m, _)| *m == 0 || *m == 2));
-        assert_eq!(c.coming.as_ref().map(|x| x.0), Some(2));
-        c.collect(true);
-        assert!(c.ready.iter().any(|(m, _)| *m == 2));
-        assert!(c.take(5).is_none());
+        assert!(c.ready.iter().all(|(m, _)| c.wanted().contains(m)));
+        assert!(!c.ready.iter().any(|(m, _)| *m == 7 || *m == 0));
+        // Not resized when it isn't shown resized (zoomed, or T).
+        let (len, (i, name)) = (c.len, c.pages[3].clone());
+        assert!(make_ready(&mut c.zip, len, i, &name, None).unwrap().smooth.is_none());
+        assert!(make_ready(&mut c.zip, len, i, &name, Some(40)).unwrap().smooth.is_none());
+    }
+
+    #[test]
+    fn a_page_that_cant_be_read_is_known_as_such() {
+        let mut c = comic_of("bad", 2, 4, 4);
+        c.pages[1].0 = 999;
+        c.start(1, None);
+        settle(&mut c);
+        assert!(matches!(c.take(1), Some(None)));
     }
 
     #[test]
