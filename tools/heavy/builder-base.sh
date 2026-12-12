@@ -326,6 +326,10 @@ install -m 644 /in/heavy/ferro-drives.service $R/usr/local/lib/ferro-heavy/ || f
 install -m 644 /in/heavy/ferro-usbkill.service $R/usr/local/lib/ferro-heavy/ || fail "ferro-usbkill.service"
 install -m 644 /in/heavy/ferro-usbkill.service $R/etc/systemd/system/ || fail "ferro-usbkill.service"
 chroot $R systemctl enable ferro-usbkill.service >/dev/null 2>&1 || fail "enable ferro-usbkill"
+# The disks' keys out of memory at the very end of every shutdown (see the
+# script): kept with the others, and where systemd runs it.
+install -m 755 /in/heavy/ferro-wipe-keys $R/usr/local/lib/ferro-heavy/ || fail "ferro-wipe-keys"
+install -D -m 755 /in/heavy/ferro-wipe-keys $R/usr/lib/systemd/system-shutdown/ferro-wipe-keys || fail "ferro-wipe-keys hook"
 # Startup files changed behind FerroOS's back: noticed at each start
 # (ferro-bootcheck); what they should be is noted again whenever apt
 # changes them (a new kernel, a new startup image).

@@ -105,6 +105,11 @@ fi
 case "$DISK" in *[0-9]) P=${DISK}p ;; *) P=$DISK ;; esac
 
 echo "== partitioning $DISK"
+# The whole disk told it holds nothing (an SSD then drops every old block,
+# so what was there before, unencrypted, can't be read back from unused
+# space later). A hard disk can't: it's left as it is, the new encryption
+# over it.
+blkdiscard -f "$DISK" >/dev/null 2>&1 || true
 wipefs -a -q "$DISK"
 sgdisk --zap-all "$DISK" >/dev/null
 sgdisk -n1:0:+512M -t1:ef00 -c1:"EFI system" -n2:0:+1G -t2:8300 -c2:ferro-boot -n3:0:0 -t3:8309 -c3:ferro-system "$DISK" >/dev/null

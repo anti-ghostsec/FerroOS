@@ -45,12 +45,49 @@ fn main() {
         }
         ["allow-present"] => allow_present(),
         ["apply", file] => apply(Path::new(file)),
+        ["off", how] => off(how),
         _ => {
-            eprintln!("usage: ferro-usbkill watch | status | devices | check | allow-present | apply FILE");
+            eprintln!("usage: ferro-usbkill watch | status | devices | check | allow-present | apply FILE | off poweroff|reboot|halt");
             2
         }
     };
     std::process::exit(code);
+}
+
+/// The disks' keys out of memory, then the power off (or a restart, or a
+/// halt), as the panic key does it: for every other way FerroOS switches
+/// off. The duress PIN runs it, and so does the very last step of every
+/// shutdown (heavy/ferro-wipe-keys, in systemd's system-shutdown), so a
+/// clean shutdown, the lid closed or the sleep key leave no key in memory
+/// either. Root only. Doesn't return when it works.
+fn off(how: &str) -> i32 {
+    let how = match how {
+        "poweroff" => libc::RB_POWER_OFF,
+        "reboot" => libc::RB_AUTOBOOT,
+        "halt" => libc::RB_HALT_SYSTEM,
+        _ => {
+            eprintln!("ferro-usbkill: off poweroff, reboot or halt");
+            return 2;
+        }
+    };
+    if !root() {
+        eprintln!("ferro-usbkill: off needs root");
+        return 1;
+    }
+    // Nothing of this program read from the disk once it's paused.
+    panic::lock_in_memory();
+    // SAFETY: sync has no preconditions.
+    unsafe { libc::sync() };
+    let wiped = panic::wipe_disk_keys(Duration::from_millis(300));
+    // FerroOS's own tests: the keys wiped, the machine left running.
+    if std::env::var_os("FERRO_USBKILL_TEST_NO_POWER_OFF").is_some() {
+        println!("wiped {wiped}");
+        return 0;
+    }
+    // SAFETY: reboot with a valid command; it doesn't return when it works.
+    unsafe { libc::reboot(how) };
+    note("couldn't power off");
+    1
 }
 
 /// Where the ports' devices are listed: /sys, or a made-up folder when

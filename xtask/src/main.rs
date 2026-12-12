@@ -55,6 +55,7 @@ fn main() {
         Some("terminal-test") => builder::terminal_test(),
         Some("viewer-test") => builder::viewer_test(),
         Some("grub-test") => builder::grub_test(),
+        Some("keywipe-test") => builder::keywipe_test(),
         Some("build") => build(),
         Some("initramfs") => {
             build();
@@ -67,7 +68,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <kernel-build|kernel|build|initramfs|run [extra qemu args]|tor-build|debian-build|iso|heavy-iso|wm-test|vpn-test|switch-test|terminal-test|viewer-test|grub-test|wg-test-server>"
+                "usage: cargo xtask <kernel-build|kernel|build|initramfs|run [extra qemu args]|tor-build|debian-build|iso|heavy-iso|wm-test|vpn-test|switch-test|terminal-test|viewer-test|grub-test|keywipe-test|wg-test-server>"
             );
             exit(2);
         }

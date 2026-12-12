@@ -1,0 +1,12 @@
+#!/bin/sh
+# The very last step of every shutdown (systemd's system-shutdown, after
+# every program has ended and the disks are read-only): the disks' keys
+# out of memory, then off, as the panic key does it. Otherwise a clean
+# shutdown, the lid closed or the sleep key (both power off: harden.sh)
+# leave the key in memory until the power is gone, and a restart keeps
+# memory as it was. systemd says which: poweroff, reboot, halt or kexec.
+# (A kexec starts another kernel that needs the disk: left to it.)
+case "${1:-}" in
+poweroff | reboot | halt) exec /usr/local/sbin/ferro-usbkill off "$1" ;;
+esac
+exit 0

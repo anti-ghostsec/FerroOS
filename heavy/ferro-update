@@ -584,6 +584,13 @@ fi
 # TRIM through the disk's encryption came later: without it the SSD thinks
 # it's full, and programs freeze waiting for it. Not asking for the
 # passphrase here; sudo ferro-trim does, or it's on after a restart.
+# Every shutdown wipes the disks' keys out of memory at its very end, as
+# the panic key does (see ferro-wipe-keys): put where systemd runs it.
+W=/usr/local/lib/ferro-heavy/ferro-wipe-keys
+if [ -x /usr/local/sbin/ferro-usbkill ] && [ -f "$W" ] && ! cmp -s "$W" /usr/lib/systemd/system-shutdown/ferro-wipe-keys; then
+    install -D -m 755 "$W" /usr/lib/systemd/system-shutdown/ferro-wipe-keys &&
+        echo "Switching off (or the lid closed) now wipes the disk's key from memory first."
+fi
 # USB Kill's service (Settings > USB Kill): put in place and started, or
 # restarted so it runs the new ferro-usbkill. With its rules off (as they
 # are until someone turns it on) it only waits.

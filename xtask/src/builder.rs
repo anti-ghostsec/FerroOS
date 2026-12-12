@@ -520,6 +520,7 @@ pub fn heavy_iso() {
         ("in/heavy/ferro-drive".to_owned(), read("ferro-drive").into_bytes()),
         ("in/heavy/ferro-drives.service".to_owned(), read("ferro-drives.service").into_bytes()),
         ("in/heavy/ferro-usbkill.service".to_owned(), read("ferro-usbkill.service").into_bytes()),
+        ("in/heavy/ferro-wipe-keys".to_owned(), read("ferro-wipe-keys").into_bytes()),
         ("in/heavy/ferro-bootcheck".to_owned(), read("ferro-bootcheck").into_bytes()),
         ("in/heavy/ferro-boot-password".to_owned(), read("ferro-boot-password").into_bytes()),
         ("in/heavy/ferro-bootcheck.service".to_owned(), read("ferro-bootcheck.service").into_bytes()),
@@ -808,6 +809,28 @@ pub fn viewer_test() {
             }
         }
     }
+    let _ = fs::remove_file(&out_img);
+}
+
+/// `cargo xtask keywipe-test`: on real encrypted volumes, the duress PIN
+/// and the last step of every shutdown take the disk's key out of memory.
+pub fn keywipe_test() {
+    let cache = cache_dir().join("builder");
+    fs::create_dir_all(&cache).expect("create builder cache");
+    let mut extra = vec![("in/ferro-usbkill".to_owned(), fs::read(crate::build_static("ferro-usbkill")).expect("read ferro-usbkill"))];
+    for name in ["check-password", "ferro-wipe-keys"] {
+        let path = crate::root().join("heavy").join(name);
+        extra.push((format!("in/heavy/{name}"), fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))));
+    }
+    let inst = debian::installer(&cache);
+    let script = fs::read_to_string(crate::root().join("tools/heavy/keywipe-test.sh")).expect("read keywipe-test.sh");
+    let initrd = vm_initrd(&inst, "keywipe-vm", &script, "95%", &extra);
+    let out_img = cache.join("keywipe-out.img");
+    let f = fs::File::create(&out_img).expect("create result disk");
+    f.set_len(16 << 20).expect("size result disk"); // sparse
+    drop(f);
+    run_builder(&inst, &initrd, &out_img, &[]);
+    let _ = fs::remove_file(&initrd);
     let _ = fs::remove_file(&out_img);
 }
 
