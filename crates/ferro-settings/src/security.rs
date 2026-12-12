@@ -93,7 +93,25 @@ pub fn checks(mounts: &str, switches: &str, firewall: bool, updated_days: Option
             said: if more.amt { "On: it reads memory over the network. Turn it off in the firmware".into() } else { "None found".into() },
             fix: None,
         },
+        memory_check(&more.mem_encrypt),
     ]
+}
+
+/// Memory encryption (AMD's SME), from `ferro-mem-encrypt status`: memory
+/// taken out of the computer reads as noise. Off unless turned on, as some
+/// graphics drivers black out with it, so off isn't shown as a problem;
+/// asked for but not allowed by the firmware is.
+pub fn memory_check(status: &str) -> Check {
+    const ON: &str = "ferro-programs --run 'Memory encryption' --root -- /usr/local/sbin/ferro-mem-encrypt on";
+    const OFF: &str = "ferro-programs --run 'Memory encryption' --root -- /usr/local/sbin/ferro-mem-encrypt off";
+    let (ok, said, fix) = match status.trim() {
+        "active" => (true, "On", Some(("Turn off", OFF))),
+        "restart" => (true, "On from the next restart", Some(("Turn off", OFF))),
+        "firmware" => (false, "Turn on SMEE (or TSME) in the firmware's settings", Some(("Turn off", OFF))),
+        "off" => (true, "Off (some NVIDIA cards go black with it on)", Some(("Turn on", ON))),
+        _ => (true, "None on this processor (Intel: set in the firmware)", None),
+    };
+    Check { name: "Memory encryption", ok, said: said.into(), fix }
 }
 
 /// What else the Security page looks at.
@@ -108,6 +126,8 @@ pub struct More {
     /// device. It reads memory over the network on its own, under the
     /// system, and only the firmware's settings switch it off.
     pub amt: bool,
+    /// What `ferro-mem-encrypt status` says.
+    pub mem_encrypt: String,
 }
 
 /// AMT's parts of the Management Engine (its host interface and its local
@@ -135,6 +155,11 @@ fn read_more() -> More {
         usb_kill,
         boot_password: std::path::Path::new("/etc/grub.d/01_ferro-password").exists(),
         amt: amt_on(&uuids, (!vendor.is_empty()).then_some((vendor.as_str(), class.as_str()))),
+        mem_encrypt: std::process::Command::new("/usr/local/sbin/ferro-mem-encrypt")
+            .arg("status")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default(),
     }
 }
 
@@ -254,7 +279,7 @@ mod tests {
     #[test]
     fn says_what_needs_a_look() {
         let mounts = "/dev/mapper/ferro-system / ext4 rw 0 0\n";
-        let good = More { usb_kill: true, boot_password: true, amt: false };
+        let good = More { usb_kill: true, boot_password: true, amt: false, mem_encrypt: "off".into() };
         let c = checks(mounts, "microphone = false\ncamera = true\nvpn = true\n", true, Some(2), "none [integrity] confidentiality", "Y\n", &good);
         let bad: Vec<&str> = c.iter().filter(|c| !c.ok).map(|c| c.name).collect();
         assert_eq!(bad, ["Camera"]);
@@ -266,13 +291,27 @@ mod tests {
             || c.name == "Microphone"
             || c.name == "Camera"
             || c.name == "Boot menu password"
-            || c.name.starts_with("Remote")));
+            || c.name.starts_with("Remote")
+            || c.name == "Memory encryption"));
         assert!(c.iter().find(|c| c.name == "Boot menu password").is_some_and(|c| c.fix.is_none()));
         assert_eq!(c[2].said, "Never checked");
         assert!(c[1].fix.is_some());
         for i in 0..c.len() {
             assert!(fix_button(i).x > 32 + 30 * GLYPH_W);
         }
+    }
+
+    #[test]
+    fn memory_encryption() {
+        let room = ((row(0).w - 32 - 124) / GLYPH_W) as usize;
+        for st in ["active", "restart", "firmware", "off", "unsupported", ""] {
+            let c = memory_check(st);
+            assert!(c.said.len() <= room, "{st}: {}", c.said);
+            assert_eq!(c.ok, st != "firmware", "{st}");
+        }
+        assert!(memory_check("off").fix.is_some_and(|(l, run)| l == "Turn on" && run.ends_with("ferro-mem-encrypt on")));
+        assert!(memory_check("active").fix.is_some_and(|(l, run)| l == "Turn off" && run.ends_with("ferro-mem-encrypt off")));
+        assert!(memory_check("unsupported").fix.is_none());
     }
 
     #[test]

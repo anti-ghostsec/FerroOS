@@ -523,6 +523,7 @@ pub fn heavy_iso() {
         ("in/heavy/ferro-wipe-keys".to_owned(), read("ferro-wipe-keys").into_bytes()),
         ("in/heavy/ferro-bootcheck".to_owned(), read("ferro-bootcheck").into_bytes()),
         ("in/heavy/ferro-boot-password".to_owned(), read("ferro-boot-password").into_bytes()),
+        ("in/heavy/ferro-mem-encrypt".to_owned(), read("ferro-mem-encrypt").into_bytes()),
         ("in/heavy/ferro-bootcheck.service".to_owned(), read("ferro-bootcheck.service").into_bytes()),
         ("in/heavy/ferro-pkexec".to_owned(), read("ferro-pkexec").into_bytes()),
         ("in/heavy/ferro-sound".to_owned(), read("ferro-sound").into_bytes()),
@@ -778,7 +779,7 @@ pub fn terminal_test() {
 /// FerroOS's settings has no recovery-mode entry, and ferro-update's
 /// catch-up adds the setting safely. Prints PASS/FAIL lines.
 pub fn grub_test() {
-    script_test("grub", "tools/heavy/grub-test.sh", &["heavy/harden.sh", "heavy/ferro-update"]);
+    script_test("grub", "tools/heavy/grub-test.sh", &["heavy/harden.sh", "heavy/ferro-update", "heavy/ferro-mem-encrypt"]);
 }
 
 /// `cargo xtask viewer-test`: the Image Viewer, in its sandbox, keeps the

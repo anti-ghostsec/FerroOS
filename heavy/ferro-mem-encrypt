@@ -1,0 +1,94 @@
+#!/bin/sh
+# ferro-mem-encrypt: the memory encrypted (AMD's SME), from the next start.
+#
+#   ferro-mem-encrypt on       asks the kernel for it (mem_encrypt=on)
+#   ferro-mem-encrypt off      not asked any more
+#   ferro-mem-encrypt status   one word, for Settings > Security:
+#     active      encrypted now
+#     restart     asked for, from the next start
+#     firmware    asked for, but the firmware hasn't turned it on (SMEE)
+#     off         an AMD processor that can, not asked
+#     unsupported none here (Intel's TME, if any, is the firmware's alone)
+#
+# What's in memory, the disk's key too, then reads back as noise to anyone
+# who takes the memory out of a running or just switched-off computer and
+# reads it in another (a cold-boot attack): it's encrypted under a key in
+# the processor, made new at each start. Off unless turned on: some
+# graphics cards' drivers (NVIDIA's own, older ones) black out with it.
+# The firmware has to allow it too (often "SMEE", under AMD CBS or CPU
+# settings); "TSME" there encrypts the memory without asking FerroOS at all.
+
+set -u
+CFG=/etc/default/grub.d/61-ferro-mem-encrypt.cfg
+
+say() { echo "ferro-mem-encrypt: $*" >&2; }
+fail() {
+    say "$*"
+    exit 1
+}
+
+amd() { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD' /proc/cpuinfo; }
+# The processor says SME is there only when the firmware allows it.
+sme() { grep -qw sme /proc/cpuinfo; }
+asked_now() { tr ' ' '\n' </proc/cmdline | grep -qx 'mem_encrypt=on'; }
+asked() { [ -f "$CFG" ]; }
+
+status() {
+    if asked_now && sme; then
+        echo active
+    elif asked && ! asked_now; then
+        echo restart
+    elif asked; then
+        echo firmware
+    elif amd; then
+        echo off
+    else
+        echo unsupported
+    fi
+}
+
+rebuild() {
+    update-grub >/dev/null 2>&1 || return 1
+    # What /boot should be, now that FerroOS itself changed it.
+    if [ -x /usr/local/sbin/ferro-bootcheck ] && [ -s /var/lib/ferro/boot.sums ]; then
+        /usr/local/sbin/ferro-bootcheck record
+    fi
+}
+
+case "${1:-}" in
+status)
+    status
+    ;;
+on)
+    [ "$(id -u)" = 0 ] || fail "run it as root"
+    amd || fail "only AMD processors can (Intel's TME is turned on in the firmware alone)"
+    command -v update-grub >/dev/null 2>&1 || fail "GRUB isn't installed here"
+    mkdir -p "${CFG%/*}"
+    cat >"$CFG" <<'EOF'
+# Memory encryption (AMD SME), turned on with ferro-mem-encrypt on.
+GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT mem_encrypt=on"
+EOF
+    chmod 644 "$CFG"
+    if ! rebuild; then
+        rm -f "$CFG"
+        rebuild
+        fail "couldn't change how FerroOS starts; nothing was changed"
+    fi
+    if sme; then
+        echo "Memory encryption is on from the next restart."
+    else
+        echo "Memory encryption is on from the next restart, once the firmware allows it: turn on SMEE (or TSME) in its settings."
+    fi
+    ;;
+off)
+    [ "$(id -u)" = 0 ] || fail "run it as root"
+    asked || { echo "Memory encryption wasn't on."; exit 0; }
+    rm -f "$CFG"
+    rebuild || fail "couldn't change how FerroOS starts"
+    echo "Memory encryption is off from the next restart."
+    ;;
+*)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

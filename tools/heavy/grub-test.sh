@@ -100,6 +100,44 @@ run_catch_up 1
 check "failed: the file as it was" "$(cmp -s "$G" /tmp/old.cfg && echo same)" same
 check "failed: said" "$(grep -c "couldn't take the recovery-mode entries out" /tmp/catch-up.log)" 1
 
+# Memory encryption (ferro-mem-encrypt), on a made-up processor and start
+# line (in a mount namespace of its own), with update-grub as asked.
+cp /tmp/after-once.cfg "$G"
+install -m 755 /in/heavy/ferro-mem-encrypt /usr/local/sbin/ferro-mem-encrypt
+mkdir -p /usr/local/sbin
+printf '#!/bin/sh\necho run >>/tmp/update-grub.runs\nexit 0\n' >/tmp/stub/update-grub
+chmod 755 /tmp/stub/update-grub
+me() { # me CPU CMDLINE ARGS...: CPU amd, amd-sme or intel; CMDLINE on or off
+    cpu=$1 line=$2
+    shift 2
+    case "$cpu" in
+    intel) printf 'vendor_id\t: GenuineIntel\nflags\t\t: fpu tme\n' ;;
+    amd) printf 'vendor_id\t: AuthenticAMD\nflags\t\t: fpu sev\n' ;;
+    amd-sme) printf 'vendor_id\t: AuthenticAMD\nflags\t\t: fpu sme sev\n' ;;
+    esac >/tmp/cpuinfo
+    if [ "$line" = on ]; then echo "BOOT_IMAGE=/vmlinuz quiet mem_encrypt=on" >/tmp/cmdline; else echo "BOOT_IMAGE=/vmlinuz quiet" >/tmp/cmdline; fi
+    PATH=/tmp/stub:$PATH unshare -m sh -c 'mount --bind /tmp/cpuinfo /proc/cpuinfo && mount --bind /tmp/cmdline /proc/cmdline && exec /usr/local/sbin/ferro-mem-encrypt "$@"' sh "$@"
+}
+M=/etc/default/grub.d/61-ferro-mem-encrypt.cfg
+check "memory: Intel can't" "$(me intel off status)" unsupported
+check "memory: Intel: on refused" "$(me intel off on >/dev/null 2>&1; echo $?)" 1
+check "memory: AMD, not asked" "$(me amd-sme off status)" off
+rm -f /tmp/update-grub.runs
+check "memory: on says the firmware's needed" "$(me amd off on | grep -c SMEE)" 1
+check "memory: the menu remade" "$(wc -l </tmp/update-grub.runs)" 1
+check "memory: asked, not started yet" "$(me amd-sme off status)" restart
+check "memory: started, firmware not allowing" "$(me amd on status)" firmware
+check "memory: started, encrypting" "$(me amd-sme on status)" active
+menu >/tmp/menu-mem.cfg
+check "memory: in the menu's kernel line" "$(grep -c 'linux.*lockdown=confidentiality.* mem_encrypt=on' /tmp/menu-mem.cfg)" "$(entries </tmp/menu-mem.cfg)"
+check "memory: FerroOS's options kept" "$(grep -c 'mem_encrypt=on' /tmp/menu-mem.cfg)" "$(grep -c 'lockdown=confidentiality' /tmp/menu-mem.cfg)"
+check "memory: off" "$(me amd-sme on off >/dev/null; [ -f "$M" ] && echo still || echo gone)" gone
+menu >/tmp/menu-mem.cfg
+check "memory: off, not in the menu" "$(grep -c mem_encrypt /tmp/menu-mem.cfg)" 0
+printf '#!/bin/sh\nexit 1\n' >/tmp/stub/update-grub
+check "memory: the menu can't be remade: refused" "$(me amd-sme off on >/dev/null 2>&1; echo $?)" 1
+check "memory: and nothing left asked" "$([ -f "$M" ] && echo still || echo gone)" gone
+
 echo "FERRO-BUILD-OK grub test: $FAILS checks failed"
 [ "$FAILS" -eq 0 ] || {
     echo "== new menu"
