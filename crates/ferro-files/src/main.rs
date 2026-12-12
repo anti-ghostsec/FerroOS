@@ -11,6 +11,7 @@
 //!
 //! Like ferro-wm it speaks the X11 protocol itself: one static binary.
 
+mod added;
 mod drives;
 mod ops;
 mod search;
@@ -178,6 +179,8 @@ enum Asking {
     OffDrive(Vec<PathBuf>),
     #[allow(dead_code)]
     Rename(PathBuf),
+    /// A folder added to the side: the name it's to have there.
+    PlaceRename(PathBuf),
     /// A drive's new name (typed), or Format: erasing it, then its name.
     DriveRename(drives::Erasable),
     DriveFormat(drives::Erasable),
@@ -277,6 +280,12 @@ fn places() -> Vec<view::Place> {
         let path = home.join(name);
         if path.is_dir() {
             out.push(view::Place { label: name.into(), path, icon: icons::FOLDER });
+        }
+    }
+    // Folders added to the side (Add to the side), while they're there.
+    for a in added::load() {
+        if a.path.is_dir() && !out.iter().any(|p| p.path == a.path) {
+            out.push(view::Place { label: a.label, path: a.path, icon: icons::FOLDER });
         }
     }
     // The drives My Computer has (but C:, which is there already): USB
@@ -1095,9 +1104,23 @@ impl Window {
                 let drive = drives::detect_drives().into_iter().find(|d| d.letter != 'C' && d.path == place.path);
                 let erasable = drive.as_ref().and_then(|d| d.erasable.clone());
                 let name = drive.map(|d| format!("{} ({}:)", without_size(&d.label), d.letter)).unwrap_or_else(|| place.label.clone());
-                let mut items = vec![("Open", MenuAction::PlaceOpen)];
+                let list = added::load();
+                let mut items = vec![("Open", MenuAction::PlaceOpen), ("Open in New Window", MenuAction::PlaceNewWindow)];
                 if erasable.is_some() {
                     items.extend([("Rename...", MenuAction::DriveRename), ("Format...", MenuAction::DriveFormat)]);
+                } else if added::has(&list, &place.path) {
+                    let shown = |p: &Path| p.is_dir();
+                    if added::can_move(&list, &place.path, true, shown) {
+                        items.push(("Move Up", MenuAction::PlaceMove(true)));
+                    }
+                    if added::can_move(&list, &place.path, false, shown) {
+                        items.push(("Move Down", MenuAction::PlaceMove(false)));
+                    }
+                    items.extend([("Rename...", MenuAction::PlaceRename), ("Remove from the side", MenuAction::PlaceRemove)]);
+                }
+                // The computer's own sheet, or the folder's; the Recycle Bin has none.
+                if i == 0 || !place.path.ends_with(".local/share/Trash") {
+                    items.push(("Properties", MenuAction::PlaceProperties));
                 }
                 self.side_menu = Some((place.path.clone(), name, erasable));
                 self.menu = Some(view::make_menu(px, py, items, self.w, self.h));
@@ -1357,6 +1380,13 @@ impl Window {
                             items.push(("Paste", MenuAction::Paste));
                         }
                         items.push(("Send To", MenuAction::Submenu(view::SUB_SEND)));
+                        // One folder: onto the places down the left, if not there yet.
+                        if is_folder && self.selected_set.len() <= 1 {
+                            let path = self.entries.get(i).map(|e| self.dir.join(&e.real));
+                            if path.is_some_and(|p| !self.places.iter().any(|pl| pl.path == p)) {
+                                items.push(("Add to the side", MenuAction::AddToSide));
+                            }
+                        }
                         // Comic books, if turned on (View): a folder's
                         // pictures, or the pictures selected.
                         if self.cbz_menu {
@@ -1956,13 +1986,13 @@ impl Window {
                     let what = if path.is_dir() { "the folder" } else { "" };
                     let message = format!("Delete {what} '{name}' for good? It can't be got back.").replace("  ", " ");
                     ferro_ui::sound("ding");
-                    self.prompt = Some((Prompt { message, input: None, notice: false }, Asking::Delete(path)));
+                    self.prompt = Some((Prompt { message, input: None, notice: false, whole: false }, Asking::Delete(path)));
                     self.paint()?;
                 } else if paths.len() > 1 {
                     let count = paths.len();
                     let message = format!("Delete these {count} items for good? They can't be got back.");
                     ferro_ui::sound("ding");
-                    self.prompt = Some((Prompt { message, input: None, notice: false }, Asking::DeleteMulti(paths)));
+                    self.prompt = Some((Prompt { message, input: None, notice: false, whole: false }, Asking::DeleteMulti(paths)));
                     self.paint()?;
                 }
             }
@@ -2068,6 +2098,39 @@ impl Window {
                     self.go(path)?;
                 }
             }
+            MenuAction::PlaceNewWindow => {
+                if let Some((path, _, _)) = self.side_menu.take() {
+                    launch("ferro-files", &[&path.to_string_lossy()]);
+                }
+            }
+            MenuAction::PlaceProperties => {
+                if let Some((path, _, _)) = self.side_menu.take() {
+                    if path == Path::new("My Computer") {
+                        launch("ferro-system", &[]);
+                    } else {
+                        launch("sh", &["-c", &format!("ferro-properties {}", ferro_associations::shell_quote(&path.to_string_lossy()))]);
+                    }
+                }
+            }
+            MenuAction::PlaceRename => {
+                let Some((path, name, _)) = self.side_menu.take() else { return Ok(()) };
+                let message = format!("Its name on the side (the folder keeps its own), at most {} letters:", added::NAME_ROOM);
+                self.prompt = Some((Prompt { message, input: Some(name), notice: false, whole: true }, Asking::PlaceRename(path)));
+            }
+            MenuAction::PlaceRemove => {
+                let Some((path, name, _)) = self.side_menu.take() else { return Ok(()) };
+                return self.change_side(|list| Ok(added::without(list, &path)), format!("'{name}' is off the side (the folder is as it was)."));
+            }
+            MenuAction::PlaceMove(up) => {
+                let Some((path, _, _)) = self.side_menu.take() else { return Ok(()) };
+                let done = if up { "Moved up the side." } else { "Moved down the side." };
+                return self.change_side(|list| added::moved(list, &path, up, |p| p.is_dir()), done.into());
+            }
+            MenuAction::AddToSide => {
+                let Some(path) = self.selected_path() else { return Ok(()) };
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                return self.change_side(|list| added::with(list, &path), format!("'{name}' is on the side now."));
+            }
             MenuAction::DriveRename | MenuAction::DriveFormat => {
                 let Some((_, name, Some(drive))) = self.side_menu.take() else { return Ok(()) };
                 let label = drives::drive_label(&drive.device);
@@ -2080,7 +2143,7 @@ impl Window {
                 } else {
                     (format!("Rename {name}. Its new name (at most {room} letters):"), Asking::DriveRename(drive))
                 };
-                self.prompt = Some((Prompt { message, input: Some(label), notice: false }, asking));
+                self.prompt = Some((Prompt { message, input: Some(label), notice: false, whole: true }, asking));
             }
             MenuAction::Refresh => {
                 if let Some(q) = self.search.clone() {
@@ -2096,6 +2159,19 @@ impl Window {
             }
         }
         Ok(())
+    }
+
+    /// The folders added to the side, changed and kept; the side shown
+    /// afresh, and `done` said (or why it couldn't be).
+    fn change_side(&mut self, change: impl FnOnce(&[added::Added]) -> Result<Vec<added::Added>, String>, done: String) -> Res<()> {
+        match added::change(change) {
+            Ok(()) => {
+                self.places = places();
+                self.status = done;
+                self.paint()
+            }
+            Err(why) => self.tell(why),
+        }
     }
 
     fn selected_path(&self) -> Option<PathBuf> {
@@ -2229,7 +2305,7 @@ impl Window {
             )
         };
         ferro_ui::sound("ding");
-        self.prompt = Some((Prompt { message, input: None, notice: false }, Asking::OffDrive(paths)));
+        self.prompt = Some((Prompt { message, input: None, notice: false, whole: false }, Asking::OffDrive(paths)));
         self.paint()?;
         Ok(false)
     }
@@ -2319,7 +2395,7 @@ impl Window {
             return Ok(());
         }
         let message = "Find names and tags in this folder and the ones in it. tag:anime looks in tags only.".to_owned();
-        self.prompt = Some((Prompt { message, input: Some(self.last_find.clone()), notice: false }, Asking::Find));
+        self.prompt = Some((Prompt { message, input: Some(self.last_find.clone()), notice: false, whole: false }, Asking::Find));
         self.paint()
     }
 
@@ -2401,7 +2477,7 @@ impl Window {
             why.push_str(" If this is a Linux drive, an administrator can give it to you in Terminal: sudo chown -R $USER on its folder.");
         }
         ferro_ui::sound("error");
-        self.prompt = Some((Prompt { message: why, input: None, notice: true }, Asking::Nothing));
+        self.prompt = Some((Prompt { message: why, input: None, notice: true, whole: false }, Asking::Nothing));
         self.paint()
     }
 
@@ -2466,6 +2542,11 @@ impl Window {
                     self.leave_drive(&drive)?;
                     self.clipboard = None;
                     return self.aside(move || drives::change_drive("format", &drive, &name).map(|()| format!("Formatted the drive: {name}")));
+                }
+                Asking::PlaceRename(path) => {
+                    let name = prompt.input.unwrap_or_default();
+                    let done = format!("It's '{}' on the side now.", name.trim());
+                    return self.change_side(|list| added::renamed(list, &path, &name), done);
                 }
                 Asking::Rename(path) => {
                     let new_name = prompt.input.unwrap_or_default();
@@ -2534,11 +2615,18 @@ impl Window {
                 (_, ferro_ui::Key::Char('n' | 'N')) if prompt.input.is_none() => return self.answer(false),
                 (_, ferro_ui::Key::Backspace) => {
                     if let Some(t) = &mut prompt.input {
-                        t.pop();
+                        if std::mem::take(&mut prompt.whole) {
+                            t.clear();
+                        } else {
+                            t.pop();
+                        }
                     }
                 }
                 (_, ferro_ui::Key::Char(c)) if !c.is_control() && !ctrl => {
                     if let Some(t) = &mut prompt.input {
+                        if std::mem::take(&mut prompt.whole) {
+                            t.clear();
+                        }
                         if t.len() < 255 {
                             t.push(c);
                         }

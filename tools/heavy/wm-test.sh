@@ -152,6 +152,38 @@ shot 13c-files-place-menu-2
 xdotool key Escape
 sleep 1
 
+echo "== a folder added to the side, renamed there"
+# Pictures' menu: Open, Add to archive..., Send To, Add to the side.
+xdotool mousemove 359 140 click 3
+sleep 1
+shot 13e-folder-menu-add-to-side
+xdotool mousemove 400 213 click 1
+sleep 1
+shot 13f-added-to-side
+# Documents too: third on the side, under Pictures.
+xdotool mousemove 271 140 click 3
+sleep 1
+xdotool mousemove 312 213 click 1
+sleep 1
+# Its menu on the side: Open, Open in New Window, Move Up, Rename..., Remove, Properties.
+xdotool mousemove 120 177 click 3
+sleep 1
+shot 13g-added-place-menu
+xdotool mousemove 160 230 click 1
+sleep 1
+shot 13h-moved-up
+# Pictures, second now: Open, Open in New Window, Move Up, Rename... Typed over its name.
+xdotool mousemove 120 177 click 3
+sleep 1
+xdotool mousemove 160 250 click 1
+sleep 1
+shot 13i-rename-on-side
+xdotool type Comics
+xdotool key Return
+sleep 1
+shot 13j-renamed-on-side
+{ echo "== places.conf"; cat "$HOME/.config/ferro/places.conf"; } >>/out/close-times.txt 2>&1
+
 echo "== the X button: how long until the window has gone"
 # close_time TITLE X Y: ms from the click to TITLE gone from the list.
 close_time() {

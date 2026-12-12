@@ -307,6 +307,17 @@ pub enum MenuAction {
     EditSelectAll,
     /// A place down the left: opened; a drive there renamed or formatted.
     PlaceOpen,
+    /// A place down the left: in a window of its own.
+    PlaceNewWindow,
+    /// A folder added to the side: the name it has there changed, or taken
+    /// off the side (the folder itself stays as it is).
+    PlaceRename,
+    PlaceRemove,
+    /// A folder added to the side: up (true) or down it.
+    PlaceMove(bool),
+    PlaceProperties,
+    /// A folder's right-click menu: onto the places down the left.
+    AddToSide,
     DriveRename,
     DriveFormat,
     /// Opens a menu beside: New (SUB_NEW), View (SUB_VIEW), Sort by
@@ -338,6 +349,9 @@ pub struct Prompt {
     pub message: String,
     pub input: Option<String>,
     pub notice: bool,
+    /// What's in `input` is selected, as a name to change starts: the
+    /// first letter typed takes its place.
+    pub whole: bool,
 }
 
 const PROMPT_W: i32 = 380;
@@ -880,7 +894,13 @@ pub fn draw_over(s: &mut Surface, w: i32, h: i32, menu: Option<&ContextMenu>, pr
             s.text(r.x + 12, r.y + 12 + i as i32 * (GLYPH_H + 4), &ellipsize(line, room), color::BLACK);
         }
         if let Some(text) = &p.input {
-            ferro_ui::text_field(s, Rect::new(r.x + 12, r.y + 40, r.w - 24, 22), text, true);
+            let field = Rect::new(r.x + 12, r.y + 40, r.w - 24, 22);
+            if p.whole && !text.is_empty() {
+                let n = text.chars().count();
+                ferro_ui::text_field_with_cursor(s, field, text, n, Some((0, n)), true);
+            } else {
+                ferro_ui::text_field(s, field, text, true);
+            }
         }
         let (ok, cancel) = prompt_buttons(w, h);
         if p.notice {
