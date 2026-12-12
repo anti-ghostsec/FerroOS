@@ -138,6 +138,38 @@ xdotool mousemove $(($1 + 4 + 180)) $(($2 + 20 + 180)) click 3
 sleep 2
 shot 13-files-context-menu
 
+echo "== right click a place down the left (My Computer, then Recycle Bin)"
+xdotool key Escape
+sleep 1
+xdotool mousemove 120 133 click 3
+sleep 2
+shot 13b-files-place-menu
+xdotool key Escape
+sleep 1
+xdotool mousemove 120 155 click 3
+sleep 2
+shot 13c-files-place-menu-2
+xdotool key Escape
+sleep 1
+
+echo "== the X button: how long until the window has gone"
+# close_time TITLE X Y: ms from the click to TITLE gone from the list.
+close_time() {
+    t0=$(date +%s%N)
+    xdotool mousemove "$2" "$3" click 1
+    i=0
+    while wmctrl -l | grep -qF "$1" && [ $i -lt 200 ]; do
+        sleep 0.025
+        i=$((i + 1))
+    done
+    echo $((($(date +%s%N) - t0) / 1000000))
+}
+ms=$(close_time 'C:\home\ferro' 566 75)
+echo "file manager closed in ${ms} ms" | tee -a /out/close-times.txt
+shot 13d-files-closed
+ms=$(close_time 'Command Prompt' 538 50)
+echo "terminal closed in ${ms} ms" | tee -a /out/close-times.txt
+
 echo "== close all windows to show clean desktop, and open desktop context menu"
 killall -9 ferro-files xterm xclock 2>/dev/null || true
 pkill -9 -f ferro-files 2>/dev/null || true

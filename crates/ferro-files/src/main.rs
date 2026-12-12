@@ -907,9 +907,7 @@ impl Window {
             self.selected,
             Some(&self.selected_set),
             self.scroll,
-            self.menu.as_ref(),
             status,
-            self.prompt.as_ref().map(|(p, _)| p),
             dragging,
             self.drag_target,
             rb,
@@ -925,6 +923,8 @@ impl Window {
         if let Some(edit) = &self.address {
             edit.draw(&mut s, view::address_rect(w).inset(2));
         }
+        // Over all of it, the places down the left too.
+        view::draw_over(&mut s, w, h, self.menu.as_ref(), self.prompt.as_ref().map(|(p, _)| p));
         match part {
             Some(r) => ferro_ui::show_part(&self.conn, self.win, self.gc, self.depth, &s, r),
             None => ferro_ui::show(&self.conn, self.win, self.gc, self.depth, &s, w, h),

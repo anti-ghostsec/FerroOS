@@ -649,9 +649,7 @@ pub fn draw(
     selected: Option<usize>,
     selected_set: Option<&std::collections::HashSet<usize>>,
     scroll: usize,
-    menu: Option<&ContextMenu>,
     status: &str,
-    prompt: Option<&Prompt>,
     dragging: Option<(usize, i32, i32)>,
     drag_target: Option<usize>,
     rubberband: Option<Rect>,
@@ -858,7 +856,11 @@ pub fn draw(
     if cancel {
         ferro_ui::button(s, cancel_rect(w, h), "Cancel", true);
     }
+}
 
+/// What opens over everything else, the places down the left too: a
+/// right-click menu (and the one beside it), and a question. Drawn last.
+pub fn draw_over(s: &mut Surface, w: i32, h: i32, menu: Option<&ContextMenu>, prompt: Option<&Prompt>) {
     if let Some(m) = menu {
         draw_menu(s, m);
         if let Some((_, sub)) = &m.sub {
@@ -978,10 +980,10 @@ mod tests {
         let (w, h) = (520, 360);
         let mut s = Surface::new(w as usize, h as usize);
         let list = entries(3);
-        draw(&mut s, w, h, r"C:\Users\atom", &list, Some(1), None, 0, None, "", None, None, None, None, None, None, (Col::Name, true), false, &[]);
+        draw(&mut s, w, h, r"C:\Users\atom", &list, Some(1), None, 0, "", None, None, None, None, None, (Col::Name, true), false, &[]);
         let navy = s.pixels().iter().filter(|p| **p == color::NAVY).count();
         assert!(navy > 100, "the selected name is highlighted");
-        draw(&mut s, w, h, r"C:\Users\atom", &list, None, None, 0, None, "", None, None, None, None, None, None, (Col::Name, true), false, &[]);
+        draw(&mut s, w, h, r"C:\Users\atom", &list, None, None, 0, "", None, None, None, None, None, (Col::Name, true), false, &[]);
         assert_eq!(s.pixels().iter().filter(|p| **p == color::NAVY).count(), 0);
     }
 

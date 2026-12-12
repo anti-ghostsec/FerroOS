@@ -8,7 +8,7 @@
 fail() { echo "FERRO-BUILD-FAILED: $*"; exit 1; }
 
 apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
-    alacritty fish lxterminal xvfb xauth procps libgl1-mesa-dri fonts-dejavu-core util-linux >>/tmp/apt.log 2>&1 || {
+    alacritty fish lxterminal xvfb xauth xdotool xclip procps libgl1-mesa-dri fonts-dejavu-core util-linux >>/tmp/apt.log 2>&1 || {
     tail -20 /tmp/apt.log
     fail "apt-get install"
 }
@@ -113,6 +113,19 @@ ferro-terminal --fish &
 sleep 3
 check "Command Prompt (fish) runs fish" "$(pgrep -cx fish)" 1
 pkill -x alacritty 2>/dev/null
+sleep 1
+
+# A right-click pastes (Alacritty has no menu), as in Windows' Command Prompt.
+printf 'pasted-by-right-click' | xclip -selection clipboard -i
+ferro-terminal -e sh -c 'stty -icanon min 1; head -c 21 >/tmp/pasted' &
+sleep 3
+win=$(xdotool search --class Alacritty | head -n1)
+echo "(clipboard: '$(xclip -selection clipboard -o 2>&1)', window: '${win}')"
+xdotool mousemove --window "${win:-0}" 100 100 click 3
+sleep 2
+check "a right-click pastes" "$(cat /tmp/pasted 2>/dev/null)" pasted-by-right-click
+pkill -x alacritty 2>/dev/null
+pkill -x xclip 2>/dev/null
 sleep 1
 
 # fish keeps no history on disk.

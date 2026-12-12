@@ -1,7 +1,9 @@
 # The Command Prompt's window (ferro-terminal runs Alacritty with this, at
 # /usr/local/share/ferro/alacritty.toml, unless you've made settings of
 # your own in ~/.config/alacritty/alacritty.toml): green on black, Ctrl+C
-# copies and Ctrl+V pastes, as in Windows.
+# copies and Ctrl+V pastes, and a right-click pastes, as in Windows'
+# Command Prompt. (Alacritty has no right-click menu, and nothing else may
+# press its keys for it: the X gate refuses pretend key presses.)
 
 [general]
 # No control socket for other programs to send the window commands through.
@@ -40,4 +42,9 @@ style = { shape = "Block", blinking = "On" }
 bindings = [
     { key = "C", mods = "Control", action = "Copy" },
     { key = "V", mods = "Control", action = "Paste" },
+]
+
+[mouse]
+bindings = [
+    { mouse = "Right", action = "Paste" },
 ]
