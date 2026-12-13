@@ -907,6 +907,8 @@ as_user "$P" >/dev/null 2>&1
 as_user "echo mine >.local/share/ferro-programs/mygame-1-0/files/settings.ini"
 L=/home/gatetest/.local/share/ferro-programs/mygame-1-0/files
 pcheck "a program's settings files are copied into this account's layer" "$(cat $L/config.json $L/settings.ini | tr '\n' ' ')" "old mine "
+# As if it had built itself where it's installed: its own program, in the layer.
+as_user "printf '#!/bin/sh\necho built-1.0\n' >$L/bin/mygame && chmod 755 $L/bin/mygame"
 as_user "mkdir -p src/mygame-1.1/bin && printf '#!/bin/sh\necho \"1.1 \$(cat config.json) \$(cat settings.ini)\"\n' >src/mygame-1.1/bin/mygame && chmod 755 src/mygame-1.1/bin/mygame && echo new >src/mygame-1.1/config.json && echo new >src/mygame-1.1/settings.ini && tar -czf mygame-1.1.tar.gz -C src mygame-1.1"
 shortcuts=$(ls /home/gatetest/Desktop | wc -l)
 rm -f /tmp/installed /tmp/asked
@@ -922,6 +924,7 @@ cp /tmp/installer.txt /out/installer-update.txt 2>/dev/null
 pcheck "the newer version updates the one installed (no second program)" "$(ls /var/lib/ferro/programs | grep -c '^mygame')" 2
 pcheck "updated: the new version runs" "$(as_user "$P" 2>&1 | cut -d' ' -f1)" 1.1
 pcheck "updated: the settings file nobody changed is the new one, the one this account changed is kept" "$(cat $L/config.json $L/settings.ini | tr '\n' ' ')" "new mine "
+pcheck "updated: the one it built before is moved aside, not deleted" "$(cat ${L%/files}/before-update-*/bin/mygame 2>/dev/null | tail -n 1)" "echo built-1.0"
 pcheck "updated: no second desktop shortcut" "$(ls /home/gatetest/Desktop | wc -l)" "$shortcuts"
 real xdotool search --name '^Install a program$' windowkill 2>/dev/null
 

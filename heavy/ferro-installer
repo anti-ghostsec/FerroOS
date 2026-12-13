@@ -50,6 +50,26 @@ if command -v bwrap >/dev/null 2>&1 && mkdir -p "\$layer/files" "\$layer/work" 2
     # through. Ones this account (or the program) changed stay.
     if [ -f "\$base" ] && ! cmp -s "\$base" "\$layer/.base"; then
         (cd "\$layer/files" && sha256sum -c "\$base" 2>/dev/null | sed -n 's/: OK\$//p' | while IFS= read -r f; do rm -f -- "\$f"; done)
+        # And any other file of this account's in place of one of the folder's
+        # own (a program that builds itself, or fetches what it needs, where
+        # it's installed writes those here): the new version's would never
+        # show through. Ones the same as the new version's just go; the rest
+        # are moved aside, kept in before-update-<time> beside files. The
+        # settings files this account changed (above) stay.
+        sed -n 's/^[0-9a-f]\\{64\\}  //p' "\$base" >"\$layer/.settings"
+        (cd "\$layer/files" && find . \\( -type f -o -type l -o -type c \\) -print0 |
+            xargs -0 -r sh -c 'd=\$1 l=\$2 a=\$3
+                shift 3
+                for f; do
+                    [ -e "\$d/\$f" ] || [ -L "\$d/\$f" ] || continue
+                    grep -Fxq -- "\$f" "\$l/.settings" && continue
+                    if [ -f "\$f" ] && [ ! -L "\$f" ] && cmp -s -- "\$f" "\$d/\$f"; then
+                        rm -f -- "\$f"
+                    else
+                        mkdir -p -- "\$a/\${f%/*}" && mv -- "\$f" "\$a/\$f"
+                    fi
+                done' sh "\$dir" "\$layer" "\$layer/before-update-\$(date +%Y-%m-%d-%H%M%S)")
+        rm -f "\$layer/.settings"
         cp "\$base" "\$layer/.base"
     fi
     (cd "\$dir" && find . -mindepth 1 -type d -print0 | (cd "\$layer/files" && xargs -0 -r mkdir -p --))
@@ -394,8 +414,12 @@ update_folder() {
     echo " Updating C:\\Programs\\${dest#"$PROGRAMS"/} (asks for your password)..."
     # The settings files the version going out came with: each account's
     # unchanged copies of them give way to the new version's (see launcher).
+    # When it was updated is in it too, so it's never the same as before: the
+    # launcher always sees an update, even one whose settings files didn't
+    # change.
     settings_sums "$dest" >"$work/.sums"
-    { cat "$REGISTRY/$2.base" 2>/dev/null; cat "$work/.sums"; } | sort -u >"$work/.base"
+    { grep -v '^# updated ' "$REGISTRY/$2.base" 2>/dev/null; cat "$work/.sums"; } | sort -u >"$work/.base"
+    echo "# updated $(date -u +%Y-%m-%dT%H:%M:%SZ) $$" >>"$work/.base"
     sudo rm -rf -- "$dest.new" "$dest.old"
     sudo cp -a "$app" "$dest.new" || { sudo rm -rf -- "$dest.new"; fail "It couldn't be copied into C:\\Programs; '$name' is as it was."; }
     sudo chown -R root:root "$dest.new" && sudo chmod -R go-w,a+rX "$dest.new"
