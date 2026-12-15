@@ -91,7 +91,11 @@ fi
 self=$(sha256sum "$0" 2>/dev/null | cut -d' ' -f1)
 
 get() { # NAME: from the newest release into the work folder
-    curl --proto '=https' --tlsv1.2 -fsSL --retry 2 -o "$work/$1" "$RELEASES/$1"
+    # Debian's packages come first, and updating one that runs the Wi-Fi
+    # (wpasupplicant) or the network drops the connection for a while: up
+    # to a minute is waited out, 5 seconds at a time, before giving up.
+    # (A release without the file is a 404, which curl doesn't try again.)
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 12 --retry-delay 5 --retry-connrefused -o "$work/$1" "$RELEASES/$1"
 }
 
 # The checksum, where there is one, only tells a damaged download from a
