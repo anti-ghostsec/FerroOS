@@ -25,7 +25,7 @@ R=/build/root
 mkdir -p /build /out /iso/live /iso/boot/grub /iso/.disk
 
 echo "== installing build tools"
-apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
+apt-get -o Acquire::Retries=5 update -q >/tmp/apt.log 2>&1 && apt-get -o Acquire::Retries=5 install -y -q --no-install-recommends \
     debootstrap debian-archive-keyring mount squashfs-tools xorriso mtools grub-common grub-pc-bin >>/tmp/apt.log 2>&1 || {
     tail -20 /tmp/apt.log
     fail "apt-get install"
@@ -45,6 +45,9 @@ mkdir -p $R/dev/pts && mount -t devpts devpts $R/dev/pts
 # Nothing may start services inside the image while it's being built.
 printf '#!/bin/sh\nexit 101\n' >$R/usr/sbin/policy-rc.d && chmod 755 $R/usr/sbin/policy-rc.d
 cp /etc/resolv.conf $R/etc/resolv.conf
+# A download the mirror drops half way is tried again, rather than failing
+# the build (while it's built only: taken out before it's packed).
+echo 'Acquire::Retries "5";' >$R/etc/apt/apt.conf.d/99-ferro-build-retries
 chroot $R /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive \
     apt-get install -y -q --no-install-recommends @PACKAGES@ >/tmp/packages.log 2>&1 || {
     show_errors /tmp/packages.log
@@ -581,6 +584,7 @@ echo "FerroOS Heavy \n \l" >$R/etc/issue
 echo "== packing"
 rm -f $R/usr/sbin/policy-rc.d $R/etc/resolv.conf
 chroot $R apt-get clean
+rm -f $R/etc/apt/apt.conf.d/99-ferro-build-retries
 rm -rf $R/var/lib/apt/lists/* $R/var/log/*.log $R/var/cache/debconf/*-old \
     $R/usr/share/doc/* $R/usr/share/man/* $R/usr/share/info/* $R/usr/share/lintian/*
 find $R/usr/share/locale -mindepth 1 -maxdepth 1 ! -name 'en*' -exec rm -rf {} + 2>/dev/null
