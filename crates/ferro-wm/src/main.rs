@@ -573,36 +573,59 @@ fn full_date_text() -> String {
 }
 
 /// Which programs are using the microphone and the camera now: a sound
-/// card's recording side that's running (the kernel says whose), and any
-/// program holding a camera (/dev/video*) open.
+/// card's recording side that's running, and the programs holding one open
+/// (/dev/snd/pcm...c), and any program holding a camera (/dev/video*) open.
+/// Not the recording's owner the kernel gives: shared (ferro-audio's
+/// dsnoop), that's whoever opened it first, which may have ended long ago.
 fn devices_in_use() -> (Option<String>, Option<String>) {
-    let name_of = |pid: &str| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|n| n.trim().to_owned());
-    let mut mic = None;
-    for status in glob_dirs("/proc/asound", "card", &["pcm"], "c").into_iter().flat_map(|pcm| glob_dirs(&pcm, "sub", &[], "")) {
-        let text = std::fs::read_to_string(format!("{status}/status")).unwrap_or_default();
-        if text.contains("state: RUNNING") {
-            let pid = text.lines().find_map(|l| l.strip_prefix("owner_pid")).map(|p| p.trim_start_matches([' ', ':', '\t']).trim().to_owned());
-            mic = Some(pid.and_then(|p| name_of(&p)).unwrap_or_else(|| "A program".into()));
-            break;
-        }
-    }
-    let mut cam = None;
+    let running = glob_dirs("/proc/asound", "card", &["pcm"], "c")
+        .into_iter()
+        .flat_map(|pcm| glob_dirs(&pcm, "sub", &[], ""))
+        .any(|sub| std::fs::read_to_string(format!("{sub}/status")).is_ok_and(|t| t.contains("state: RUNNING")));
+    let mic = running.then(|| names(&holding(is_recording_device)).unwrap_or_else(|| "A program".into()));
     let cameras = std::fs::read_dir("/dev").map(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("video"))).unwrap_or(false);
-    if cameras {
-        'procs: for p in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
-            let pid = p.file_name().to_string_lossy().into_owned();
-            if !pid.bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
-            for fd in std::fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten() {
-                if std::fs::read_link(fd.path()).is_ok_and(|t| t.to_string_lossy().starts_with("/dev/video")) {
-                    cam = name_of(&pid);
-                    break 'procs;
+    let cam = if cameras { names(&holding(|t| t.starts_with("/dev/video"))) } else { None };
+    (mic, cam)
+}
+
+/// A sound card's recording side: /dev/snd/pcmC0D6c.
+fn is_recording_device(target: &str) -> bool {
+    target.strip_prefix("/dev/snd/pcmC").is_some_and(|t| t.ends_with('c') && t.contains('D'))
+}
+
+/// The names of the programs (that can be seen: this person's) holding a
+/// file `wanted` open, each once.
+fn holding(wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let pid = p.file_name().to_string_lossy().into_owned();
+        if !pid.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let holds = std::fs::read_dir(p.path().join("fd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| wanted(&t.to_string_lossy())));
+        if holds {
+            if let Some(name) = std::fs::read_to_string(p.path().join("comm")).ok().map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) {
+                if !out.contains(&name) {
+                    out.push(name);
                 }
             }
         }
     }
-    (mic, cam)
+    out
+}
+
+/// "arecord", "arecord and Sprig", "arecord, Sprig and 1 more".
+fn names(list: &[String]) -> Option<String> {
+    match list {
+        [] => None,
+        [one] => Some(one.clone()),
+        [a, b] => Some(format!("{a} and {b}")),
+        [a, b, rest @ ..] => Some(format!("{a}, {b} and {} more", rest.len())),
+    }
 }
 
 /// The folders in `dir` named `prefix`... (then, inside each, those named
@@ -5136,6 +5159,19 @@ mod fit_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_is_recording() {
+        assert!(is_recording_device("/dev/snd/pcmC0D6c"));
+        assert!(!is_recording_device("/dev/snd/pcmC0D0p"), "playing");
+        assert!(!is_recording_device("/dev/snd/controlC0"));
+        assert!(!is_recording_device("/dev/video0"));
+        let n = |l: &[&str]| names(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(n(&[]), None);
+        assert_eq!(n(&["arecord"]).as_deref(), Some("arecord"));
+        assert_eq!(n(&["arecord", "sprig"]).as_deref(), Some("arecord and sprig"));
+        assert_eq!(n(&["arecord", "sprig", "wisp", "mpv"]).as_deref(), Some("arecord, sprig and 2 more"));
+    }
 
     #[test]
     fn shortcuts_ignore_the_lock_keys() {

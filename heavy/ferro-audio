@@ -239,6 +239,10 @@ pcm.ferro_enhanced { type plug slave.pcm \"$out\" }"
     fi
     # Recording: from the microphone, if there's one; playing only, if not
     # (as before), where recording from "default" fails as it did.
+    # Shared (dsnoop), the device stays open while anyone records, and the
+    # kernel's owner of it (owner_pid in /proc/asound/.../status) is whoever
+    # opened it first, even once that's ended: who's recording is the
+    # programs holding /dev/snd/pcm...c open (the taskbar asks that way).
     in=$(mic)
     if [ -n "$in" ]; then
         icard=$(printf '%s' "$in" | cut -f1)
