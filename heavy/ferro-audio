@@ -23,8 +23,9 @@
 # through it, on whichever output. Off, it leaves the sound as it is.
 #
 # Recording from "default" (a voice message, a call) uses the microphone:
-# a USB one, or jacks with one plugged in, or else the first analog input,
-# shared (dsnoop) so more than one program can listen at once.
+# a USB one, or jacks with one plugged in, or else a laptop's own (DMIC),
+# or else the first analog input, shared (dsnoop) so more than one program
+# can listen at once.
 
 set -u
 
@@ -94,7 +95,9 @@ outputs() {
 }
 
 # Every input (microphone, line in): card number, device, in use likely
-# (a USB microphone, or a jack with something in it: 1/0), tab apart.
+# (a USB microphone, or a jack with something in it: 1/0), and what it is
+# (dmic: a laptop's own microphone; dmic16: the same at 16 kHz, for speech
+# engines; jack: anything else), tab apart.
 inputs() {
     for info in /proc/asound/card[0-9]*/pcm*c/info; do
         [ -r "$info" ] || continue
@@ -111,14 +114,21 @@ inputs() {
         for j in 'Mic Jack' 'Front Mic Jack' 'Rear Mic Jack' 'Headset Mic Jack' 'Line Jack'; do
             jack_on "$card" "$j" && plugged=1
         done
-        printf '%s\t%s\t%s\n' "$card" "$dev" "$plugged"
+        case "$id" in
+            *DMIC16k* | *Dmic16k*) kind=dmic16 ;;
+            *DMIC* | *Dmic*) kind=dmic ;;
+            *) kind=jack ;;
+        esac
+        printf '%s\t%s\t%s\t%s\n' "$card" "$dev" "$plugged" "$kind"
     done
 }
 
-# The microphone recording uses: one in use likely, else the first.
+# The microphone recording uses: one in use likely, else the laptop's own
+# (with nothing plugged in, a headset jack records silence), else the first.
 mic() {
     all=$(inputs)
     line=$(printf '%s\n' "$all" | awk -F'\t' '$3 == 1' | head -n1)
+    [ -n "$line" ] || line=$(printf '%s\n' "$all" | awk -F'\t' '$4 == "dmic"' | head -n1)
     [ -n "$line" ] || line=$(printf '%s\n' "$all" | sed -n '/./{p;q}')
     printf '%s' "$line"
 }
@@ -193,6 +203,13 @@ pcm.ferro_enhanced { type plug slave.pcm \"$out\" }"
         icid=$(cat "/proc/asound/card$icard/id")
         # Its capture switch on (a sound server would): off, it records silence.
         amixer -q -c "$icard" sset Capture cap 2>/dev/null
+        # A laptop's own microphone has switches of its own (Dmic0, ...),
+        # which start off too.
+        case "$(printf '%s' "$in" | cut -f4)" in
+            dmic*)
+                amixer -c "$icard" scontrols 2>/dev/null | sed -n "s/^Simple mixer control '\(Dmic[^']*\)',.*/\1/p" | sort -u |
+                    while IFS= read -r c; do amixer -q -c "$icard" sset "$c" cap 2>/dev/null; done ;;
+        esac
         top="pcm.!default { type asym playback.pcm \"ferro_play\" capture.pcm \"ferro_record\" }
 $top
 pcm.ferro_record { type plug slave.pcm \"ferro_snoop\" }
