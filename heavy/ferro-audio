@@ -12,9 +12,14 @@
 #   ferro-audio set ID|auto   sound from now on comes out of ID (or the best one)
 #   ferro-audio apply         makes the chosen one (or the best) every program's
 #   ferro-audio test          a ding, out of it
+#   ferro-audio mic           the microphone's volume (0-200) and muted
+#                             (1/0), a tab apart; nothing if there's none
+#   ferro-audio mic N|mute|unmute   its volume from now on (above 100 louder)
 #
 # The choice is each person's, in ~/.config/ferro/sound.conf:
 #   output = pci-0000:0a:00.6:0       an output by PCI address and device
+#   microphone = 150                  the microphone's volume, 0-200 (100: as it is)
+#   microphone_muted = 1              recording hears nothing
 # The IDs stay the same from one start to the next; the cards' numbers
 # needn't. ~/.asoundrc is written from it, unless it's someone's own.
 #
@@ -25,7 +30,10 @@
 # Recording from "default" (a voice message, a call) uses the microphone:
 # a USB one, or jacks with one plugged in, or else a laptop's own (DMIC),
 # or else the first analog input, shared (dsnoop) so more than one program
-# can listen at once.
+# can listen at once. Its own volume goes up to twice as loud (200), for
+# someone a quiet microphone doesn't pick up well: in every program, as it
+# records ("Ferro Mic", a software volume in front of the sharing, which
+# clips rather than wraps round when too loud).
 
 set -u
 
@@ -33,6 +41,7 @@ CONF="${HOME:-/nonexistent}/.config/ferro/sound.conf"
 RC="${HOME:-/nonexistent}/.asoundrc"
 MARK="# Written by ferro-audio"
 ENHANCER=/usr/local/lib/ferro-heavy/ladspa/ferro-enhancer.so
+MICVOL="Ferro Mic"
 
 fail() {
     echo "ferro-audio: $*" >&2
@@ -137,6 +146,40 @@ chosen() {
     sed -n 's/^output *= *//p' "$CONF" 2>/dev/null | tail -n1
 }
 
+# The microphone's volume, 0-200 (100 unless chosen), and whether muted.
+mic_level() {
+    v=$(sed -n 's/^microphone *= *//p' "$CONF" 2>/dev/null | tail -n1)
+    case "$v" in '' | *[!0-9]*) v=100 ;; esac
+    [ "$v" -gt 200 ] && v=200
+    echo "$v"
+}
+mic_muted() {
+    [ "$(sed -n 's/^microphone_muted *= *//p' "$CONF" 2>/dev/null | tail -n1)" = 1 ]
+}
+
+# One setting in sound.conf: conf_set KEY VALUE.
+conf_set() {
+    mkdir -p "$(dirname "$CONF")" || exit 1
+    { grep -vs "^$1 *=" "$CONF"; echo "$1 = $2"; } >"$CONF.new" && mv -f "$CONF.new" "$CONF" || fail "can't write $CONF"
+}
+
+# The microphone's volume, as chosen, on its software volume. That's made
+# the first time anything records: if it isn't there yet and isn't to be as
+# it is, a moment's recording (one sample, to nowhere) makes it.
+mic_apply() {
+    in=$(mic)
+    [ -n "$in" ] && grep -q '^pcm.ferro_micvol ' "$RC" 2>/dev/null || return 0
+    icard=$(printf '%s' "$in" | cut -f1)
+    lvl=$(mic_level)
+    mic_muted && lvl=0
+    if ! amixer -c "$icard" sget "$MICVOL" >/dev/null 2>&1; then
+        [ "$lvl" = 100 ] && return 0
+        arecord -q -D ferro_record -f S16_LE -r 48000 -c 2 -s 1 -t raw </dev/null >/dev/null 2>&1
+    fi
+    db=$(awk -v p="$lvl" 'BEGIN { d = p > 0 ? 20 * log(p / 100) / log(10) : -90; if (d < -90) d = -90; printf "%.2f", d }')
+    amixer -q -c "$icard" sset "$MICVOL" -- "${db}dB" 2>/dev/null
+}
+
 # The output sound comes out of: the chosen one if it's there, else jacks
 # with something in them, a monitor with speakers, any jacks, anything.
 pick() {
@@ -212,7 +255,8 @@ pcm.ferro_enhanced { type plug slave.pcm \"$out\" }"
         esac
         top="pcm.!default { type asym playback.pcm \"ferro_play\" capture.pcm \"ferro_record\" }
 $top
-pcm.ferro_record { type plug slave.pcm \"ferro_snoop\" }
+pcm.ferro_record { type plug slave.pcm \"ferro_micvol\" }
+pcm.ferro_micvol { type softvol slave.pcm \"ferro_snoop\" control { name \"$MICVOL Capture Volume\" card $icid } min_dB -90.0 max_dB 6.02 resolution 193 }
 pcm.ferro_snoop { type dsnoop ipc_key $((78000 + icard * 32 + idev)) ipc_key_add_uid true slave { pcm \"hw:CARD=$icid,DEV=$idev\" rate 48000 } }"
     else
         top="pcm.!default { type plug slave.pcm \"ferro_play\" }
@@ -234,6 +278,7 @@ EOF
     # A moment of silence, so the new volume control exists before Volume
     # Control looks for it. (Out of the output only once it's free.)
     aplay -q -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero </dev/null >/dev/null 2>&1 &
+    mic_apply
     return 0
 }
 
@@ -253,10 +298,28 @@ case "${1:-}" in
         { grep -vs '^output *=' "$CONF"; echo "output = $2"; } >"$CONF.new" && mv -f "$CONF.new" "$CONF" || fail "can't write $CONF"
         apply ;;
     apply) apply ;;
+    mic)
+        if [ $# -eq 1 ]; then
+            [ -n "$(mic)" ] || exit 0
+            printf '%s\t%s\n' "$(mic_level)" "$(mic_muted && echo 1 || echo 0)"
+            exit 0
+        fi
+        [ $# -eq 2 ] || fail "usage: ferro-audio mic [N|mute|unmute]"
+        case "$2" in
+            mute) conf_set microphone_muted 1 ;;
+            unmute) conf_set microphone_muted 0 ;;
+            *[!0-9]* | '') fail "a volume is 0 to 200: $2" ;;
+            *)
+                [ "$2" -le 200 ] || fail "a volume is 0 to 200: $2"
+                conf_set microphone "$2"
+                conf_set microphone_muted 0 ;;
+        esac
+        # Sound set up before there was a microphone volume: set up again.
+        if grep -q "^$MARK" "$RC" 2>/dev/null && ! grep -q '^pcm.ferro_micvol ' "$RC"; then apply; else mic_apply; fi ;;
     test)
         f=/usr/local/share/ferro/sounds/ding.wav
         [ -r "$f" ] && exec aplay -q "$f" </dev/null ;;
     *)
-        echo "usage: ferro-audio list|set ID|auto|apply|test" >&2
+        echo "usage: ferro-audio list|set ID|auto|apply|test|mic [N|mute|unmute]" >&2
         exit 2 ;;
 esac

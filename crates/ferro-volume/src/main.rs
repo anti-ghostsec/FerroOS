@@ -1,5 +1,6 @@
 //! ferro-volume: Retro Windows 95 Volume Control multi-channel mixer.
 //! Allows master control and selective per-app audio volume/muting (Browser, Video Player, etc.),
+//! the microphone's volume, up to twice as loud, with a meter of how loud it hears you,
 //! and picks the speakers the sound comes out of ("Play sound on", through ferro-audio).
 
 mod mpris;
@@ -7,7 +8,10 @@ mod view;
 
 use ferro_gfx::Surface;
 use ferro_ui::Res;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 use view::{draw, hit, window_width, ChannelKind, ChannelState, Hit, Output, State, H};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -93,11 +97,65 @@ fn apply_master(vol: u8, muted: bool) {
     let _ = Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", if muted { "1" } else { "0" }]).status();
 }
 
+/// The microphone's volume (0-200) and whether it's muted, if there's one.
+fn query_mic() -> Option<(u8, bool)> {
+    let out = Command::new(FERRO_AUDIO).arg("mic").output().ok()?;
+    parse_mic(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `ferro-audio mic`: the volume and muted (1/0), a tab apart.
+fn parse_mic(text: &str) -> Option<(u8, bool)> {
+    let (v, m) = text.trim().split_once('\t')?;
+    Some((v.parse::<u8>().ok()?.min(200), m == "1"))
+}
+
+fn apply_mic(vol: u8, muted: bool) {
+    let arg = if muted { "mute".to_string() } else { vol.to_string() };
+    let _ = Command::new(FERRO_AUDIO).args(["mic", &arg]).status();
+}
+
+/// How loud the microphone hears, while the window is open: what every
+/// program would record (the volume above applied), 0-100 on a scale of
+/// decibels from -60 to as loud as it goes. Read here and nowhere else:
+/// none of it is kept. `tell` is called a few times a second.
+fn listen(level: Arc<AtomicU8>, tell: impl Fn() + Send + 'static) -> Option<std::process::Child> {
+    let mut child = Command::new("arecord")
+        .args(["-q", "-D", "default", "-f", "S16_LE", "-c", "1", "-r", "16000", "-t", "raw"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    std::thread::spawn(move || {
+        // A tenth of a second at a time.
+        let mut buf = [0u8; 3200];
+        while out.read_exact(&mut buf).is_ok() {
+            level.store(meter(&buf), Ordering::Relaxed);
+            tell();
+        }
+        level.store(0, Ordering::Relaxed);
+        tell();
+    });
+    Some(child)
+}
+
+/// The loudest of these samples (16-bit, little-endian) on the meter's 0-100.
+fn meter(samples: &[u8]) -> u8 {
+    let peak = samples.as_chunks::<2>().0.iter().map(|b| i32::from(i16::from_le_bytes(*b)).abs()).max().unwrap_or(0);
+    if peak == 0 {
+        return 0;
+    }
+    let db = 20.0 * (f64::from(peak) / 32768.0).log10();
+    ((db + 60.0) / 60.0 * 100.0).clamp(0.0, 100.0) as u8
+}
+
 fn apply_channel(ch: &ChannelState) {
     match &ch.kind {
         ChannelKind::Master => {
             apply_master(ch.volume, ch.muted);
         }
+        ChannelKind::Microphone => apply_mic(ch.volume, ch.muted),
         ChannelKind::Mpris { dest } => {
             if ch.muted {
                 mpris::set_player_volume(dest, 0);
@@ -116,12 +174,37 @@ fn refresh_channels(state: &mut State) {
         ch0.muted = m_mute;
     }
 
-    // 2. Query MPRIS players
+    // 2. The microphone (col 1), if there's one.
+    let mic = query_mic();
+    match (mic, state.channels.iter().position(|c| c.kind == ChannelKind::Microphone)) {
+        (Some((vol, muted)), Some(i)) => {
+            if state.dragging != Some(i) {
+                state.channels[i].volume = vol;
+                state.channels[i].muted = muted;
+            }
+        }
+        (Some((vol, muted)), None) => state.channels.insert(
+            1.min(state.channels.len()),
+            ChannelState {
+                kind: ChannelKind::Microphone,
+                label: "Mic".to_string(),
+                sublabel: "Recording".to_string(),
+                volume: vol,
+                muted,
+                saved_volume: if vol > 0 { vol } else { 100 },
+            },
+        ),
+        (None, _) => {}
+    }
+
+    // 3. Query MPRIS players
     let players = mpris::list_players();
 
-    // Retain master (col 0) and any still-living MPRIS streams
+    // Retain master (col 0), the microphone if it's still there, and any
+    // still-living MPRIS streams
     state.channels.retain(|ch| match &ch.kind {
         ChannelKind::Master => true,
+        ChannelKind::Microphone => mic.is_some(),
         ChannelKind::Mpris { dest } => players.iter().any(|p| &p.dest == dest),
     });
 
@@ -198,6 +281,7 @@ fn run() -> Res<()> {
     let wm_protocols = conn.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
     let wm_delete = conn.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
     let tick_atom = conn.intern_atom(false, b"_FERRO_VOLUME_TICK")?.reply()?.atom;
+    let meter_atom = conn.intern_atom(false, b"_FERRO_VOLUME_METER")?.reply()?.atom;
 
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
@@ -219,6 +303,20 @@ fn run() -> Res<()> {
         }
     });
 
+    // The microphone's meter, if there's a microphone: listened to while the
+    // window is open, and no longer.
+    let level = Arc::new(AtomicU8::new(0));
+    let mut listening = None;
+    if state.channels.iter().any(|c| c.kind == ChannelKind::Microphone) {
+        if let Ok((meter_conn, _)) = x11rb::connect(None) {
+            let event = ClientMessageEvent::new(32, win, meter_atom, [0; 5]);
+            listening = listen(level.clone(), move || {
+                let _ = meter_conn.send_event(false, win, EventMask::NO_EVENT, event);
+                let _ = meter_conn.flush();
+            });
+        }
+    }
+
     let repaint = |state: &State, w: i32| -> Res<()> {
         let mut s = Surface::new(w as usize, H as usize);
         draw(&mut s, w, H, state);
@@ -234,6 +332,13 @@ fn run() -> Res<()> {
                 let data = e.data.as_data32();
                 if e.type_ == wm_protocols && data[0] == wm_delete {
                     break;
+                }
+                if e.type_ == meter_atom {
+                    let now = level.load(Ordering::Relaxed);
+                    if now != state.mic_level {
+                        state.mic_level = now;
+                        repaint(&state, cur_w)?;
+                    }
                 }
                 if e.type_ == tick_atom && state.dragging.is_none() {
                     // Speakers or a monitor plugged in or out, now and then.
@@ -279,7 +384,7 @@ fn run() -> Res<()> {
                             _ => 0,
                         };
                         if let Some(ch) = state.channels.get_mut(state.selected_col) {
-                            let new_vol = (i16::from(ch.volume) + step).clamp(0, 100) as u8;
+                            let new_vol = (i16::from(ch.volume) + step).clamp(0, i16::from(ch.kind.max())) as u8;
                             if new_vol != ch.volume {
                                 ch.volume = new_vol;
                                 if ch.muted && new_vol > 0 {
@@ -354,19 +459,27 @@ fn run() -> Res<()> {
                 }
             }
             Event::ButtonRelease(_) => {
+                // The microphone's, where it was let go (see below).
+                if let Some(ch) = state.dragging.and_then(|c| state.channels.get(c)).filter(|c| c.kind == ChannelKind::Microphone) {
+                    apply_channel(ch);
+                }
                 state.dragging = None;
             }
             Event::MotionNotify(e) => {
                 if let Some(col) = state.dragging {
                     let y = i32::from(e.event_y);
-                    let vol = view::volume_from_y(y);
                     if let Some(ch) = state.channels.get_mut(col) {
+                        let vol = view::volume_from_y(y, ch.kind.max());
                         if vol != ch.volume {
                             ch.volume = vol;
                             if ch.muted && vol > 0 {
                                 ch.muted = false;
                             }
-                            apply_channel(ch);
+                            // The microphone's when it's let go: setting it
+                            // looks the sound cards over each time.
+                            if ch.kind != ChannelKind::Microphone {
+                                apply_channel(ch);
+                            }
                             repaint(&state, cur_w)?;
                         }
                     }
@@ -376,6 +489,10 @@ fn run() -> Res<()> {
         }
     }
 
+    if let Some(mut c) = listening {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
     Ok(())
 }
 
@@ -395,5 +512,25 @@ mod tests {
         assert_eq!(outputs[1].label, "FireTV (HDMI, AMD graphics)");
         assert!(!outputs[0].plugged && outputs[2].plugged);
         assert_eq!(parse_outputs(""), (Vec::new(), None));
+    }
+
+    #[test]
+    fn microphone_from_ferro_audio() {
+        assert_eq!(parse_mic("150\t0\n"), Some((150, false)));
+        assert_eq!(parse_mic("80\t1\n"), Some((80, true)));
+        assert_eq!(parse_mic(""), None);
+        assert_eq!(parse_mic("ferro-audio: oops"), None);
+        assert_eq!(parse_mic("250\t0"), Some((200, false)));
+    }
+
+    #[test]
+    fn the_meter() {
+        let at = |v: i16| v.to_le_bytes().repeat(4);
+        assert_eq!(meter(&at(0)), 0);
+        assert_eq!(meter(&at(i16::MAX)), 99);
+        assert_eq!(meter(&at(i16::MIN)), 100);
+        // Speech near -20 dB from full: two thirds up.
+        assert!((60..=70).contains(&meter(&at(3277))), "{}", meter(&at(3277)));
+        assert_eq!(meter(&at(30)), 0, "below -60 dB, nothing");
     }
 }

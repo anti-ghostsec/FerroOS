@@ -1,5 +1,6 @@
 //! Retro Windows 95 Volume Control multi-channel mixer view and hit-testing.
 //! Supports ALSA Master and selective per-app audio streams (Browser, Video Player, etc.) via MPRIS,
+//! the microphone's volume (up to twice as loud) with how loud it hears you,
 //! and which speakers the sound comes out of (ferro-audio).
 
 use ferro_gfx::{color, icons, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
@@ -26,7 +27,22 @@ pub const KNOB_H: i32 = 14;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChannelKind {
     Master,
-    Mpris { dest: String },
+    /// What every program records: 100 is as the microphone gives it, 200
+    /// twice as loud.
+    Microphone,
+    Mpris {
+        dest: String,
+    },
+}
+
+impl ChannelKind {
+    /// The top of its slider.
+    pub fn max(&self) -> u8 {
+        match self {
+            ChannelKind::Microphone => 200,
+            _ => 100,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +71,9 @@ pub struct State {
     pub outputs: Vec<Output>,
     /// The output the sound comes out of, in `outputs`.
     pub output: Option<usize>,
+    /// How loud the microphone hears now, 0-100 (from quiet to as loud as
+    /// it goes), while the window is open.
+    pub mic_level: u8,
 }
 
 impl Default for State {
@@ -72,6 +91,7 @@ impl Default for State {
             dragging: None,
             outputs: Vec::new(),
             output: None,
+            mic_level: 0,
         }
     }
 }
@@ -131,17 +151,27 @@ pub fn col_x(i: usize, num_cols: usize, total_w: i32) -> i32 {
     }
 }
 
-pub fn knob_y(volume: u8) -> i32 {
-    let vol = volume.min(100) as i32;
+/// Where the knob is for `volume`, on a slider up to `max`.
+pub fn knob_y(volume: u8, max: u8) -> i32 {
+    let max = i32::from(max.max(1));
+    let vol = i32::from(volume).min(max);
     let travel = TRACK_H - KNOB_H;
-    TRACK_Y + travel - (vol * travel) / 100
+    TRACK_Y + travel - (vol * travel) / max
 }
 
-pub fn volume_from_y(y: i32) -> u8 {
+/// The volume at `y`, on a slider up to `max` (in fives above 100).
+pub fn volume_from_y(y: i32, max: u8) -> u8 {
+    let max = i32::from(max.max(1));
     let travel = TRACK_H - KNOB_H;
     let clamped = (y - TRACK_Y).clamp(0, travel);
     let inverted = travel - clamped;
-    ((inverted * 100 + travel / 2) / travel).clamp(0, 100) as u8
+    let v = ((inverted * max + travel / 2) / travel).clamp(0, max);
+    (if max > 100 { (v + 2) / 5 * 5 } else { v }).clamp(0, max) as u8
+}
+
+/// The level meter beside the microphone's slider.
+pub fn meter_rect(cx: i32) -> Rect {
+    Rect::new(cx + TRACK_OFFSET_X + TRACK_W + 14, TRACK_Y, 10, TRACK_H)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,7 +210,7 @@ pub fn hit(x: i32, y: i32, w: i32, state: &State) -> Hit {
         }
     }
 
-    for (i, _ch) in state.channels.iter().enumerate() {
+    for (i, ch) in state.channels.iter().enumerate() {
         let cx = col_x(i, num_cols, w);
         let col_rect = Rect::new(cx, 8, COL_W, 218);
         if !col_rect.contains(x, y) {
@@ -197,7 +227,7 @@ pub fn hit(x: i32, y: i32, w: i32, state: &State) -> Hit {
         let track_x = cx + TRACK_OFFSET_X;
         let track_hit_area = Rect::new(track_x - 14, TRACK_Y - 4, TRACK_W + 28, TRACK_H + 8);
         if track_hit_area.contains(x, y) {
-            return Hit::Slider(i, volume_from_y(y));
+            return Hit::Slider(i, volume_from_y(y, ch.kind.max()));
         }
 
         // Clicking anywhere else in the column selects it
@@ -228,6 +258,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         // Icon + Label
         let icon = match ch.kind {
             ChannelKind::Master => icons::SPEAKER,
+            ChannelKind::Microphone => icons::MICROPHONE,
             ChannelKind::Mpris { .. } if ch.label.contains("Browser") => icons::BROWSER,
             _ => icons::SPEAKER,
         };
@@ -247,7 +278,8 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         let track = Rect::new(track_x, TRACK_Y, TRACK_W, TRACK_H);
         s.bevel(track, Bevel::Sunken);
 
-        // Tick marks along the track (5 ticks: 100%, 75%, 50%, 25%, 0%)
+        // Tick marks along the track (5 ticks: 100%, 75%, 50%, 25%, 0%;
+        // the microphone's 200% to 0%, 100% in the middle)
         for t in 0..=4 {
             let ty = TRACK_Y + (t * (TRACK_H - 2)) / 4;
             s.hline(track_x - 7, ty, 5, color::SHADOW);
@@ -258,8 +290,29 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         s.text(track_x - 26, TRACK_Y, "Max", color::BLACK);
         s.text(track_x - 26, TRACK_Y + TRACK_H - GLYPH_H, "Min", color::BLACK);
 
+        // How loud the microphone hears: green, then yellow, red where
+        // it's too loud (clipped).
+        if ch.kind == ChannelKind::Microphone {
+            let m = meter_rect(cx);
+            s.fill(m, color::BLACK);
+            s.bevel(m, Bevel::Sunken);
+            let inner = m.h - 4;
+            let lit = i32::from(if ch.muted { 0 } else { state.mic_level.min(100) }) * inner / 100;
+            for y in 0..lit {
+                let at = y * 100 / inner.max(1);
+                let c = if at >= 90 {
+                    color::RED
+                } else if at >= 70 {
+                    0xE0E000
+                } else {
+                    0x00C000
+                };
+                s.hline(m.x + 2, m.y + m.h - 3 - y, m.w - 4, c);
+            }
+        }
+
         // Knob
-        let k_y = knob_y(ch.volume);
+        let k_y = knob_y(ch.volume, ch.kind.max());
         let knob = Rect::new(track_x - (KNOB_W - TRACK_W) / 2, k_y, KNOB_W, KNOB_H);
         s.fill(knob, color::FACE);
         s.bevel(knob, Bevel::Raised);
@@ -280,7 +333,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         }
         let mute_text = match ch.kind {
             ChannelKind::Master => "Mute all",
-            ChannelKind::Mpris { .. } => "Mute",
+            ChannelKind::Microphone | ChannelKind::Mpris { .. } => "Mute",
         };
         s.text(cx + 24, 171, mute_text, if ch.muted { color::RED } else { color::BLACK });
 
@@ -295,6 +348,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
             let tag = match ch.label.as_str() {
                 "Browser" => "Web",
                 "Video" => "Player",
+                "Mic" => "Input",
                 _ => "Media",
             };
             let tw = tag.len() as i32 * GLYPH_W;
@@ -333,13 +387,45 @@ mod tests {
 
     #[test]
     fn volume_conversion_endpoints() {
-        assert_eq!(knob_y(100), TRACK_Y);
-        assert_eq!(knob_y(0), TRACK_Y + TRACK_H - KNOB_H);
+        assert_eq!(knob_y(100, 100), TRACK_Y);
+        assert_eq!(knob_y(0, 100), TRACK_Y + TRACK_H - KNOB_H);
 
-        assert_eq!(volume_from_y(TRACK_Y), 100);
-        assert_eq!(volume_from_y(TRACK_Y + TRACK_H - KNOB_H), 0);
-        assert_eq!(volume_from_y(TRACK_Y - 50), 100);
-        assert_eq!(volume_from_y(TRACK_Y + TRACK_H + 50), 0);
+        assert_eq!(volume_from_y(TRACK_Y, 100), 100);
+        assert_eq!(volume_from_y(TRACK_Y + TRACK_H - KNOB_H, 100), 0);
+        assert_eq!(volume_from_y(TRACK_Y - 50, 100), 100);
+        assert_eq!(volume_from_y(TRACK_Y + TRACK_H + 50, 100), 0);
+    }
+
+    #[test]
+    fn the_microphone_goes_to_twice_as_loud() {
+        let travel = TRACK_H - KNOB_H;
+        assert_eq!(knob_y(200, 200), TRACK_Y);
+        assert_eq!(knob_y(100, 200), TRACK_Y + travel / 2);
+        assert_eq!(volume_from_y(TRACK_Y, 200), 200);
+        assert_eq!(volume_from_y(TRACK_Y + travel / 2, 200), 100);
+        assert_eq!(volume_from_y(TRACK_Y + travel, 200), 0);
+        // Back where it was: the knob's place gives the same volume.
+        for v in (0..=200).step_by(5) {
+            assert_eq!(volume_from_y(knob_y(v, 200), 200), v, "{v}");
+        }
+        // Its meter fits in its column, clear of the slider's ticks.
+        let m = meter_rect(col_x(1, 2, window_width(2)));
+        let cx = col_x(1, 2, window_width(2));
+        assert!(m.x > cx + TRACK_OFFSET_X + TRACK_W + 7 && m.x + m.w < cx + COL_W - 4);
+        let mut state = State::default();
+        state.channels.push(ChannelState {
+            kind: ChannelKind::Microphone,
+            label: "Mic".into(),
+            sublabel: "Recording".into(),
+            volume: 150,
+            muted: false,
+            saved_volume: 150,
+        });
+        state.mic_level = 95;
+        let w = window_width(2);
+        let mut s = Surface::new(w as usize, H as usize);
+        draw(&mut s, w, H, &state);
+        assert_eq!(hit(cx + TRACK_OFFSET_X + 2, TRACK_Y, w, &state), Hit::Slider(1, 200));
     }
 
     #[test]
