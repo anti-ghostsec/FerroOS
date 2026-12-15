@@ -881,6 +881,29 @@ if [ -f "$X" ] && grep -q '^ *picom -b --config /etc/xdg/picom.conf' "$X"; then
     cp "$X" "$X.bak-before-gate-run"
     sed -i 's|^\( *\)picom -b --config /etc/xdg/picom.conf|\1/usr/local/bin/ferro-xgate run --detach /usr/bin/picom --config /etc/xdg/picom.conf|' "$X"
 fi
+# Sessions from before they looked for the graphics card's firmware: a card
+# without it can't draw, and smooth drawing on top of the processor's
+# drawing can stop the screen updating. Said at each log on, with Install;
+# smooth drawing waits for it. (The firmware itself comes with this update:
+# packages.list.)
+if [ -f "$X" ] && ! grep -q 'ferro-gpu firmware' "$X" && grep -q '^# Smooth drawing (picom' "$X"; then
+    cp "$X" "$X.bak-before-gpu-firmware"
+    gpu_block=$(mktemp) && cat >"$gpu_block" <<'GPU'
+# A graphics card without its firmware can't draw: the processor draws the
+# whole desktop instead, slowly, and smooth drawing (picom) on top of that
+# can stop the screen updating. Said at each log on until it's there, with
+# Install (it asks for the password); smooth drawing waits for it.
+gpu_missing=$(/usr/local/bin/ferro-gpu firmware 2>/dev/null)
+if [ -n "$gpu_missing" ] && command -v notify-send >/dev/null 2>&1; then
+    (sleep 6; [ "$(notify-send -a FerroOS -u critical -t 0 -A install='Install it' 'The graphics card is missing its firmware' "So the processor draws the screen, slowly, and Smooth drawing stays off. Install $gpu_missing, then restart the computer.")" = install ] &&
+        /usr/local/bin/ferro-programs --run 'Installing graphics firmware' --root -- /usr/local/bin/ferro-heavy --gui install $gpu_missing) &
+fi
+GPU
+    awk -v f="$gpu_block" 'index($0, "# Smooth drawing (picom") == 1 { while ((getline l < f) > 0) print l } { print }' "$X" >"$X.new" &&
+        sed -i 's/^if command -v picom >\/dev\/null 2>&1 \&\& grep/if [ -z "$gpu_missing" ] \&\& command -v picom >\/dev\/null 2>\&1 \&\& grep/' "$X.new" &&
+        sh -n "$X.new" && chmod 755 "$X.new" && mv -f "$X.new" "$X"
+    rm -f "$gpu_block" "$X.new"
+fi
 # Sessions from before it was offered: USB Kill, when off, is offered once
 # after the next log on.
 if [ -f "$X" ] && ! grep -q 'usbkill-asked' "$X" && grep -q '^exec /usr/local/bin/ferro-wm' "$X"; then

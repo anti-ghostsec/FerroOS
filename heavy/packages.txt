@@ -78,6 +78,7 @@ firmware-mediatek
 firmware-atheros
 firmware-brcm80211
 firmware-amd-graphics
+firmware-intel-graphics
 firmware-misc-nonfree
 firmware-sof-signed
 

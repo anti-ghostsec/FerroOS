@@ -296,9 +296,18 @@ fi
 if [ -x /usr/local/bin/ferro-audio ]; then
     /usr/local/bin/ferro-audio apply 2>/dev/null || true
 fi
+# A graphics card without its firmware can't draw: the processor draws the
+# whole desktop instead, slowly, and smooth drawing (picom) on top of that
+# can stop the screen updating. Said at each log on until it's there, with
+# Install (it asks for the password); smooth drawing waits for it.
+gpu_missing=$(/usr/local/bin/ferro-gpu firmware 2>/dev/null)
+if [ -n "$gpu_missing" ] && command -v notify-send >/dev/null 2>&1; then
+    (sleep 6; [ "$(notify-send -a FerroOS -u critical -t 0 -A install='Install it' 'The graphics card is missing its firmware' "So the processor draws the screen, slowly, and Smooth drawing stays off. Install $gpu_missing, then restart the computer.")" = install ] &&
+        /usr/local/bin/ferro-programs --run 'Installing graphics firmware' --root -- /usr/local/bin/ferro-heavy --gui install $gpu_missing) &
+fi
 # Smooth drawing (picom: VSync, no tearing), if ticked in Appearance &
 # Display; off, its memory (about 60 MB) is saved.
-if command -v picom >/dev/null 2>&1 && grep -qs '^compositor *= *true' "$HOME/.config/ferro/appearance.conf"; then
+if [ -z "$gpu_missing" ] && command -v picom >/dev/null 2>&1 && grep -qs '^compositor *= *true' "$HOME/.config/ferro/appearance.conf"; then
     # Through the gate (ferro-xgate): it lets a compositor see every window
     # only if it started it itself.
     /usr/local/bin/ferro-xgate run --detach /usr/bin/picom --config /etc/xdg/picom.conf 2>/dev/null || true

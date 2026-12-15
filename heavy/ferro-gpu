@@ -16,6 +16,7 @@
 #   ferro-gpu xorg [--print]     (root) the display server's card, for the logon
 #   ferro-gpu desktop auto|gpuN  (root) the card the desktop is drawn on
 #   ferro-gpu close [--print]    (root) cards nothing uses closed to programs
+#   ferro-gpu firmware           the firmware packages cards here are missing
 #
 # What programs use is each person's, in ~/.config/ferro/gpu.conf (Display
 # Properties' Graphics tab writes it):
@@ -196,6 +197,30 @@ closed_rules() {
     done
 }
 
+# The Debian packages with the firmware of the cards here that haven't got
+# it, one a line. Without it an Intel or AMD card can't draw: the desktop is
+# drawn by the processor instead (llvmpipe), slowly, without TearFree, and
+# smooth drawing (picom) on top of it can stop the screen updating at all.
+# By the driver's own firmware folder, as Debian 12 and 13 put it in
+# different packages (Intel's moved to firmware-intel-graphics).
+firmware() {
+    for a in $(cards); do
+        drv=$(driver "$a")
+        case "$drv" in
+            i915 | xe) pkg=firmware-intel-graphics ;;
+            amdgpu | radeon) pkg=firmware-amd-graphics ;;
+            none)
+                case "$(cat "/sys/bus/pci/devices/$a/vendor" 2>/dev/null)" in
+                    0x8086) drv=i915 pkg=firmware-intel-graphics ;;
+                    0x1002) drv=amdgpu pkg=firmware-amd-graphics ;;
+                    *) continue ;;
+                esac ;;
+            *) continue ;;
+        esac
+        [ -n "$(ls -A "${FIRMWARE:-/lib/firmware}/$drv" 2>/dev/null)" ] || echo "$pkg"
+    done | sort -u
+}
+
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -297,6 +322,9 @@ $rules"
                 chown root:root "$dev" && chmod 600 "$dev"
             done
         done
+        ;;
+    firmware)
+        firmware
         ;;
     desktop)
         [ $# -eq 1 ] || fail "desktop auto, or desktop gpuN"
