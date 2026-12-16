@@ -11,7 +11,7 @@ mkdir -p /out
 
 echo "== installing a virtual screen and test programs"
 apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
-    xvfb xterm x11-apps x11-utils x11-xserver-utils xauth xclip xdotool wmctrl netpbm psmisc sudo argon2 file alsa-utils bubblewrap >>/tmp/apt.log 2>&1 || {
+    xvfb xterm x11-apps x11-utils x11-xserver-utils xauth xclip xdotool wmctrl netpbm psmisc sudo argon2 file alsa-utils bubblewrap dbus dbus-x11 gnome-keyring libsecret-tools >>/tmp/apt.log 2>&1 || {
     tail -20 /tmp/apt.log
     fail "apt-get install"
 }
@@ -1111,6 +1111,62 @@ shot5 32-archive-refused
 pcheck "but there nothing's made" "$(as_user 'ls *.7z 2>/dev/null | wc -l')" 0
 stop ferro-archive
 cat /out/programs.txt
+
+echo "== the password keyring, unlocked by the logon password"
+# As logon-session does it: a pipe only this script holds, the password
+# from the logon screen into it, the desktop reading it.
+install -m 755 /in/heavy/desktop-session /usr/local/lib/ferro-heavy/desktop-session
+rm -f /run/ferro/check-password/*
+K=/tmp/klogon
+rm -rf $K && mkdir -m 700 $K
+mkfifo -m 600 $K/key && exec 4<>$K/key 5>$K/key 6<$K/key 4>&-
+rm -f $K/key
+FERRO_LOGON_PASSWORD_FD=5 real timeout 40 /usr/local/bin/ferro-logon /usr/local/lib/ferro-heavy/check-password $K/name >/dev/null 2>/out/logon-keyring.log 6<&- &
+lp=$!
+sleep 4
+real xdotool type --delay 40 gatetest
+real xdotool key Return
+sleep 0.5
+real xdotool type --delay 40 'Pass-1234'
+real xdotool key Return
+wait $lp
+exec 5>&-
+rcheck "logon: the name, and the password handed on" "$(cat $K/name 2>/dev/null) $(ls $K | tr '\n' ' ')" "gatetest name name.unlock "
+uid=$(id -u gatetest)
+mkdir -p /run/user/$uid && chown gatetest /run/user/$uid && chmod 700 /run/user/$uid
+mkdir -p /etc/X11/xinit
+# The "desktop": keeps a secret, reads it back, and looks for the password
+# where nothing should have it.
+cat >/etc/X11/xinit/xinitrc <<'XEOF'
+#!/bin/sh
+r=/tmp/kr.$KR_ROUND
+[ "$KR_ROUND" = 1 ] && printf 'kept-secret' | timeout 20 secret-tool store --label=Sprig app sprig
+timeout 20 secret-tool lookup app sprig >$r.lookup 2>/dev/null
+echo $? >$r.status
+grep -l -a 'Pass-123[4]' /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | wc -l >$r.seen
+XEOF
+chmod 755 /etc/X11/xinit/xinitrc
+session() { # round, unlock(0/1); the password comes on standard input
+    timeout 90 su -l gatetest -c "export XDG_RUNTIME_DIR=/run/user/$uid DISPLAY=:99 KR_ROUND=$1 $( [ "$2" = 1 ] && echo FERRO_KEYRING_UNLOCK=1); exec /usr/local/lib/ferro-heavy/desktop-session >/dev/null 2>&1"
+    sleep 1
+    # (logind ends what's left of the session on FerroOS; here, by hand.)
+    stop gnome-keyring-d
+    sleep 1
+}
+session 1 1 <&6 6<&-
+exec 6<&-
+kr=/home/gatetest/.local/share/keyrings/login.keyring
+rcheck "the keyring keeps a secret and gives it back" "$(cat /tmp/kr.1.lookup 2>/dev/null) $(cat /tmp/kr.1.status 2>/dev/null)" "kept-secret 0"
+rcheck "in an encrypted login keyring, the owner's alone" "$(stat -c '%a %U' $kr 2>/dev/null) $(grep -c -a kept-secret $kr 2>/dev/null)" "600 gatetest 0"
+rcheck "the password on no command line or environment" "$(cat /tmp/kr.1.seen 2>/dev/null)" 0
+printf 'Pass-1234' | session 2 1
+rcheck "the next logon unlocks it again" "$(cat /tmp/kr.2.lookup 2>/dev/null) $(cat /tmp/kr.2.status 2>/dev/null)" "kept-secret 0"
+printf 'Wrong-999' | session 3 1
+rcheck "a wrong password: it stays locked" "$(cat /tmp/kr.3.lookup 2>/dev/null)" ""
+printf 'Pass-1234' | session 4 0
+rcheck "a password not said to be the logon's: not used" "$(cat /tmp/kr.4.lookup 2>/dev/null)" ""
+rcheck "the keyring itself is unchanged by those" "$(grep -c -a kept-secret $kr 2>/dev/null) $(stat -c %U $kr)" "0 gatetest"
+rm -rf $K /tmp/kr.* /etc/X11/xinit/xinitrc
 
 tar -cf /dev/vda -C /out . || fail "write result"
 sync

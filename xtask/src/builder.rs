@@ -710,6 +710,7 @@ pub fn wm_test() {
         [
             "ferro-drive",
             "check-password",
+            "desktop-session",
             "ferro-vpn",
             "harden.sh",
             "ferro-update",

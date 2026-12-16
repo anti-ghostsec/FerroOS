@@ -755,6 +755,12 @@ if [ -d /etc/fish ] && [ ! -f /etc/fish/conf.d/60-ferro.fish ]; then
     printf '%s\n' '# FerroOS: no history written to disk (as for bash: profile.d/60-ferro-history.sh).' 'set -g fish_history ""' 'set -gx LESSHISTFILE -' 'set -gx PYTHON_HISTORY /dev/null' >/etc/fish/conf.d/60-ferro.fish
     chmod 644 /etc/fish/conf.d/60-ferro.fish
 fi
+# The password keyring (Secret Service) came with the images after
+# v1.0.132; the logon unlocks it from the next log on (desktop-session).
+if ! command -v gnome-keyring-daemon >/dev/null 2>&1 || ! command -v secret-tool >/dev/null 2>&1; then
+    echo "Adding the password keyring (gnome-keyring)..."
+    apt-get install -y -q --no-install-recommends gnome-keyring libsecret-tools >/dev/null 2>&1 || echo "  (it couldn't be added: sudo apt install --no-install-recommends gnome-keyring libsecret-tools)"
+fi
 # ffmpeg came with the images after v1.0.39.
 if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "Adding ffmpeg (video and audio converting)..."

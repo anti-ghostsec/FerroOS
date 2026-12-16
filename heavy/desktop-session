@@ -1,0 +1,25 @@
+#!/bin/sh
+# The desktop of whoever logged on, as them (logon-session starts it): the
+# password keyring, then the session's message bus, then the desktop.
+#
+# The keyring (gnome-keyring, the "Secret Service" programs ask for
+# passwords they keep) opens with the logon password: logon-session sets
+# FERRO_KEYRING_UNLOCK only when ferro-logon put the password on this
+# script's standard input, a pipe nothing else can read. The keyring reads
+# it from there itself. The first time, that makes the "login" keyring,
+# encrypted with it (~/.local/share/keyrings). It runs in this logon
+# session only and ends with it, when the desktop ends, locked again.
+# Only its password store: no SSH or GPG agent, no certificate store.
+
+if [ "${FERRO_KEYRING_UNLOCK:-}" = 1 ] && command -v gnome-keyring-daemon >/dev/null 2>&1; then
+    gnome-keyring-daemon --daemonize --login >/dev/null 2>&1
+fi
+unset FERRO_KEYRING_UNLOCK
+# Whatever's left of the pipe is closed before anything else starts.
+exec </dev/null
+
+# On the session's bus (which ends with the desktop), it answers programs
+# asking for org.freedesktop.secrets. Where nothing unlocked it (the live
+# system, which has no password), it asks for a password of its own the
+# first time a program keeps something.
+exec dbus-run-session -- sh -c 'if command -v gnome-keyring-daemon >/dev/null 2>&1; then gnome-keyring-daemon --start --components=secrets >/dev/null 2>&1; fi; exec /etc/X11/xinit/xinitrc'

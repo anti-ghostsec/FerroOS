@@ -332,7 +332,7 @@ chmod 755 $R/etc/X11/xinit/xinitrc
 # The logon screen, on the first console instead of a text logon. (The
 # other consoles, Ctrl+Alt+F2 and on, still have the text one.)
 mkdir -p $R/usr/local/lib/ferro-heavy
-install -m 755 /in/heavy/logon /in/heavy/logon-session /in/heavy/check-password /in/heavy/unlock-disk $R/usr/local/lib/ferro-heavy/ || fail "logon scripts"
+install -m 755 /in/heavy/logon /in/heavy/logon-session /in/heavy/desktop-session /in/heavy/check-password /in/heavy/unlock-disk $R/usr/local/lib/ferro-heavy/ || fail "logon scripts"
 # Opens remembered encrypted drives at startup (enabled by ferro-drive).
 install -m 644 /in/heavy/ferro-drives.service $R/usr/local/lib/ferro-heavy/ || fail "ferro-drives.service"
 install -m 644 /in/heavy/ferro-usbkill.service $R/usr/local/lib/ferro-heavy/ || fail "ferro-usbkill.service"

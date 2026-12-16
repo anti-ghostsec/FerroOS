@@ -10,6 +10,11 @@
 //!
 //!     ferro-logon <checker> <file for the name>
 //!
+//! At the logon screen, `logon-session` may also name an open pipe in
+//! FERRO_LOGON_PASSWORD_FD: on a yes the password goes into it, for the
+//! desktop's keyring to unlock with (see `hand_over`), and
+//! `<file for the name>.unlock` says it went.
+//!
 //! Like ferro-wm it speaks the X11 protocol itself: one static binary.
 
 mod picture;
@@ -113,11 +118,12 @@ fn main() {
     }
     #[cfg(unix)]
     through_the_gate();
+    let keyring = keyring_pipe();
     let [checker, name_file] = args.as_slice() else {
         eprintln!("usage: ferro-logon <checker> <file for the name>");
         std::process::exit(2);
     };
-    match run(checker, name_file) {
+    match run(checker, name_file, keyring) {
         Ok(()) => {}
         Err(e) => {
             eprintln!("ferro-logon: {e}");
@@ -154,6 +160,35 @@ fn through_the_gate() {
     }
 }
 
+/// The pipe `logon-session` opened for the desktop's keyring: only at the
+/// logon screen (root), never at the lock screen. The variable goes at
+/// once, and the pipe is closed to the programs this starts (the checker).
+fn keyring_pipe() -> Option<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    let fd = std::env::var("FERRO_LOGON_PASSWORD_FD").ok();
+    std::env::remove_var("FERRO_LOGON_PASSWORD_FD");
+    // SAFETY: geteuid only reads this process's user.
+    if unsafe { libc::geteuid() } != 0 {
+        return None;
+    }
+    let fd: i32 = fd?.parse().ok().filter(|&fd| fd > 2)?;
+    // SAFETY: fcntl on a descriptor number only fails if it isn't open,
+    // which F_GETFD says before it's taken.
+    unsafe {
+        if libc::fcntl(fd, libc::F_GETFD) < 0 || libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return None;
+        }
+        Some(std::fs::File::from_raw_fd(fd))
+    }
+}
+
+/// The right password into the keyring's pipe: kernel memory only, read
+/// once by the keyring as the desktop starts. Never a file, a command line
+/// or an environment variable.
+fn hand_over(mut pipe: &std::fs::File, password: &str) -> bool {
+    !password.is_empty() && pipe.write_all(password.as_bytes()).is_ok()
+}
+
 /// Off at once, as the desktop's panic key does: nothing asked, nothing
 /// waited for (`systemctl poweroff` waits up to 90 seconds for programs).
 fn panic_off() {
@@ -171,7 +206,7 @@ fn panic_off() {
 /// The desktop's panic key's command (ferro-wm), for someone who isn't root.
 const PANIC: &str = "sudo -n /sbin/poweroff -ff || systemctl poweroff --force || systemctl poweroff -i";
 
-fn run(checker: &str, name_file: &str) -> Res<()> {
+fn run(checker: &str, name_file: &str, keyring: Option<std::fs::File>) -> Res<()> {
     let (conn, screen_num) = x11rb::connect(None)?;
     let screen = conn.setup().roots[screen_num].clone();
     let (w, h) = (i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels));
@@ -268,9 +303,13 @@ fn run(checker: &str, name_file: &str) -> Res<()> {
         }
         if submit {
             let ok = !s.name.is_empty() && check(checker, &s.name, &s.password);
+            let handed = ok && keyring.as_ref().is_some_and(|pipe| hand_over(pipe, &s.password));
             // The password isn't kept a moment longer than the check.
             ferro_ui::forget(&mut s.password);
             if ok {
+                if handed {
+                    std::fs::write(format!("{name_file}.unlock"), "")?;
+                }
                 std::fs::write(name_file, &s.name)?;
                 if before > 1 {
                     // (Gone meanwhile: the window manager picks another.)
