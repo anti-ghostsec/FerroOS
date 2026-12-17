@@ -546,7 +546,7 @@ pub fn heavy_iso() {
     );
     // The logon screen's scripts.
     extra.extend(
-        ["logon", "logon-session", "check-password", "unlock-disk", "initramfs-duress"]
+        ["logon", "logon-session", "desktop-session", "check-password", "unlock-disk", "initramfs-duress"]
             .map(|name| (format!("in/heavy/{name}"), read(name).into_bytes())),
     );
     // The system sounds (tools/make-sounds.py makes them).
