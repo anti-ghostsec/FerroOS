@@ -74,6 +74,9 @@ pub struct State {
     /// How loud the microphone hears now, 0-100 (from quiet to as loud as
     /// it goes), while the window is open.
     pub mic_level: u8,
+    /// Echo cancelling (what's played taken out of what's recorded), on or
+    /// off; None where it can't be had (no microphone, or no loopback card).
+    pub echo: Option<bool>,
 }
 
 impl Default for State {
@@ -92,6 +95,7 @@ impl Default for State {
             outputs: Vec::new(),
             output: None,
             mic_level: 0,
+            echo: None,
         }
     }
 }
@@ -178,6 +182,7 @@ pub fn meter_rect(cx: i32) -> Rect {
 pub enum Hit {
     Slider(usize, u8),
     ToggleMute(usize),
+    ToggleEcho,
     OutputPrev,
     OutputNext,
     OutputTest,
@@ -223,6 +228,11 @@ pub fn hit(x: i32, y: i32, w: i32, state: &State) -> Hit {
             return Hit::ToggleMute(i);
         }
 
+        // The microphone's "No echo"
+        if ch.kind == ChannelKind::Microphone && state.echo.is_some() && echo_area(cx).contains(x, y) {
+            return Hit::ToggleEcho;
+        }
+
         // Slider track / knob area
         let track_x = cx + TRACK_OFFSET_X;
         let track_hit_area = Rect::new(track_x - 14, TRACK_Y - 4, TRACK_W + 28, TRACK_H + 8);
@@ -235,6 +245,11 @@ pub fn hit(x: i32, y: i32, w: i32, state: &State) -> Hit {
     }
 
     Hit::Nothing
+}
+
+/// The microphone column's "No echo" box and its words.
+pub fn echo_area(cx: i32) -> Rect {
+    Rect::new(cx + 6, 198, COL_W - 12, 20)
 }
 
 pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
@@ -342,6 +357,16 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         if i == 0 {
             let ok_rect = Rect::new(cx + (COL_W - 54) / 2, 198, 54, 22);
             ferro_ui::default_button(s, ok_rect, "OK", true);
+        } else if let (ChannelKind::Microphone, Some(on)) = (&ch.kind, state.echo) {
+            // Echo cancelling: what the speakers play taken out of what
+            // the microphone records.
+            let check_box = Rect::new(cx + 8, 202, 13, 13);
+            s.fill(check_box, color::WHITE);
+            s.bevel(check_box, Bevel::Sunken);
+            if on {
+                s.sprite(check_box.x, check_box.y, icons::GLYPH_CHECK, 1);
+            }
+            s.text(cx + 24, 203, "No echo", color::BLACK);
         } else {
             let badge_rect = Rect::new(cx + 8, 200, COL_W - 16, 18);
             s.bevel(badge_rect, Bevel::Sunken);

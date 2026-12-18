@@ -478,6 +478,7 @@ pub fn heavy_iso() {
         "ferro-drives",
         "ferro-share",
         "ferro-xgate",
+        "ferro-echo",
     ]
     .iter()
     .map(|name| (format!("in/bin/{name}"), fs::read(crate::build_static(name)).unwrap_or_else(|e| panic!("{name}: {e}"))))
@@ -845,6 +846,30 @@ pub fn keywipe_test() {
     let script = fs::read_to_string(crate::root().join("tools/heavy/keywipe-test.sh")).expect("read keywipe-test.sh");
     let initrd = vm_initrd(&inst, "keywipe-vm", &script, "95%", &extra);
     let out_img = cache.join("keywipe-out.img");
+    let f = fs::File::create(&out_img).expect("create result disk");
+    f.set_len(16 << 20).expect("size result disk"); // sparse
+    drop(f);
+    run_builder(&inst, &initrd, &out_img, &[]);
+    let _ = fs::remove_file(&initrd);
+    let _ = fs::remove_file(&out_img);
+}
+
+/// `cargo xtask echo-test`: echo cancelling (ferro-audio's settings and
+/// ferro-echo) in a VM whose "speakers" play straight into its
+/// "microphone" (a second loopback card): what's played is taken back out
+/// of what's recorded, a voice is kept, and playing still works.
+pub fn echo_test() {
+    let cache = cache_dir().join("builder");
+    fs::create_dir_all(&cache).expect("create builder cache");
+    let mut extra = vec![("in/ferro-echo".to_owned(), fs::read(crate::build_static("ferro-echo")).expect("read ferro-echo"))];
+    for name in ["ferro-audio", "harden.sh"] {
+        let path = crate::root().join("heavy").join(name);
+        extra.push((format!("in/heavy/{name}"), fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))));
+    }
+    let inst = debian::installer(&cache);
+    let script = fs::read_to_string(crate::root().join("tools/heavy/echo-test.sh")).expect("read echo-test.sh");
+    let initrd = vm_initrd(&inst, "echo-vm", &script, "95%", &extra);
+    let out_img = cache.join("echo-out.img");
     let f = fs::File::create(&out_img).expect("create result disk");
     f.set_len(16 << 20).expect("size result disk"); // sparse
     drop(f);

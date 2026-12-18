@@ -1162,6 +1162,13 @@ EOF
     chmod 644 /etc/udev/rules.d/71-ferro-usb-lock.rules
     udevadm control --reload 2>/dev/null || true
 fi
+# Echo cancelling (Volume Control) needs its loopback sound card.
+if [ ! -f /etc/modprobe.d/ferro-echo.conf ]; then
+    mkdir -p /etc/modules-load.d /etc/modprobe.d
+    echo snd-aloop >/etc/modules-load.d/ferro-echo.conf
+    echo 'options snd-aloop index=-2 id=FerroEcho pcm_substreams=2' >/etc/modprobe.d/ferro-echo.conf
+    modprobe snd-aloop 2>/dev/null || true
+fi
 # Older installs left GTK's settings root-only (programs ignored them), and
 # had no NTFS recovery on mount.
 [ -f /etc/gtk-3.0/settings.ini ] && chmod 644 /etc/gtk-3.0/settings.ini

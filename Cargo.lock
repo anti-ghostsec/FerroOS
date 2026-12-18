@@ -653,6 +653,13 @@ name = "ferro-dsp"
 version = "0.1.0"
 
 [[package]]
+name = "ferro-echo"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "ferro-enhancer"
 version = "0.1.0"
 dependencies = [

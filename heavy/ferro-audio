@@ -15,11 +15,14 @@
 #   ferro-audio mic           the microphone's volume (0-200) and muted
 #                             (1/0), a tab apart; nothing if there's none
 #   ferro-audio mic N|mute|unmute   its volume from now on (above 100 louder)
+#   ferro-audio echo          echo cancelling: on (1/0), and there to use (1/0)
+#   ferro-audio echo on|off   echo cancelling from now on
 #
 # The choice is each person's, in ~/.config/ferro/sound.conf:
 #   output = pci-0000:0a:00.6:0       an output by PCI address and device
 #   microphone = 150                  the microphone's volume, 0-200 (100: as it is)
 #   microphone_muted = 1              recording hears nothing
+#   echo_cancel = 1                   what's played taken out of what's recorded
 # The IDs stay the same from one start to the next; the cards' numbers
 # needn't. ~/.asoundrc is written from it, unless it's someone's own.
 #
@@ -34,6 +37,14 @@
 # someone a quiet microphone doesn't pick up well: in every program, as it
 # records ("Ferro Mic", a software volume in front of the sharing, which
 # clips rather than wraps round when too loud).
+#
+# Echo cancelling (off unless chosen): what the speakers play taken back
+# out of what the microphone hears, so a call or a voice command isn't
+# drowned by a video playing. What's played also goes, unchanged, to a
+# loopback sound card (snd-aloop, "FerroEcho", which FerroOS loads), and
+# recording from "default" records that card's clean side, which
+# ferro-echo fills, from the microphone and what's played, only while
+# something records. Without that card, or a microphone, it's as before.
 
 set -u
 
@@ -42,6 +53,7 @@ RC="${HOME:-/nonexistent}/.asoundrc"
 MARK="# Written by ferro-audio"
 ENHANCER=/usr/local/lib/ferro-heavy/ladspa/ferro-enhancer.so
 MICVOL="Ferro Mic"
+ECHO=/usr/local/bin/ferro-echo
 
 fail() {
     echo "ferro-audio: $*" >&2
@@ -71,6 +83,8 @@ outputs() {
         card=$(sed -n 's/^card: *//p' "$info")
         dev=$(sed -n 's/^device: *//p' "$info")
         id=$(sed -n 's/^id: *//p' "$info")
+        # Echo cancelling's own (loopback) card is neither.
+        [ "$(cat "/proc/asound/card$card/id" 2>/dev/null)" = FerroEcho ] && continue
         name=$(printf '%s\n' "$names" | sed -n "s/^$card $dev //p" | head -n1)
         [ -n "$name" ] || name=$(sed -n 's/^name: *//p' "$info")
         l=$(readlink -f "/sys/class/sound/card$card/device") || continue
@@ -113,6 +127,8 @@ inputs() {
         card=$(sed -n 's/^card: *//p' "$info")
         dev=$(sed -n 's/^device: *//p' "$info")
         id=$(sed -n 's/^id: *//p' "$info")
+        # Echo cancelling's own (loopback) card is neither.
+        [ "$(cat "/proc/asound/card$card/id" 2>/dev/null)" = FerroEcho ] && continue
         case "$id" in
             HDMI* | *DP* | *Digital*) continue ;;
         esac
@@ -156,6 +172,13 @@ mic_level() {
 mic_muted() {
     [ "$(sed -n 's/^microphone_muted *= *//p' "$CONF" 2>/dev/null | tail -n1)" = 1 ]
 }
+echo_chosen() {
+    [ "$(sed -n 's/^echo_cancel *= *//p' "$CONF" 2>/dev/null | tail -n1)" = 1 ]
+}
+# Echo cancelling's card and program are here.
+echo_there() {
+    [ -e /proc/asound/FerroEcho ] && [ -x "$ECHO" ]
+}
 
 # One setting in sound.conf: conf_set KEY VALUE.
 conf_set() {
@@ -174,7 +197,7 @@ mic_apply() {
     mic_muted && lvl=0
     if ! amixer -c "$icard" sget "$MICVOL" >/dev/null 2>&1; then
         [ "$lvl" = 100 ] && return 0
-        arecord -q -D ferro_record -f S16_LE -r 48000 -c 2 -s 1 -t raw </dev/null >/dev/null 2>&1
+        arecord -q -D plug:ferro_micvol -f S16_LE -r 48000 -c 2 -s 1 -t raw </dev/null >/dev/null 2>&1
     fi
     db=$(awk -v p="$lvl" 'BEGIN { d = p > 0 ? 20 * log(p / 100) / log(10) : -90; if (d < -90) d = -90; printf "%.2f", d }')
     amixer -q -c "$icard" sset "$MICVOL" -- "${db}dB" 2>/dev/null
@@ -226,6 +249,21 @@ apply() {
         out=ferro_volume
         vol="pcm.ferro_volume { type softvol slave.pcm \"ferro_mix\" control { name \"Master\" card $cid } }"
     fi
+    # Echo cancelling: what's played goes both ways, unchanged, out and to
+    # the loopback card, exactly as ferro-echo reads it (or its side of the
+    # card wouldn't open, and nothing would play).
+    in=$(mic)
+    tee=""
+    if [ -n "$in" ] && [ -z "${ECHO_FAILED:-}" ] && echo_chosen && echo_there; then
+        tee="pcm.ferro_tee { type route slave { pcm \"ferro_tee_both\" channels 4 } ttable { 0.0 1 1.1 1 0.2 1 1.3 1 } }
+pcm.ferro_tee_both { type multi slaves { a { pcm \"ferro_tee_out\" channels 2 } b { pcm \"ferro_echo_ref\" channels 2 } }
+    bindings { 0 { slave a channel 0 } 1 { slave a channel 1 } 2 { slave b channel 0 } 3 { slave b channel 1 } } }
+pcm.ferro_tee_out { type plug slave.pcm \"$out\" }
+pcm.ferro_echo_ref { type plug slave.pcm \"ferro_echo_refmix\" }
+pcm.ferro_echo_refmix { type dmix ipc_key 79001 ipc_key_add_uid true
+    slave { pcm \"hw:CARD=FerroEcho,DEV=0,SUBDEV=0\" format S16_LE rate 48000 channels 2 period_size 1024 buffer_size 8192 } }"
+        out=ferro_tee
+    fi
     # The Sound Enhancer first, if it's there: in stereo, in floating point
     # (the plugs either side convert, and up- or down-mix other channels).
     if [ -r "$ENHANCER" ]; then
@@ -243,7 +281,6 @@ pcm.ferro_enhanced { type plug slave.pcm \"$out\" }"
     # kernel's owner of it (owner_pid in /proc/asound/.../status) is whoever
     # opened it first, even once that's ended: who's recording is the
     # programs holding /dev/snd/pcm...c open (the taskbar asks that way).
-    in=$(mic)
     if [ -n "$in" ]; then
         icard=$(printf '%s' "$in" | cut -f1)
         idev=$(printf '%s' "$in" | cut -f2)
@@ -257,9 +294,11 @@ pcm.ferro_enhanced { type plug slave.pcm \"$out\" }"
                 amixer -c "$icard" scontrols 2>/dev/null | sed -n "s/^Simple mixer control '\(Dmic[^']*\)',.*/\1/p" | sort -u |
                     while IFS= read -r c; do amixer -q -c "$icard" sset "$c" cap 2>/dev/null; done ;;
         esac
+        record=ferro_micvol
+        [ -n "$tee" ] && record=ferro_echo_clean
         top="pcm.!default { type asym playback.pcm \"ferro_play\" capture.pcm \"ferro_record\" }
 $top
-pcm.ferro_record { type plug slave.pcm \"ferro_micvol\" }
+pcm.ferro_record { type plug slave.pcm \"$record\" }
 pcm.ferro_micvol { type softvol slave.pcm \"ferro_snoop\" control { name \"$MICVOL Capture Volume\" card $icid } min_dB -90.0 max_dB 6.02 resolution 193 }
 pcm.ferro_snoop { type dsnoop ipc_key $((78000 + icard * 32 + idev)) ipc_key_add_uid true slave { pcm \"hw:CARD=$icid,DEV=$idev\" rate 48000 } }"
     else
@@ -268,6 +307,13 @@ $top"
     fi
     [ -n "$vol" ] && top="$top
 $vol"
+    # The clean side, as ferro-echo plays it (16 kHz, one channel: speech),
+    # and the microphone itself, with its volume, for ferro-echo.
+    [ -n "$tee" ] && top="$top
+$tee
+pcm.ferro_echo_clean { type dsnoop ipc_key 79002 ipc_key_add_uid true
+    slave { pcm \"hw:CARD=FerroEcho,DEV=1,SUBDEV=1\" format S16_LE rate 16000 channels 1 period_size 256 buffer_size 2048 } }
+pcm.ferro_echo_mic { type plug slave.pcm \"ferro_micvol\" }"
     tmp="$RC.new.$$"
     cat >"$tmp" <<EOF
 $MARK from ~/.config/ferro/sound.conf (Volume Control's
@@ -279,10 +325,21 @@ pcm.ferro_mix { type dmix ipc_key $((77000 + card * 32 + dev)) ipc_key_add_uid t
 ctl.!default { type hw card $cid }
 EOF
     mv -f "$tmp" "$RC" || fail "can't write $RC"
+    # Echo cancelling's settings not taken by ALSA: written again without
+    # it, so sound never stops working because of it.
+    if [ -n "$tee" ] && aplay -L 2>&1 >/dev/null | grep -q 'ALSA lib'; then
+        echo "ferro-audio: echo cancelling couldn't be set up; sound is set up without it" >&2
+        ECHO_FAILED=1 apply
+        return
+    fi
     # A moment of silence, so the new volume control exists before Volume
     # Control looks for it. (Out of the output only once it's free.)
     aplay -q -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero </dev/null >/dev/null 2>&1 &
     mic_apply
+    # ferro-echo waits for a recording, the person's own (one at a time).
+    if [ -n "$tee" ]; then
+        setsid "$ECHO" watch </dev/null >/dev/null 2>&1 &
+    fi
     return 0
 }
 
@@ -320,10 +377,21 @@ case "${1:-}" in
         esac
         # Sound set up before there was a microphone volume: set up again.
         if grep -q "^$MARK" "$RC" 2>/dev/null && ! grep -q '^pcm.ferro_micvol ' "$RC"; then apply; else mic_apply; fi ;;
+    echo)
+        if [ $# -eq 1 ]; then
+            printf '%s\t%s\n' "$(echo_chosen && echo 1 || echo 0)" "$(echo_there && [ -n "$(mic)" ] && echo 1 || echo 0)"
+            exit 0
+        fi
+        case "${2:-}" in
+            on) conf_set echo_cancel 1 ;;
+            off) conf_set echo_cancel 0 ;;
+            *) fail "usage: ferro-audio echo [on|off]" ;;
+        esac
+        apply ;;
     test)
         f=/usr/local/share/ferro/sounds/ding.wav
         [ -r "$f" ] && exec aplay -q "$f" </dev/null ;;
     *)
-        echo "usage: ferro-audio list|set ID|auto|apply|test|mic [N|mute|unmute]" >&2
+        echo "usage: ferro-audio list|set ID|auto|apply|test|mic [N|mute|unmute]|echo [on|off]" >&2
         exit 2 ;;
 esac

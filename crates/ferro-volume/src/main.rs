@@ -109,6 +109,20 @@ fn parse_mic(text: &str) -> Option<(u8, bool)> {
     Some((v.parse::<u8>().ok()?.min(200), m == "1"))
 }
 
+/// Echo cancelling on or off, if it can be had (`ferro-audio echo`: on,
+/// there to use, 1/0 a tab apart).
+fn query_echo() -> Option<bool> {
+    let out = Command::new(FERRO_AUDIO).arg("echo").output().ok()?;
+    parse_echo(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_echo(text: &str) -> Option<bool> {
+    match text.trim().split_once('\t')? {
+        (on, "1") => Some(on == "1"),
+        _ => None,
+    }
+}
+
 fn apply_mic(vol: u8, muted: bool) {
     let arg = if muted { "mute".to_string() } else { vol.to_string() };
     let _ = Command::new(FERRO_AUDIO).args(["mic", &arg]).status();
@@ -249,6 +263,7 @@ fn run() -> Res<()> {
     let mut state = State::default();
     refresh_channels(&mut state);
     refresh_outputs(&mut state);
+    state.echo = query_echo();
     let mut ticks = 0u32;
 
     let mut cur_w = window_width(state.channels.len());
@@ -443,6 +458,14 @@ fn run() -> Res<()> {
                         state.selected_col = col;
                         repaint(&state, cur_w)?;
                     }
+                    Hit::ToggleEcho => {
+                        if let Some(on) = state.echo {
+                            let _ = Command::new(FERRO_AUDIO).args(["echo", if on { "off" } else { "on" }]).status();
+                            state.echo = query_echo();
+                            refresh_channels(&mut state);
+                        }
+                        repaint(&state, cur_w)?;
+                    }
                     h @ (Hit::OutputPrev | Hit::OutputNext) => {
                         if let Some(i) = view::step_output(&state, h == Hit::OutputNext) {
                             choose_output(&state.outputs[i].id);
@@ -512,6 +535,14 @@ mod tests {
         assert_eq!(outputs[1].label, "FireTV (HDMI, AMD graphics)");
         assert!(!outputs[0].plugged && outputs[2].plugged);
         assert_eq!(parse_outputs(""), (Vec::new(), None));
+    }
+
+    #[test]
+    fn echo_cancelling_from_ferro_audio() {
+        assert_eq!(parse_echo("1\t1\n"), Some(true));
+        assert_eq!(parse_echo("0\t1\n"), Some(false));
+        assert_eq!(parse_echo("1\t0\n"), None);
+        assert_eq!(parse_echo(""), None);
     }
 
     #[test]

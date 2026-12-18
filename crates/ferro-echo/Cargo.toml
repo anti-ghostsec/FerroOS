@@ -1,0 +1,9 @@
+[package]
+name = "ferro-echo"
+description = "FerroOS Heavy's echo cancelling: takes what the speakers play out of what the microphone hears"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+libc.workspace = true

@@ -75,6 +75,11 @@ EOF
 # the disk goes ahead of a build's or a copy's backlog.
 mkdir -p /etc/modules-load.d /etc/udev/rules.d
 echo bfq >/etc/modules-load.d/ferro-bfq.conf
+# Echo cancelling's loopback sound card (ferro-audio, ferro-echo): never
+# the first card (index), so it's never what plays by default.
+echo snd-aloop >/etc/modules-load.d/ferro-echo.conf
+mkdir -p /etc/modprobe.d
+echo 'options snd-aloop index=-2 id=FerroEcho pcm_substreams=2' >/etc/modprobe.d/ferro-echo.conf
 cat >/etc/udev/rules.d/60-ferro-iosched.rules <<'EOF'
 # FerroOS: BFQ, which serves interactive programs first, then writeback
 # throttling back on (choosing BFQ turns it off): background writes held
