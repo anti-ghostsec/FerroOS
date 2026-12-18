@@ -691,6 +691,9 @@ cat >/etc/udev/rules.d/71-ferro-usb-lock.rules <<'EOF'
 # FerroOS: no new USB devices while the screen is locked (ferro-usb-lock).
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="usb[0-9]*", TEST=="/run/ferro/usb-locked", ATTR{authorized_default}="0"
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL!="usb[0-9]*", TEST=="/run/ferro/usb-locked", ATTR{authorized}="0"
+# One that was plugged in at the lock, back in the same place and the same
+# in every way (a hub reset, the keyboard pulled and put back): let in.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL!="usb[0-9]*", TEST=="/run/ferro/usb-locked", RUN+="/usr/local/sbin/ferro-usb-lock readmit %k"
 EOF
 chmod 644 /etc/udev/rules.d/71-ferro-usb-lock.rules
 visudo -cq >/dev/null 2>&1 || echo "harden: the sudo rules don't check out (visudo -c)" >&2

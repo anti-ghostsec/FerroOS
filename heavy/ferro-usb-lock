@@ -3,6 +3,7 @@
 #
 #   ferro-usb-lock lock      USB devices plugged in from now on aren't used
 #   ferro-usb-lock unlock    they are again
+#   ferro-usb-lock readmit N one plugged in at the lock, come back (udev)
 #
 # A locked screen still takes keys from any keyboard, and a "keyboard" is
 # what a malicious USB stick pretends to be: plugged in while you're away,
@@ -14,6 +15,15 @@
 # plugged in while locked stays unused after unlocking too; unplug it and
 # plug it in again to use it.
 #
+# What was plugged in at the lock may still drop off and come back while
+# locked: a hub or the monitor's USB ports resetting, the keyboard pulled
+# and put back. Shut out, it couldn't type the password that unlocks, so
+# the lock notes each device it found (its place, such as 3-5 or 3-2.1,
+# and a checksum of everything it says it is: maker, model, serial and all
+# its parts), and lets back in one that comes back the same in the same
+# place (`readmit`, run by the udev rule, see harden.sh). A device that
+# says anything different, or turns up anywhere else, stays out.
+#
 # Runs as root. Win+L locks through sudo (only `lock` without a password,
 # see harden.sh); unlocking is check-password's, once the password is
 # right. Nothing is kept on the disk: a restart, or the next logon round
@@ -21,24 +31,71 @@
 
 set -u
 
-case "${1:-}" in
-    lock) value=0 ;;
-    unlock) value=1 ;;
-    *)
-        echo "usage: ferro-usb-lock lock|unlock" >&2
-        exit 2
-        ;;
-esac
-[ $# -eq 1 ] || {
-    echo "usage: ferro-usb-lock lock|unlock" >&2
+usage() {
+    echo "usage: ferro-usb-lock lock|unlock|readmit DEVICE" >&2
     exit 2
 }
-[ "$(id -u)" = 0 ] || exec sudo -n /usr/local/sbin/ferro-usb-lock "$1"
+S=/sys/bus/usb/devices
+KNOWN=/run/ferro/usb-known
 
-for f in /sys/bus/usb/devices/usb*/authorized_default; do
+# A device as the kernel describes it: its descriptors (maker, model,
+# version, class and every part it has), as a checksum.
+sum() {
+    sha256sum <"$S/$1/descriptors" 2>/dev/null | cut -d' ' -f1
+}
+
+case "${1:-}" in
+    lock | unlock) [ $# -eq 1 ] || usage ;;
+    readmit)
+        [ $# -eq 2 ] || usage
+        # A device's place: bus-port[.port...], nothing else.
+        case "$2" in
+            [0-9]*-[0-9]*) ;;
+            *) usage ;;
+        esac
+        case "$2" in *[!0-9.-]*) usage ;; esac
+        ;;
+    *) usage ;;
+esac
+# Only lock may be run through sudo (harden.sh); readmit is udev's (root).
+[ "$(id -u)" = 0 ] || exec sudo -n /usr/local/sbin/ferro-usb-lock "$@"
+
+if [ "$1" = readmit ]; then
+    [ -e /run/ferro/usb-locked ] && [ -f "$KNOWN" ] || exit 0
+    [ "$(cat "$S/$2/authorized" 2>/dev/null)" = 0 ] || exit 0
+    s=$(sum "$2")
+    [ -n "$s" ] || exit 0
+    if grep -qxF "$2 $s" "$KNOWN"; then
+        echo 1 >"$S/$2/authorized" 2>/dev/null || echo "ferro-usb-lock: couldn't let $2 back in" >&2
+    fi
+    exit 0
+fi
+
+mkdir -p -m 755 /run/ferro
+if [ "$1" = lock ]; then
+    # What's in use now, noted first: one that slips in before new devices
+    # stop being let in is let in anyway, noted or not.
+    (
+        umask 077
+        for d in "$S"/[0-9]*-*; do
+            n=${d##*/}
+            case "$n" in *:*) continue ;; esac
+            [ "$(cat "$d/authorized" 2>/dev/null)" = 1 ] || continue
+            s=$(sum "$n")
+            [ -n "$s" ] && echo "$n $s"
+        done >"$KNOWN.new" && mv -f "$KNOWN.new" "$KNOWN"
+    )
+    value=0
+else
+    value=1
+fi
+for f in "$S"/usb*/authorized_default; do
     [ -e "$f" ] || continue
     echo "$value" >"$f" 2>/dev/null || echo "ferro-usb-lock: couldn't set $f" >&2
 done
-mkdir -p -m 755 /run/ferro
-if [ "$value" = 0 ]; then : >/run/ferro/usb-locked; else rm -f /run/ferro/usb-locked; fi
+if [ "$value" = 0 ]; then
+    : >/run/ferro/usb-locked
+else
+    rm -f /run/ferro/usb-locked "$KNOWN" "$KNOWN.new"
+fi
 exit 0

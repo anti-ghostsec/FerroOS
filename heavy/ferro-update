@@ -1150,11 +1150,14 @@ for f in /ProgramData/ferro/* /ProgramData/ferro/.[!.]*; do
 done
 # Restricted folders keep what each folder was here (see harden.sh).
 mkdir -p /var/lib/ferro/restricted && chmod 711 /var/lib/ferro/restricted
-if [ -x /usr/local/sbin/ferro-usb-lock ] && [ ! -f /etc/udev/rules.d/71-ferro-usb-lock.rules ]; then
+if [ -x /usr/local/sbin/ferro-usb-lock ] && ! grep -q "ferro-usb-lock readmit" /etc/udev/rules.d/71-ferro-usb-lock.rules 2>/dev/null; then
     cat >/etc/udev/rules.d/71-ferro-usb-lock.rules <<'EOF'
 # FerroOS: no new USB devices while the screen is locked (ferro-usb-lock).
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL=="usb[0-9]*", TEST=="/run/ferro/usb-locked", ATTR{authorized_default}="0"
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL!="usb[0-9]*", TEST=="/run/ferro/usb-locked", ATTR{authorized}="0"
+# One that was plugged in at the lock, back in the same place and the same
+# in every way (a hub reset, the keyboard pulled and put back): let in.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", KERNEL!="usb[0-9]*", TEST=="/run/ferro/usb-locked", RUN+="/usr/local/sbin/ferro-usb-lock readmit %k"
 EOF
     chmod 644 /etc/udev/rules.d/71-ferro-usb-lock.rules
     udevadm control --reload 2>/dev/null || true

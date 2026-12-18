@@ -89,6 +89,11 @@ pub(crate) fn curl_text(url: &str) -> String {
 }
 
 fn run_builder(inst: &Installer, initrd: &Path, out_img: &Path, extra_disks: &[&Path]) {
+    run_builder_with(inst, initrd, out_img, extra_disks, &[]);
+}
+
+/// run_builder, with more QEMU arguments (such as devices to plug in).
+fn run_builder_with(inst: &Installer, initrd: &Path, out_img: &Path, extra_disks: &[&Path], qemu: &[&str]) {
     // At most 4 unless FERRO_VM_CPUS says otherwise: the build PC powers off
     // under a sustained load of more than about 5 cores.
     let most = std::env::var("FERRO_VM_CPUS").ok().and_then(|v| v.parse().ok()).unwrap_or(4usize);
@@ -109,6 +114,7 @@ fn run_builder(inst: &Installer, initrd: &Path, out_img: &Path, extra_disks: &[&
     for d in extra_disks {
         cmd.arg("-drive").arg(format!("file={},format=raw,if=virtio", d.display()));
     }
+    cmd.args(qemu);
     check(&mut cmd);
 }
 
@@ -847,8 +853,26 @@ pub fn keywipe_test() {
     let _ = fs::remove_file(&out_img);
 }
 
+/// `cargo xtask usblock-test`: the USB lock (heavy/ferro-usb-lock and its
+/// udev rule in harden.sh) with a USB keyboard and tablet plugged into the
+/// VM: while locked, the keyboard dropping off and coming back is let back
+/// in, and a device that comes back different stays out.
+pub fn usblock_test() {
+    script_test_with(
+        "usblock",
+        "tools/heavy/usblock-test.sh",
+        &["heavy/ferro-usb-lock", "heavy/harden.sh"],
+        &["-device", "qemu-xhci,id=xhci", "-device", "usb-kbd,bus=xhci.0", "-device", "usb-tablet,bus=xhci.0"],
+    );
+}
+
 /// Runs `script` in the installer's VM, with `files` from the repo under /in.
 fn script_test(name: &str, script: &str, files: &[&str]) {
+    script_test_with(name, script, files, &[]);
+}
+
+/// script_test, with more QEMU arguments.
+fn script_test_with(name: &str, script: &str, files: &[&str], qemu: &[&str]) {
     let cache = cache_dir().join("builder");
     fs::create_dir_all(&cache).expect("create builder cache");
     let extra: Vec<(String, Vec<u8>)> = files
@@ -865,7 +889,7 @@ fn script_test(name: &str, script: &str, files: &[&str]) {
     let f = fs::File::create(&out_img).expect("create result disk");
     f.set_len(16 << 20).expect("size result disk"); // sparse
     drop(f);
-    run_builder(&inst, &initrd, &out_img, &[]);
+    run_builder_with(&inst, &initrd, &out_img, &[], qemu);
     let _ = fs::remove_file(&initrd);
     let _ = fs::remove_file(&out_img);
 }
