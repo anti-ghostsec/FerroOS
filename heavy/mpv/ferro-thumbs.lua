@@ -14,6 +14,11 @@
 
 local mp = require "mp"
 local utils = require "mp.utils"
+-- Which mpv makes the pictures: Debian's own, by its path (ferro-video
+-- says where). By name, `mpv` is FerroOS's script, which the jail
+-- wouldn't let run.
+local opts = { mpv = "mpv" }
+require("mp.options").read_options(opts, "ferro-thumbs")
 
 local ID = 47            -- the overlay this draws in
 local WIDTH = 200        -- the picture's width, in pixels
@@ -113,7 +118,7 @@ make = function()
         capture_stdout = false,
         capture_stderr = false,
         args = {
-            "mpv", "--no-config", "--really-quiet", "--no-terminal", "--load-scripts=no",
+            opts.mpv, "--no-config", "--really-quiet", "--no-terminal", "--load-scripts=no",
             "--ytdl=no", "--audio=no", "--sub=no", "--hr-seek=no", "--frames=1",
             -- A small picture from a keyframe: one thread, no loop filter,
             -- nothing read ahead (about a quarter cheaper).

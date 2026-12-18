@@ -134,6 +134,9 @@ openssl
 # Preinstalled productivity & media tools
 mpv
 mpv-mpris
+# The Video Player's media controls out of its jail (ferro-video): it may
+# hold its MPRIS name on the session bus and nothing else there.
+xdg-dbus-proxy
 # Converting and cutting video and audio from the terminal (ffmpeg): its
 # libraries are mpv's already, so it's one small package more.
 ffmpeg

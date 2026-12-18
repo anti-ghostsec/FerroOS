@@ -508,6 +508,7 @@ pub fn heavy_iso() {
         ("in/heavy/ferro-uninstall".to_owned(), read("ferro-uninstall").into_bytes()),
         ("in/heavy/ferro-installer".to_owned(), read("ferro-installer").into_bytes()),
         ("in/heavy/ferro-video".to_owned(), read("ferro-video").into_bytes()),
+        ("in/heavy/mpv-command".to_owned(), read("mpv-command").into_bytes()),
         ("in/heavy/ferro-update".to_owned(), read("ferro-update").into_bytes()),
         ("in/heavy/ferro-wisp-update".to_owned(), read("ferro-wisp-update").into_bytes()),
         ("in/heavy/ferro-folio-update".to_owned(), read("ferro-folio-update").into_bytes()),
@@ -702,6 +703,7 @@ pub fn wm_test() {
         "ferro-logon",
         "ferro-usbkill",
         "ferro-settings",
+        "ferro-jail",
     ]
     .iter()
     .map(|name| (format!("in/{name}"), fs::read(crate::build_static(name)).unwrap_or_else(|e| panic!("{name}: {e}"))))
@@ -711,6 +713,15 @@ pub fn wm_test() {
             "ferro-drive",
             "check-password",
             "desktop-session",
+            "ferro-video",
+            "mpv-command",
+            "mpv/mpv.conf",
+            "mpv/input.conf",
+            "mpv/osc.lua",
+            "mpv/ferro-thumbs.lua",
+            "mpv/ferro-delete.lua",
+            "mpv/ferro-menu.lua",
+            "mpv/ferro-awake.lua",
             "ferro-vpn",
             "harden.sh",
             "ferro-update",

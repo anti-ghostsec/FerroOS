@@ -121,3 +121,17 @@ fn only_the_programs_named_start() {
     }
     assert_eq!(String::from_utf8_lossy(&cmd.output().unwrap().stdout), "done\n");
 }
+
+#[test]
+fn sockets_only_where_named() {
+    if linux::landlock_abi() < 1 || !Path::new("/usr/bin/python3").exists() {
+        return;
+    }
+    let root = folders("sockets", &["socks", "work"]);
+    let jail = Jail { sockets: vec![text(root.join("socks"))], change: vec![text(root.join("work"))], ..Jail::default() };
+    let bind =
+        |path: &str| format!("python3 -c \"import socket; s = socket.socket(socket.AF_UNIX); s.bind('{path}'); print('{path}')\" 2>/dev/null; ");
+    let said = inside(jail, &root, &format!("{}{}echo x >socks/file; echo done", bind("socks/s"), bind("work/s")));
+    assert_eq!(said, "socks/s\ndone\n", "a socket in its folder, none elsewhere");
+    assert!(!root.join("socks/file").exists(), "and nothing else made there");
+}

@@ -761,6 +761,35 @@ if ! command -v gnome-keyring-daemon >/dev/null 2>&1 || ! command -v secret-tool
     echo "Adding the password keyring (gnome-keyring)..."
     apt-get install -y -q --no-install-recommends gnome-keyring libsecret-tools >/dev/null 2>&1 || echo "  (it couldn't be added: sudo apt install --no-install-recommends gnome-keyring libsecret-tools)"
 fi
+# Only the keyring the logon unlocks: Debian's own, which the service
+# manager would start at each log on (empty, locked, and the one programs
+# found), stays off.
+# (Masked, as `systemctl --global mask` does, by hand: that needs nothing
+# running. A package update doesn't undo it.)
+if [ -e /usr/lib/systemd/user/gnome-keyring-daemon.socket ]; then
+    mkdir -p /etc/systemd/user
+    for unit in gnome-keyring-daemon.socket gnome-keyring-daemon.service; do
+        rm -f /etc/systemd/user/*.wants/$unit
+        ln -sfn /dev/null /etc/systemd/user/$unit
+    done
+fi
+# The Video Player's media controls (MPRIS) reach the desktop through
+# xdg-dbus-proxy, from the images after v1.0.134.
+if ! command -v xdg-dbus-proxy >/dev/null 2>&1; then
+    echo "Adding the Video Player's media controls (xdg-dbus-proxy)..."
+    apt-get install -y -q --no-install-recommends xdg-dbus-proxy >/dev/null 2>&1 || echo "  (it couldn't be added: sudo apt install xdg-dbus-proxy)"
+fi
+# `mpv` is FerroOS's from the images after v1.0.134: Debian's own moved out
+# of PATH (only the Video Player starts it), /usr/bin/mpv to FerroOS's.
+if [ -x /usr/local/bin/mpv ] && [ "$(dpkg-divert --truename /usr/bin/mpv 2>/dev/null)" != /usr/libexec/ferro/mpv ]; then
+    echo "Making FerroOS's mpv the only one..."
+    mkdir -p /usr/libexec/ferro
+    if dpkg-divert --quiet --local --rename --divert /usr/libexec/ferro/mpv --add /usr/bin/mpv; then
+        ln -sfn /usr/local/bin/mpv /usr/bin/mpv
+    else
+        echo "  (it couldn't be: Debian's mpv is still /usr/bin/mpv)"
+    fi
+fi
 # ffmpeg came with the images after v1.0.39.
 if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "Adding ffmpeg (video and audio converting)..."

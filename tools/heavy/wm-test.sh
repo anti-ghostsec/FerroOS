@@ -11,7 +11,7 @@ mkdir -p /out
 
 echo "== installing a virtual screen and test programs"
 apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
-    xvfb xterm x11-apps x11-utils x11-xserver-utils xauth xclip xdotool wmctrl netpbm psmisc sudo argon2 file alsa-utils bubblewrap dbus dbus-x11 gnome-keyring libsecret-tools >>/tmp/apt.log 2>&1 || {
+    xvfb xterm x11-apps x11-utils x11-xserver-utils xauth xclip xdotool wmctrl netpbm psmisc sudo argon2 file alsa-utils bubblewrap dbus dbus-x11 gnome-keyring libsecret-tools mpv mpv-mpris xdg-dbus-proxy socat >>/tmp/apt.log 2>&1 || {
     tail -20 /tmp/apt.log
     fail "apt-get install"
 }
@@ -1112,10 +1112,93 @@ pcheck "but there nothing's made" "$(as_user 'ls *.7z 2>/dev/null | wc -l')" 0
 stop ferro-archive
 cat /out/programs.txt
 
+echo "== mpv: FerroOS's is the only one"
+install -m 755 /in/ferro-jail /usr/local/bin/ferro-jail
+install -m 755 /in/heavy/ferro-video /usr/local/bin/ferro-video
+install -m 755 /in/heavy/mpv-command /usr/local/bin/mpv
+mkdir -p /usr/local/share/ferro/mpv && install -m 644 /in/heavy/mpv/* /usr/local/share/ferro/mpv/
+# As an update does it (heavy/ferro-update).
+sed -n '/^# `mpv` is FerroOS/,/^fi$/p' /in/heavy/ferro-update >/tmp/divert.sh
+sh /tmp/divert.sh >/dev/null
+rcheck "Debian's mpv moved out of the way, /usr/bin/mpv FerroOS's" "$(dpkg-divert --truename /usr/bin/mpv) $(readlink /usr/bin/mpv) $(as_user 'readlink -f "$(command -v mpv)"')" "/usr/libexec/ferro/mpv /usr/local/bin/mpv /usr/local/bin/mpv"
+sh /tmp/divert.sh >/dev/null
+rcheck "and again changes nothing" "$(dpkg-divert --list /usr/bin/mpv | wc -l) $(readlink /usr/bin/mpv)" "1 /usr/local/bin/mpv"
+rcheck "mpv by name runs" "$(as_user 'mpv --version </dev/null 2>/dev/null | head -1 | cut -d" " -f1')" "mpv"
+as_user 'mkdir -p Documents Videos; rm -f Documents/t.wav'
+as_user 'timeout 30 /usr/libexec/ferro/mpv --no-config --really-quiet --o=Documents/t.wav "av://lavfi:sine=duration=0.2" </dev/null >/dev/null 2>&1'
+rcheck "(Debian's itself, unjailed, writes a file)" "$(as_user 'ls Documents/t.wav 2>/dev/null')" "Documents/t.wav"
+as_user 'rm -f Documents/t.wav; timeout 30 mpv --no-config --really-quiet --o=Documents/t.wav "av://lavfi:sine=duration=0.2" </dev/null >/dev/null 2>&1'
+rcheck "mpv by name is in the jail: it can't" "$(as_user 'ls Documents/t.wav 2>/dev/null')" ""
+as_user 'timeout 30 /usr/bin/mpv --no-config --really-quiet --o=Documents/t.wav "av://lavfi:sine=duration=0.2" </dev/null >/dev/null 2>&1'
+rcheck "nor by /usr/bin/mpv" "$(as_user 'ls Documents/t.wav 2>/dev/null')" ""
+as_user 'timeout 60 /usr/libexec/ferro/mpv --no-config --really-quiet --o=Videos/clip.mkv --ovc=mpeg4 "av://lavfi:testsrc=duration=2:size=320x240" </dev/null >/dev/null 2>&1'
+as_user '/usr/local/bin/ferro-video Videos/clip.mkv' >/out/ferro-video.log 2>&1 &
+rcheck "the Video Player still plays" "$(up 'clip.mkv - Video Player')" up
+real xdotool mousemove 512 700
+sleep 2
+shot5 33-video-player
+real xdotool search --name 'Video Player$' windowclose 2>/dev/null
+sleep 1
+for p in $(pids mpv); do kill "$p" 2>/dev/null; done
+as_user 'mpv --really-quiet --force-window=yes --title=byname Videos/clip.mkv' >/out/mpv-byname.log 2>&1 &
+rcheck "mpv by name opens a window with FerroOS's look" "$(up byname)" up
+sleep 2
+shot5 34-mpv-by-name
+for p in $(pids mpv); do kill "$p" 2>/dev/null; done
+# Its media controls on the session bus, through the proxy; its control
+# socket; nothing else of the bus reachable from the jail.
+kuid=$(id -u gatetest)
+mkdir -p /run/user/$kuid && chown gatetest /run/user/$kuid && chmod 700 /run/user/$kuid
+cat >/tmp/mpvbus.sh <<'XEOF'
+#!/bin/sh
+o=/tmp/mpvbus
+J=$XDG_RUNTIME_DIR/ferro-jail
+/usr/local/bin/ferro-video Videos/clip.mkv >/tmp/mpvbus.log 2>&1 &
+v=$!
+for _ in $(seq 60); do dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>/dev/null | grep -q 'org.mpris.MediaPlayer2.mpv' && break; sleep 0.2; done
+P='--session --print-reply --dest=org.mpris.MediaPlayer2.mpv /org/mpris/MediaPlayer2'
+dbus-send $P org.freedesktop.DBus.Properties.Get string:org.mpris.MediaPlayer2.Player string:PlaybackStatus 2>&1 | grep -o 'Playing\|Paused' | head -1 >$o.status1
+dbus-send $P org.mpris.MediaPlayer2.Player.Pause >/dev/null 2>&1
+sleep 1
+dbus-send $P org.freedesktop.DBus.Properties.Get string:org.mpris.MediaPlayer2.Player string:PlaybackStatus 2>&1 | grep -o 'Playing\|Paused' | head -1 >$o.status2
+ls $J | grep -c "^bus-$v\$" >$o.bus
+ls $J | grep -c "^mpv-$v.sock\$" >$o.sock
+printf '{"command":["get_property","pid"]}\n' | timeout 5 socat - UNIX-CONNECT:$J/mpv-$v.sock 2>/dev/null | grep -o '"data":[0-9]*' | cut -d: -f2 >$o.pid
+printf '{"command":["set_property","pause",false]}\n' | timeout 5 socat - UNIX-CONNECT:$J/mpv-$v.sock >/dev/null 2>&1
+sleep 1
+dbus-send $P org.freedesktop.DBus.Properties.Get string:org.mpris.MediaPlayer2.Player string:PlaybackStatus 2>&1 | grep -o 'Playing\|Paused' | head -1 >$o.status3
+# Through the proxy, as the player would: another name on the bus.
+# (Through the proxy the bus itself answers, and the player's own name; a
+# name it doesn't hold, here the keyring's, is refused at once.)
+DBUS_SESSION_BUS_ADDRESS=unix:path=$J/bus-$v timeout 10 dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.GetId >/dev/null 2>&1
+echo $? >$o.direct
+DBUS_SESSION_BUS_ADDRESS=unix:path=$J/bus-$v timeout 10 dbus-send --session --print-reply --dest=org.freedesktop.secrets /org/freedesktop/secrets org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1
+echo $? >$o.other
+dbus-send $P org.mpris.MediaPlayer2.Quit >/dev/null 2>&1
+for _ in $(seq 50); do kill -0 $v 2>/dev/null || break; sleep 0.2; done
+ls $J | grep -c "^bus-$v\$\|^mpv-$v.sock\$" >$o.after
+pgrep_proxy=0; for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = xdg-dbus-proxy ] && pgrep_proxy=$((pgrep_proxy+1)); done; echo $pgrep_proxy >$o.proxies
+XEOF
+chmod 755 /tmp/mpvbus.sh
+as_user "XDG_RUNTIME_DIR=/run/user/$(id -u gatetest) dbus-run-session -- /tmp/mpvbus.sh" >/dev/null 2>&1
+mb() { cat /tmp/mpvbus.$1 2>/dev/null; }
+rcheck "the Video Player's media controls answer on the bus" "$(mb status1) $(mb status2)" "Playing Paused"
+rcheck "its control socket, the owner's, says its number and takes commands" "$(mb sock) $([ -n "$(mb pid)" ] && echo pid) $(mb status3)" "1 pid Playing"
+rcheck "from the jail, nothing else on the bus" "$(mb direct) $(mb other)" "0 1"
+rcheck "and all of it gone with the player" "$(mb bus) $(mb after) $(mb proxies)" "1 0 0"
+sed 's/^/mpvbus: /' /tmp/mpvbus.log | head -20
+rm -f /tmp/mpvbus*
+rcheck "neither says anything went wrong" "$(grep -i 'not found\|exited\|refused\|killed\|no such file' /out/ferro-video.log /out/mpv-byname.log | grep -v -c 'VDPAU\|DRM\|drmGetDevices')" 0
+as_user 'rm -rf Videos Documents/t.wav'
+
 echo "== the password keyring, unlocked by the logon password"
 # As logon-session does it: a pipe only this script holds, the password
 # from the logon screen into it, the desktop reading it.
 install -m 755 /in/heavy/desktop-session /usr/local/lib/ferro-heavy/desktop-session
+ls /etc/systemd/user/*.wants/ 2>/dev/null | grep -i keyring >/out/keyring-units.txt
+sed -n '/^# Only the keyring the logon unlocks/,/^fi$/p' /in/heavy/ferro-update >/tmp/keyring-off.sh
+sh /tmp/keyring-off.sh
+rcheck "Debian's own keyring service is off" "$(readlink /etc/systemd/user/gnome-keyring-daemon.socket) $(readlink /etc/systemd/user/gnome-keyring-daemon.service) $(ls /etc/systemd/user/*.wants/ 2>/dev/null | grep -c keyring)" "/dev/null /dev/null 0"
 rm -f /run/ferro/check-password/*
 K=/tmp/klogon
 rm -rf $K && mkdir -m 700 $K

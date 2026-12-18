@@ -183,6 +183,7 @@ const FS_REMOVE_DIR: u64 = 1 << 4;
 const FS_REMOVE_FILE: u64 = 1 << 5;
 const FS_MAKE_DIR: u64 = 1 << 7;
 const FS_MAKE_REG: u64 = 1 << 8;
+const FS_MAKE_SOCK: u64 = 1 << 9;
 const FS_MAKE_SYM: u64 = 1 << 12;
 const FS_REFER: u64 = 1 << 13;
 
@@ -195,6 +196,10 @@ pub struct Jail {
     /// Files it may change as they are; folders in which it may make,
     /// change and remove plain files (and so everything beneath them).
     pub change: Vec<String>,
+    /// Folders in which it may make (and remove) Unix sockets, for programs
+    /// outside to connect to: a player's control socket. Listening is all
+    /// that gives; it can't reach anything through it.
+    pub sockets: Vec<String>,
     /// Folders it may take plain files out of: delete them, or move them to
     /// a folder that takes them in. It can't change them or make new ones.
     pub take_from: Vec<String>,
@@ -284,6 +289,7 @@ pub fn jail(jail: &Jail) -> io::Result<i64> {
     for (paths, rights) in [
         (&jail.change, read | take | FS_MAKE_REG | FS_WRITE_FILE | FS_TRUNCATE),
         (&jail.take_from, read | take),
+        (&jail.sockets, read | FS_REMOVE_FILE | FS_MAKE_SOCK),
         (&jail.move_into, read | take | FS_MAKE_REG),
         (&jail.tree, read | take | FS_MAKE_REG | FS_MAKE_DIR | FS_MAKE_SYM | FS_REMOVE_DIR | FS_WRITE_FILE | FS_TRUNCATE),
     ] {

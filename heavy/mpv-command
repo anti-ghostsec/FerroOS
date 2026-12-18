@@ -1,0 +1,6 @@
+#!/bin/sh
+# mpv: the only one there is on FerroOS. A program (or the Command Prompt)
+# starting `mpv` gets FerroOS's, inside its jail, with the options it gave;
+# /usr/bin/mpv is this too. Debian's own is out of the way, where only the
+# Video Player starts it (see ferro-video).
+exec /usr/local/bin/ferro-video --as-mpv "$@"

@@ -113,6 +113,20 @@ install -m 644 /in/heavy/dunst/50-ferro.conf $R/etc/xdg/dunst/dunstrc.d/50-ferro
 # own mpv entry in the Start menu is replaced by one that starts it.
 mkdir -p $R/usr/local/share/ferro/mpv $R/usr/local/share/applications
 install -m 644 /in/heavy/mpv/* $R/usr/local/share/ferro/mpv/ || fail "video player"
+# `mpv` is FerroOS's (heavy/mpv-command, the Video Player's jail and look),
+# /usr/bin/mpv too: Debian's own is moved out of PATH (and stays there
+# through its updates), where only ferro-video starts it.
+install -m 755 /in/heavy/mpv-command $R/usr/local/bin/mpv || fail "mpv command"
+mkdir -p $R/usr/libexec/ferro
+# The password keyring is the one the logon unlocks (desktop-session), not
+# Debian's own that the service manager would start empty at each log on.
+mkdir -p $R/etc/systemd/user
+for unit in gnome-keyring-daemon.socket gnome-keyring-daemon.service; do
+    rm -f $R/etc/systemd/user/*.wants/$unit
+    ln -sfn /dev/null $R/etc/systemd/user/$unit || fail "keyring: Debian's own off"
+done
+chroot $R dpkg-divert --quiet --local --rename --divert /usr/libexec/ferro/mpv --add /usr/bin/mpv &&
+    ln -sfn /usr/local/bin/mpv $R/usr/bin/mpv && [ -x $R/usr/libexec/ferro/mpv ] || fail "moving Debian's mpv aside"
 printf '[Desktop Entry]\nType=Application\nName=Video Player\nComment=Plays videos, silent at first, looping\nExec=ferro-video %%F\nCategories=AudioVideo;Video;Player;\n' \
     >$R/usr/local/share/applications/mpv.desktop
 

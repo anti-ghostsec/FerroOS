@@ -253,6 +253,8 @@ fn scratch(place: &Place, jail: &mut Jail) -> Vec<(String, String)> {
         return Vec::new();
     }
     jail.change.push(text(&dir));
+    // Its control socket there (ferro-video), for the owner's programs.
+    jail.sockets.push(text(&dir));
     let mut env = vec![("XDG_RUNTIME_DIR".to_owned(), text(&dir))];
     for (name, value) in [("PULSE_RUNTIME_PATH", runtime.join("pulse")), ("PIPEWIRE_RUNTIME_DIR", runtime.clone())] {
         if std::env::var_os(name).is_none() {
@@ -402,6 +404,7 @@ mod tests {
         let dir = p.runtime.clone().unwrap().join("ferro-jail");
         assert!(dir.is_dir());
         assert_eq!(jail.change, [text(&dir)]);
+        assert_eq!(jail.sockets, [text(&dir)], "its control socket there");
         assert_eq!(env[0], ("XDG_RUNTIME_DIR".to_owned(), text(&dir)));
     }
 

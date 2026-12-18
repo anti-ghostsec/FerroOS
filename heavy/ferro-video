@@ -7,6 +7,81 @@
 # internet nor start any program but another mpv (the timeline pictures).
 
 D=/usr/local/share/ferro/mpv
+# Debian's mpv itself, moved out of the way (`mpv` on PATH and /usr/bin/mpv
+# are FerroOS's: /usr/local/bin/mpv, which comes back here). Where it hasn't
+# been moved yet (a FerroOS updated before this), it's still /usr/bin/mpv.
+M=/usr/libexec/ferro/mpv
+if [ ! -x "$M" ]; then
+    M=/usr/bin/mpv
+    if [ -L "$M" ]; then
+        echo "ferro-video: mpv itself isn't there (/usr/libexec/ferro/mpv)" >&2
+        exit 127
+    fi
+fi
+
+# What may reach the player from outside its jail, each in the one folder
+# it may write ($XDG_RUNTIME_DIR/ferro-jail, the owner's alone):
+# * its media controls (MPRIS: pause, next, volume, full screen, for the
+#   Volume Control's list, Sprig and the media keys), through
+#   xdg-dbus-proxy: on the session bus it may hold org.mpris.MediaPlayer2.mpv
+#   (and .mpv.something) and answer, and talk to nothing else there;
+# * in the Video Player, its control socket (mpv's JSON IPC),
+#   mpv-<this script's number>.sock: the owner's programs may pause, skip
+#   or turn it up. mpv says its own number (get_property pid), which is its
+#   window's _NET_WM_PID.
+# Both go when the player does. The player itself still can't reach out.
+J=
+proxy=
+bus=
+sock=
+if [ -n "${XDG_RUNTIME_DIR:-}" ] && mkdir -p -m 700 "$XDG_RUNTIME_DIR/ferro-jail" 2>/dev/null &&
+    [ -d "$XDG_RUNTIME_DIR/ferro-jail" ] && [ ! -L "$XDG_RUNTIME_DIR/ferro-jail" ] && [ -O "$XDG_RUNTIME_DIR/ferro-jail" ]; then
+    J=$XDG_RUNTIME_DIR/ferro-jail
+fi
+cleanup() {
+    [ -n "$proxy" ] && kill "$proxy" 2>/dev/null
+    [ -n "$bus" ] && rm -f "$bus"
+    [ -n "$sock" ] && rm -f "$sock"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [ -n "$J" ] && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v xdg-dbus-proxy >/dev/null 2>&1; then
+    bus=$J/bus-$$
+    rm -f "$bus"
+    xdg-dbus-proxy "$DBUS_SESSION_BUS_ADDRESS" "$bus" --filter \
+        --own=org.mpris.MediaPlayer2.mpv --own='org.mpris.MediaPlayer2.mpv.*' </dev/null >/dev/null 2>&1 &
+    proxy=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        [ -S "$bus" ] && break
+        kill -0 "$proxy" 2>/dev/null || break
+        sleep 0.1
+    done
+fi
+if [ -S "${bus:-/nonexistent}" ]; then
+    DBUS_SESSION_BUS_ADDRESS=unix:path=$bus
+    export DBUS_SESSION_BUS_ADDRESS
+else
+    # No proxy: no bus at all in the jail, as before.
+    unset DBUS_SESSION_BUS_ADDRESS
+fi
+
+# `mpv` started by name, by a program or in the Command Prompt: the same
+# jail and look (its control bar, menu and keys), its options as given,
+# and none of the Video Player's own choices (silent at first, looping,
+# the folder's other videos), which a program playing a sound wouldn't
+# expect. Nothing from the internet, as in the Video Player.
+if [ "${1:-}" = --as-mpv ]; then
+    shift
+    /usr/local/bin/ferro-jail --exec "$M" --exec /usr/local/bin/ferro-info "$M" \
+        --input-conf="$D/input.conf" --osc=no \
+        --script="$D/osc.lua" --script="$D/ferro-thumbs.lua" \
+        --script="$D/ferro-delete.lua" --script="$D/ferro-menu.lua" \
+        --script="$D/ferro-awake.lua" --script-opts-append=ferro-thumbs-mpv="$M" \
+        --ytdl=no --hwdec=auto-safe --osd-font="DejaVu Sans" "$@"
+    exit
+fi
 # Delete moves videos here; the player itself can't make folders.
 mkdir -p "$HOME/.local/share/Trash" 2>/dev/null
 # ferro-info only asks the desktop to open the Info window, nothing more.
@@ -24,9 +99,14 @@ if [ $# -eq 1 ]; then
 fi
 [ -n "$dvd" ] && set -- --dvd-device="$dvd" -- dvd://
 [ -n "$dvd" ] || set -- -- "$@"
-exec ferro-jail --exec /usr/bin/mpv --exec /usr/local/bin/ferro-info mpv \
+if [ -n "$J" ]; then
+    sock=$J/mpv-$$.sock
+    rm -f "$sock"
+    set -- --input-ipc-server="$sock" "$@"
+fi
+/usr/local/bin/ferro-jail --exec "$M" --exec /usr/local/bin/ferro-info "$M" \
     --include="$D/mpv.conf" --input-conf="$D/input.conf" --osc=no \
     --script="$D/osc.lua" --script="$D/ferro-thumbs.lua" \
     --script="$D/ferro-delete.lua" --script="$D/ferro-menu.lua" \
-    --script="$D/ferro-awake.lua" \
+    --script="$D/ferro-awake.lua" --script-opts-append=ferro-thumbs-mpv="$M" \
     --force-window=yes "$@"
