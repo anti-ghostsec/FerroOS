@@ -972,6 +972,62 @@ shot5 38c-network-vpn
 real xdotool search --name '^Network & Internet Properties$' windowkill 2>/dev/null
 rm -rf /etc/ferro/vpn.d /var/lib/ferro/vpn-using
 
+# A script: Run as a program ticked in Properties, then double-clicked in
+# File Explorer, runs (in a Command Prompt window).
+install -m 755 /in/ferro-properties /usr/local/bin/ferro-properties
+as_user "rm -rf Scripts script-ran; mkdir -p Scripts && printf 'echo ran >\"\$HOME/script-ran\"\n' >Scripts/hello.sh && chmod 644 Scripts/hello.sh"
+as_user "/usr/local/bin/ferro-properties Scripts/hello.sh" >/out/script-properties.log 2>&1 &
+pcheck "a script's Properties" "$(up 'hello.sh Properties')" up
+pw=$(real xdotool search --name '^hello.sh Properties$' | head -1)
+real xdotool mousemove --window "$pw" 101 370 click 1 2>/dev/null
+sleep 1
+real xdotool mousemove --window "$pw" 170 440 click 1 2>/dev/null
+pcheck "Run as a program ticked, OK: it's marked" "$(gone 'hello.sh Properties') $(stat -c %a /home/gatetest/Scripts/hello.sh)" "gone 755"
+# As a logon has it: /usr/local/bin on the PATH.
+LP="PATH=/usr/local/bin:/usr/bin:/bin"
+as_user "$LP /usr/local/bin/ferro-files /home/gatetest/Scripts" >/out/script-files.log 2>&1 &
+# Its title is the folder as File Explorer shows it (C:\...\Scripts).
+fw=""
+for _ in $(seq 100); do fw=$(real xdotool search --name 'Scripts$' 2>/dev/null | head -1); [ -n "$fw" ] && break; sleep 0.2; done
+pcheck "File Explorer, in Scripts" "$([ -n "$fw" ] && echo up)" up
+sleep 1
+# Its first icon: 214,86 from the window's top left corner (right of the
+# folder tree), where the window opens in this VM.
+eval "$(real xdotool getwindowgeometry --shell "$fw" 2>/dev/null)"
+# Where the icon is from where the window is: the same in the next one.
+dx=$((296 - X)) dy=$((168 - Y))
+echo "window at $X,$Y; the icon at +$dx,+$dy" >>/out/script-files.log
+real xdotool windowactivate --sync "$fw" 2>/dev/null
+real xdotool mousemove 296 168 click --repeat 2 --delay 120 1 2>/dev/null
+sleep 0.5
+shot5 38c2-script-clicked
+ran=none
+for _ in $(seq 60); do [ -e /home/gatetest/script-ran ] && { ran=ran; break; }; sleep 0.5; done
+pcheck "double-clicked: it runs" "$ran" ran
+shot5 38d-script-ran
+real xdotool windowkill "$fw" 2>/dev/null
+for t in xterm lxterminal alacritty; do killall -9 "$t" 2>/dev/null; done
+# Again with the session's folder in memory full, as a laptop's was.
+rm -f /home/gatetest/script-ran
+mkdir -p /tmp/fullrun && mount -t tmpfs -o size=256k,mode=700,uid=$(id -u gatetest) tmpfs /tmp/fullrun
+as_user "dd if=/dev/zero of=/tmp/fullrun/filler bs=4k 2>/dev/null; df -h /tmp/fullrun | tail -1" >>/out/script-files.log 2>&1
+as_user "$LP XDG_RUNTIME_DIR=/tmp/fullrun /usr/local/bin/ferro-files /home/gatetest/Scripts" >>/out/script-files.log 2>&1 &
+fw=""
+for _ in $(seq 100); do fw=$(real xdotool search --name 'Scripts$' 2>/dev/null | head -1); [ -n "$fw" ] && break; sleep 0.2; done
+sleep 1
+eval "$(real xdotool getwindowgeometry --shell "$fw" 2>/dev/null)"
+echo "window at $X,$Y" >>/out/script-files.log
+real xdotool windowactivate --sync "$fw" 2>/dev/null
+real xdotool mousemove $((X + dx)) $((Y + dy)) click --repeat 2 --delay 120 1 2>/dev/null
+ran=none
+for _ in $(seq 60); do [ -e /home/gatetest/script-ran ] && { ran=ran; break; }; sleep 0.5; done
+pcheck "the session's folder full: double-clicked, it still runs" "$ran" ran
+shot5 38e-script-full-runtime
+real xdotool windowkill "$fw" 2>/dev/null
+for t in xterm lxterminal alacritty; do killall -9 "$t" 2>/dev/null; done
+umount /tmp/fullrun 2>/dev/null
+as_user "rm -rf Scripts script-ran"
+
 # Help, in a window with a scroll bar.
 seq 1 200 | sed 's/^/Line of help number /' >/tmp/help.txt
 as_user "/usr/local/bin/ferro-programs --view Help /tmp/help.txt" >/out/help.log 2>&1 &
