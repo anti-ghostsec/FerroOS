@@ -66,6 +66,8 @@ pub struct WifiAp {
 pub struct WifiDialog {
     pub ssid: String,
     pub password: String,
+    /// The network's security, as the scan gave it.
+    pub security: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -768,7 +770,8 @@ mod tests {
 
     #[test]
     fn wifi_dialog_modal_hits() {
-        let st = State { wifi_dialog: Some(WifiDialog { ssid: "TestAP".into(), password: "secret".into() }), ..State::default() };
+        let st =
+            State { wifi_dialog: Some(WifiDialog { ssid: "TestAP".into(), password: "secret".into(), security: "WPA2".into() }), ..State::default() };
         let l = layout(W, H, &st);
         let ok = l.dialog_ok.unwrap();
         let cancel = l.dialog_cancel.unwrap();

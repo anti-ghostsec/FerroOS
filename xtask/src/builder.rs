@@ -878,6 +878,27 @@ pub fn echo_test() {
     let _ = fs::remove_file(&out_img);
 }
 
+/// `cargo xtask wifi-test`: joining Wi-Fi as the Network window does
+/// (ferro-network --join), in a VM with simulated Wi-Fi cards: WPA2, WPA3
+/// and open test networks, under FerroOS's NetworkManager settings.
+pub fn wifi_test() {
+    let cache = cache_dir().join("builder");
+    fs::create_dir_all(&cache).expect("create builder cache");
+    let mut extra = vec![("in/ferro-network".to_owned(), fs::read(crate::build_static("ferro-network")).expect("read ferro-network"))];
+    let harden = crate::root().join("heavy/harden.sh");
+    extra.push(("in/heavy/harden.sh".to_owned(), fs::read(&harden).expect("read harden.sh")));
+    let inst = debian::installer(&cache);
+    let script = fs::read_to_string(crate::root().join("tools/heavy/wifi-test.sh")).expect("read wifi-test.sh");
+    let initrd = vm_initrd(&inst, "wifi-vm", &script, "95%", &extra);
+    let out_img = cache.join("wifi-out.img");
+    let f = fs::File::create(&out_img).expect("create result disk");
+    f.set_len(16 << 20).expect("size result disk"); // sparse
+    drop(f);
+    run_builder(&inst, &initrd, &out_img, &[]);
+    let _ = fs::remove_file(&initrd);
+    let _ = fs::remove_file(&out_img);
+}
+
 /// `cargo xtask usblock-test`: the USB lock (heavy/ferro-usb-lock and its
 /// udev rule in harden.sh) with a USB keyboard and tablet plugged into the
 /// VM: while locked, the keyboard dropping off and coming back is let back
