@@ -196,17 +196,18 @@ fn is_program(path: &Path) -> bool {
     // here on purpose are started, never just anything with the
     // executable bit, as every file on a USB stick has. Nor is a picture or
     // a .exe that merely has the bit (files copied off NTFS or out of a zip
-    // often do): only a Linux program or a script runs as itself.
-    !ext.eq_ignore_ascii_case("desktop") && ferro_associations::trusted_launcher(path) && looks_runnable(path)
+    // often do): only a Linux program runs as itself. A marked script runs
+    // in a Command Prompt window (ferro_associations::runnable_script).
+    !ext.eq_ignore_ascii_case("desktop") && ferro_associations::trusted_launcher(path) && is_elf(path)
 }
 
-/// A Linux program (ELF) or a script (`#!`), by its first bytes.
-fn looks_runnable(path: &Path) -> bool {
+/// A Linux program (ELF), by its first bytes.
+fn is_elf(path: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 4];
     let Ok(mut f) = std::fs::File::open(path) else { return false };
     let n = f.read(&mut head).unwrap_or(0);
-    head[..n].starts_with(b"\x7fELF") || head[..n].starts_with(b"#!")
+    head[..n].starts_with(b"\x7fELF")
 }
 
 fn find_ferro_dir(conn: &RustConnection, win: x11rb::protocol::xproto::Window, atom_dir: Atom) -> Option<(x11rb::protocol::xproto::Window, PathBuf)> {

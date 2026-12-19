@@ -387,6 +387,38 @@ pub fn trusted_launcher(path: &Path) -> bool {
     }
 }
 
+/// A script (`#!`, or a `.sh` or `.bash` file) the user marked to run as a
+/// program, as `trusted_launcher` trusts one.
+pub fn runnable_script(path: &Path) -> bool {
+    if !trusted_launcher(path) {
+        return false;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    starts_with_shebang(path) || ext == "sh" || ext == "bash"
+}
+
+fn starts_with_shebang(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 2];
+    fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"#!"
+}
+
+/// How a marked script runs: in a Command Prompt window that stays open
+/// once it ends, so what it prints can be read, started in its own folder.
+/// One without a `#!` line is given to the shell its name says.
+fn script_command(path: &Path) -> String {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let q = shell_quote(&path.to_string_lossy());
+    let run = if starts_with_shebang(path) {
+        q
+    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("bash")) {
+        format!("bash {q}")
+    } else {
+        format!("sh {q}")
+    };
+    format!("cd {} && ferro-terminal --hold -e {run}", shell_quote(&dir.to_string_lossy()))
+}
+
 /// USB sticks, SD cards, discs and other systems' file systems: what's on
 /// them came from elsewhere.
 #[cfg(unix)]
@@ -783,6 +815,11 @@ pub fn resolve_command_for_path(path: &Path) -> String {
     // A program chosen for this file alone comes before everything else.
     if let Some(cmd) = file_override(path) {
         return open_with_command(&cmd, path);
+    }
+
+    // A script marked to run as a program (Properties): run, not opened as text.
+    if runnable_script(path) {
+        return script_command(path);
     }
 
     // Programs to install: the installer (it asks, for a tarball, whether

@@ -230,8 +230,16 @@ killall -9 ferro-taskmgr 2>/dev/null || true
 sleep 3
 shot 17-display-properties
 
-echo "== switch to dark slate theme and dark UI mode"
+echo "== a script's Properties: Run as a program, ticked"
 killall -9 ferro-appearance 2>/dev/null || true
+printf 'echo hello\n' >/tmp/hello.sh && chmod 755 /tmp/hello.sh
+install -m 755 /in/ferro-properties /tmp/ferro-properties
+/tmp/ferro-properties /tmp/hello.sh >/out/properties.log 2>&1 &
+sleep 3
+shot 17b-script-properties
+killall -9 ferro-properties 2>/dev/null || true
+
+echo "== switch to dark slate theme and dark UI mode"
 /tmp/ferro-appearance --set-color 0x182026 --set-theme dark
 sleep 2
 xterm -geometry 60x12 -T "Command Prompt" -bg "#000000" -fg "#33FF33" -cr "#33FF33" -fa "DejaVu Sans Mono" -fs 10 -e sh -c 'echo "Dark mode active. Desktop: #182026"; sleep 900' &

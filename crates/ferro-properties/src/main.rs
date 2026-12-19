@@ -4,6 +4,8 @@
 //! files/folders in File Explorer. Displays item metadata, size on disk,
 //! modification times, folder item counts, editable filename, working Hidden
 //! and Read-only attributes, file associations, and full highlight/copy support.
+//! A file can be marked to run as a program (the execute bit): a script then
+//! runs in a Command Prompt window when opened instead of opening as text.
 //! A folder can be made Restricted: given to root, so nothing running as you
 //! opens it without your password (see ferro-restrict).
 //!
@@ -73,6 +75,10 @@ const CHECK_HID_LABEL: Rect = Rect::new(205, 340, 85, 22);
 const CHECK_RES: Rect = Rect::new(95, 368, 13, 13);
 const CHECK_RES_LABEL: Rect = Rect::new(95, 363, 110, 22);
 const RES_NOTE_Y: i32 = 388;
+/// Files only, where Restricted is for a folder: run when opened, not
+/// opened as text (the execute bit).
+const CHECK_RUN: Rect = CHECK_RES;
+const CHECK_RUN_LABEL: Rect = Rect::new(95, 363, 140, 22);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowId {
@@ -294,6 +300,11 @@ struct ItemProps {
     locked: bool,
     /// Why restricting or freeing it didn't happen, said under the box.
     restrict_note: Option<String>,
+    /// A file: Run as a program as ticked, and marked so now (execute bit).
+    program: bool,
+    was_program: bool,
+    /// What opening it does now that it's marked, under the box.
+    run_note: String,
     applied: bool,
     /// How many items it is about: 1, or the selection's (see `group`).
     count: usize,
@@ -344,6 +355,7 @@ impl ItemProps {
         let read_only = meta.as_ref().map(|m| m.permissions().readonly()).unwrap_or(false);
         let hidden = name.starts_with('.');
         let restricted = is_dir && ferro_restrict::is_restricted(path);
+        let program = !is_dir && marked_program(path);
 
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         let own = if is_dir { None } else { ferro_associations::file_override(path) };
@@ -387,8 +399,13 @@ impl ItemProps {
                 ("File".to_string(), "Unknown Application".to_string())
             }
         };
-        // A program chosen for this file alone is what opens it.
-        let opens_with = own.map_or(opens_with, |c| shown_command(&c));
+        // A program chosen for this file alone is what opens it; a script
+        // marked to run as a program runs.
+        let opens_with = match own {
+            Some(c) => shown_command(&c),
+            None if !is_dir && ferro_associations::runnable_script(path) => RUNS.to_string(),
+            None => opens_with,
+        };
 
         Self {
             path: path.to_path_buf(),
@@ -408,6 +425,9 @@ impl ItemProps {
             was_restricted: restricted,
             locked: is_dir && ferro_restrict::is_locked(path),
             restrict_note: None,
+            program,
+            was_program: program,
+            run_note: run_note(path, program),
             applied: true,
             count: 1,
             same_folder: true,
@@ -449,6 +469,9 @@ impl ItemProps {
             was_restricted: all_dirs && items.iter().all(|i| i.was_restricted),
             locked: false,
             restrict_note: items.iter().find_map(|i| i.restrict_note.clone()),
+            program: folders == 0 && items.iter().all(|i| i.program),
+            was_program: folders == 0 && items.iter().all(|i| i.was_program),
+            run_note: String::new(),
             applied: true,
             count: items.len(),
             same_folder: items.iter().all(|i| i.path.parent() == first.path.parent()),
@@ -509,6 +532,8 @@ impl ItemProps {
         let mut said = format!("Read-only: {}, Hidden: {}", yes(self.read_only), yes(self.hidden));
         if self.is_dir {
             said.push_str(&format!(", Restricted: {}", yes(self.was_restricted)));
+        } else if !self.any_dir {
+            said.push_str(&format!(", Program: {}", yes(self.was_program)));
         }
         said
     }
@@ -570,6 +595,9 @@ impl ItemProps {
                 } else {
                     mode |= 0o200; // grant user write
                 }
+                if !self.is_dir {
+                    mode = program_mode(mode, self.program);
+                }
                 perms.set_mode(mode);
             }
             #[cfg(not(unix))]
@@ -584,9 +612,59 @@ impl ItemProps {
             done &= self.change_restriction();
         }
 
+        if !self.is_dir {
+            self.opens_with = ItemProps::load(&self.path).opens_with;
+            self.was_program = marked_program(&self.path);
+            self.program = self.was_program;
+            self.run_note = run_note(&self.path, self.was_program);
+        }
         self.applied = true;
         done
     }
+}
+
+/// Opens with, for a script that runs when opened.
+const RUNS: &str = "Command Prompt";
+
+/// Marked to run as a program: an execute bit set.
+fn marked_program(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// A file's mode with Run as a program ticked or not: runnable by whoever
+/// can read it (as `chmod +x` gives), or by nobody. Left alone if it's
+/// already so, so a file runnable only by some keeps that.
+fn program_mode(mode: u32, program: bool) -> u32 {
+    match (program, mode & 0o111 != 0) {
+        (true, false) => mode | 0o100 | ((mode & 0o044) >> 2),
+        (false, true) => mode & !0o111,
+        _ => mode,
+    }
+}
+
+/// What opening a file marked as a program does, said under the box (and
+/// why it doesn't run, if it doesn't). Empty if it isn't marked.
+fn run_note(path: &Path, marked: bool) -> String {
+    if !marked {
+        return String::new();
+    }
+    if ferro_associations::runnable_script(path) {
+        return "Opening it runs it, in a Command Prompt window.".to_string();
+    }
+    if ferro_associations::trusted_launcher(path) {
+        let elf = fs::read(path).map(|b| b.starts_with(b"\x7fELF")).unwrap_or(false);
+        return if elf { "Opening it runs it.".to_string() } else { "Not a program or a script: it still opens as a file.".to_string() };
+    }
+    "Not run when opened: it's on a USB stick or disc, or not yours, or others can change it.".to_string()
 }
 
 /// The desktop and File Explorer shown again, for what changed.
@@ -604,6 +682,7 @@ struct Touched {
     read_only: bool,
     hidden: bool,
     restricted: bool,
+    program: bool,
 }
 
 /// The several items' sheet `shown` applied to each of them: the boxes in
@@ -621,6 +700,9 @@ fn apply_group(items: &mut [ItemProps], shown: &mut ItemProps, touched: Touched)
         }
         if touched.restricted && item.is_dir {
             item.restricted = shown.restricted;
+        }
+        if touched.program && !item.is_dir {
+            item.program = shown.program;
         }
         let name = item.name.clone();
         done &= item.apply_to_disk(&name);
@@ -863,6 +945,26 @@ fn draw(s: &mut Surface, v: &ViewState) {
         let fg = if props.restrict_note.is_some() { color::BLACK } else { color::SHADOW };
         for (k, line) in ferro_gfx::wrap(&note, ((W - 48) / GLYPH_W) as usize).iter().take(2).enumerate() {
             s.text(26, RES_NOTE_Y + k as i32 * (GLYPH_H + 2), line, fg);
+        }
+    }
+
+    // Run as a program (files): opening it runs it instead of opening it as text
+    if !props.any_dir {
+        s.bevel(CHECK_RUN, Bevel::Sunken);
+        s.fill(CHECK_RUN.inset(1), color::WHITE);
+        if props.program {
+            s.text(CHECK_RUN.x + 3, CHECK_RUN.y + 1, "v", color::BLACK);
+        }
+        s.text(CHECK_RUN.right() + 6, CHECK_RUN.y + 1, "Run as a program", color::BLACK);
+        let note = if props.program && !props.was_program {
+            "Only for files you trust: a script can do anything you can.".to_string()
+        } else if props.program == props.was_program {
+            props.run_note.clone()
+        } else {
+            String::new()
+        };
+        for (k, line) in ferro_gfx::wrap(&note, ((W - 48) / GLYPH_W) as usize).iter().take(2).enumerate() {
+            s.text(26, RES_NOTE_Y + k as i32 * (GLYPH_H + 2), line, color::SHADOW);
         }
     }
 
@@ -1447,6 +1549,15 @@ fn run() -> Res<()> {
                         repaint(&props, &name_text, name_cursor, name_sel, selected_row, select_all_details, copied_time, None)?;
                         continue;
                     }
+                    if !props.any_dir && CHECK_RUN_LABEL.contains(x, y) {
+                        props.program = !props.program;
+                        touched.program = true;
+                        props.applied = false;
+                        selected_row = Some(RowId::Attributes);
+                        select_all_details = false;
+                        repaint(&props, &name_text, name_cursor, name_sel, selected_row, select_all_details, copied_time, None)?;
+                        continue;
+                    }
                     if CHECK_HID_LABEL.contains(x, y) {
                         props.hidden = !props.hidden;
                         touched.hidden = true;
@@ -1802,6 +1913,41 @@ mod tests {
             assert!(dir.join(n).exists() && writable(&dir.join(n)), "{n} back as it was");
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_as_a_program_marks_and_unmarks_a_script() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("run");
+        let f = dir.join("hello.sh");
+        fs::write(&f, "echo hi\n").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+        let mut p = ItemProps::load(&f);
+        assert!(!p.program && p.run_note.is_empty());
+        assert!(p.attributes().contains("Program: No"));
+        p.program = true;
+        assert!(p.apply_to_disk("hello.sh"));
+        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o755, "as chmod +x gives");
+        assert!(p.was_program && p.attributes().contains("Program: Yes"));
+        assert!(p.run_note.contains("Command Prompt"), "{}", p.run_note);
+        assert_eq!(p.opens_with, RUNS);
+        assert!(ferro_associations::resolve_command_for_path(&f).contains("ferro-terminal --hold -e sh "));
+        p.program = false;
+        assert!(p.apply_to_disk("hello.sh"));
+        assert_eq!(fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o644);
+        assert_ne!(p.opens_with, RUNS);
+        assert!(!ferro_associations::resolve_command_for_path(&f).contains("ferro-terminal --hold"), "opened as text again");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn program_mode_follows_who_can_read() {
+        assert_eq!(program_mode(0o644, true), 0o755);
+        assert_eq!(program_mode(0o600, true), 0o700);
+        assert_eq!(program_mode(0o755, false), 0o644);
+        assert_eq!(program_mode(0o700, true), 0o700, "already so: left alone");
+        assert_eq!(program_mode(0o644, false), 0o644);
     }
 
     #[cfg(unix)]
