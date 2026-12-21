@@ -477,6 +477,7 @@ pub fn heavy_iso() {
         "ferro-programs",
         "ferro-drives",
         "ferro-share",
+        "ferro-shared",
         "ferro-xgate",
         "ferro-echo",
     ]
@@ -504,6 +505,7 @@ pub fn heavy_iso() {
         ("in/heavy/ferro-restore".to_owned(), read("ferro-restore").into_bytes()),
         ("in/heavy/ferro-switch-hardware".to_owned(), read("ferro-switch-hardware").into_bytes()),
         ("in/heavy/ferro-vpn".to_owned(), read("ferro-vpn").into_bytes()),
+        ("in/heavy/ferro-shared-gate".to_owned(), read("ferro-shared-gate").into_bytes()),
         ("in/heavy/ferro-vm-vpn-killswitch".to_owned(), read("ferro-vm-vpn-killswitch").into_bytes()),
         ("in/heavy/ferro-endtask".to_owned(), read("ferro-endtask").into_bytes()),
         ("in/heavy/ferro-usb-lock".to_owned(), read("ferro-usb-lock").into_bytes()),
@@ -891,6 +893,30 @@ pub fn wifi_test() {
     let script = fs::read_to_string(crate::root().join("tools/heavy/wifi-test.sh")).expect("read wifi-test.sh");
     let initrd = vm_initrd(&inst, "wifi-vm", &script, "95%", &extra);
     let out_img = cache.join("wifi-out.img");
+    let f = fs::File::create(&out_img).expect("create result disk");
+    f.set_len(16 << 20).expect("size result disk"); // sparse
+    drop(f);
+    run_builder(&inst, &initrd, &out_img, &[]);
+    let _ = fs::remove_file(&initrd);
+    let _ = fs::remove_file(&out_img);
+}
+
+/// `cargo xtask shared-test`: the Shared Drive (ferro-shared) between PCs in
+/// network namespaces of one VM, behind FerroOS's firewall and the VPN's
+/// kill switch: pairing, the drive, what may be read and changed, a
+/// stranger, a PC going away and coming back. Prints PASS/FAIL lines.
+pub fn shared_test() {
+    let cache = cache_dir().join("builder");
+    fs::create_dir_all(&cache).expect("create builder cache");
+    let mut extra = vec![("in/ferro-shared".to_owned(), fs::read(crate::build_static("ferro-shared")).expect("read ferro-shared"))];
+    for name in ["ferro-shared-gate", "harden.sh", "ferro-vpn"] {
+        let path = crate::root().join("heavy").join(name);
+        extra.push((format!("in/heavy/{name}"), fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))));
+    }
+    let inst = debian::installer(&cache);
+    let script = fs::read_to_string(crate::root().join("tools/heavy/shared-test.sh")).expect("read shared-test.sh");
+    let initrd = vm_initrd(&inst, "shared-vm", &script, "95%", &extra);
+    let out_img = cache.join("shared-out.img");
     let f = fs::File::create(&out_img).expect("create result disk");
     f.set_len(16 << 20).expect("size result disk"); // sparse
     drop(f);

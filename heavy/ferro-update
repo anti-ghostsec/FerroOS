@@ -1150,6 +1150,48 @@ for f in /ProgramData/ferro/* /ProgramData/ferro/.[!.]*; do
 done
 # Restricted folders keep what each folder was here (see harden.sh).
 mkdir -p /var/lib/ferro/restricted && chmod 711 /var/lib/ferro/restricted
+# The Shared Drive came later (ferro-shared, which comes with this update):
+# its sudo rule, its set in the firewall, putting that back when the
+# firewall's loaded again, and starting it at log on.
+if [ -x /usr/local/sbin/ferro-shared-gate ]; then
+    [ -d /etc/sudoers.d ] && sudo_rule 60-ferro-shared "Defaults!/usr/local/sbin/ferro-shared-gate !syslog, !pam_session
+%sudo ALL=(root) NOPASSWD: /usr/local/sbin/ferro-shared-gate open *, /usr/local/sbin/ferro-shared-gate close"
+    if [ -f /etc/nftables.conf ] && ! grep -q shared_if /etc/nftables.conf && grep -q '^table inet filter {$' /etc/nftables.conf &&
+        grep -q 'udp sport 67 udp dport 68 accept' /etc/nftables.conf; then
+        cp /etc/nftables.conf /etc/nftables.conf.bak-before-shared
+        sed -i -e '/^table inet filter {$/a\
+    # The Shared Drive'"'"'s home network interface: empty until ferro-shared-gate\
+    # opens it, at home.\
+    set shared_if {\
+        type ifname\
+    }' -e '/udp sport 67 udp dport 68 accept/a\
+        # The Shared Drive: paired PCs on the home network, its two ports only.\
+        iifname @shared_if ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta l4proto { tcp, udp } th dport { 47310, 47311 } accept\
+        iifname @shared_if ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } udp sport { 47310, 47311 } accept' /etc/nftables.conf
+        if nft -c -f /etc/nftables.conf 2>/dev/null; then
+            systemctl reload nftables 2>/dev/null || true
+        else
+            mv -f /etc/nftables.conf.bak-before-shared /etc/nftables.conf
+            echo "ferro-update: the firewall couldn't take the Shared Drive's rules; it's as it was" >&2
+        fi
+    fi
+    D=/etc/systemd/system/nftables.service.d/62-ferro-shared.conf
+    if [ -d /etc/systemd/system/nftables.service.d ] && [ ! -f "$D" ]; then
+        printf '[Service]\nExecStartPost=-/usr/local/sbin/ferro-shared-gate reapply\nExecReload=-/usr/local/sbin/ferro-shared-gate reapply\n' >"$D"
+        systemctl daemon-reload 2>/dev/null || true
+    fi
+    X=/etc/X11/xinit/xinitrc
+    if [ -f "$X" ] && ! grep -q 'ferro-shared run' "$X" && grep -q '^# Sound out of the speakers' "$X"; then
+        cp "$X" "$X.bak-before-shared"
+        sed -i '/^# Sound out of the speakers/i\
+# The Shared Drive: folders shared between your own paired PCs (it waits\
+# quietly until something is shared or paired).\
+if command -v ferro-shared >/dev/null 2>&1; then\
+    ferro-shared run >/dev/null 2>\&1 \&\
+fi' "$X"
+        echo "The Shared Drive is there from the next log on (Settings > Shared Drive)."
+    fi
+fi
 if [ -x /usr/local/sbin/ferro-usb-lock ] && ! grep -q "ferro-usb-lock readmit" /etc/udev/rules.d/71-ferro-usb-lock.rules 2>/dev/null; then
     cat >/etc/udev/rules.d/71-ferro-usb-lock.rules <<'EOF'
 # FerroOS: no new USB devices while the screen is locked (ferro-usb-lock).

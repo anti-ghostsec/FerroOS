@@ -61,7 +61,7 @@ echo "== adding our desktop and the hardening"
 install -m 755 /in/bin/ferro-wm /in/bin/ferro-files /in/bin/ferro-properties /in/bin/ferro-rename /in/bin/ferro-askpass /in/bin/ferro-cmd /in/bin/ferro-logon /in/bin/ferro-setup \
     /in/bin/ferro-taskmgr /in/bin/ferro-appearance /in/bin/ferro-network \
     /in/bin/ferro-volume /in/bin/ferro-enhancer /in/bin/ferro-datetime /in/bin/ferro-associations /in/bin/ferro-screensaver /in/bin/ferro-viewer /in/bin/ferro-archive \
-    /in/bin/ferro-jail /in/bin/ferro-program-props /in/bin/ferro-snip /in/bin/ferro-info /in/bin/ferro-settings /in/bin/ferro-notifications /in/bin/ferro-clipboard /in/bin/ferro-flyout /in/bin/ferro-backup /in/bin/ferro-automount /in/bin/ferro-updates /in/bin/ferro-programs /in/bin/ferro-drives /in/bin/ferro-share /in/bin/ferro-xgate /in/bin/ferro-echo $R/usr/local/bin/ || fail "our programs"
+    /in/bin/ferro-jail /in/bin/ferro-program-props /in/bin/ferro-snip /in/bin/ferro-info /in/bin/ferro-settings /in/bin/ferro-notifications /in/bin/ferro-clipboard /in/bin/ferro-flyout /in/bin/ferro-backup /in/bin/ferro-automount /in/bin/ferro-updates /in/bin/ferro-programs /in/bin/ferro-drives /in/bin/ferro-share /in/bin/ferro-shared /in/bin/ferro-xgate /in/bin/ferro-echo $R/usr/local/bin/ || fail "our programs"
 install -m 755 /in/heavy/ferro-install /in/heavy/ferro-heavy /in/heavy/ferro-terminal /in/heavy/ferro-torbrowser /in/heavy/ferro-inhibit /in/heavy/ferro-vm /in/heavy/ferro-uninstall \
     /in/heavy/ferro-installer /in/heavy/ferro-video /in/heavy/ferro-update /in/heavy/ferro-wisp-update /in/heavy/ferro-folio-update /in/heavy/ferro-leaflet-update /in/heavy/ferro-gpu /in/heavy/ferro-audio /in/heavy/ferro-quiet $R/usr/local/bin/ || fail "tools"
 # pkexec through sudo and the Run as administrator box (see ferro-pkexec):
@@ -79,7 +79,7 @@ mkdir -p $R/usr/local/share/ferro/sounds
 install -m 644 /in/heavy/sounds/*.wav $R/usr/local/share/ferro/sounds/ || fail "sounds"
 mkdir -p $R/usr/local/sbin
 install -m 755 /in/heavy/ferro-tor /in/heavy/ferro-portal /in/heavy/ferro-restore /in/heavy/ferro-switch-hardware /in/heavy/ferro-vpn /in/heavy/ferro-vm-vpn-killswitch \
-    /in/heavy/ferro-endtask /in/heavy/ferro-usb-lock /in/heavy/ferro-drive /in/heavy/ferro-update-hold /in/heavy/ferro-trim /in/heavy/ferro-bootcheck /in/heavy/ferro-boot-password /in/heavy/ferro-mem-encrypt $R/usr/local/sbin/ || fail "ferro-tor"
+    /in/heavy/ferro-endtask /in/heavy/ferro-usb-lock /in/heavy/ferro-drive /in/heavy/ferro-update-hold /in/heavy/ferro-trim /in/heavy/ferro-bootcheck /in/heavy/ferro-boot-password /in/heavy/ferro-mem-encrypt /in/heavy/ferro-shared-gate $R/usr/local/sbin/ || fail "ferro-tor"
 # Encrypted extra drives that open at startup are mounted under here.
 mkdir -p $R/Drives
 # Properties > Restricted's root half: run with sudo, the password asked.
@@ -307,6 +307,11 @@ fi
 # USB sticks and SD cards appear when plugged in.
 if command -v ferro-automount >/dev/null 2>&1; then
     ferro-automount &
+fi
+# The Shared Drive: folders shared between your own paired PCs (it waits
+# quietly until something is shared or paired).
+if command -v ferro-shared >/dev/null 2>&1; then
+    ferro-shared run >/dev/null 2>&1 &
 fi
 # Sound out of the speakers that are plugged in (or those chosen in Volume
 # Control), not the first sound card found.

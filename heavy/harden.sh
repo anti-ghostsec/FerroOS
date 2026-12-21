@@ -172,6 +172,11 @@ cat >/etc/nftables.conf <<'EOF'
 flush ruleset
 
 table inet filter {
+    # The Shared Drive's home network interface: empty until ferro-shared-gate
+    # opens it, at home.
+    set shared_if {
+        type ifname
+    }
     chain input {
         type filter hook input priority filter; policy drop;
         ct state established,related accept
@@ -183,6 +188,9 @@ table inet filter {
         udp dport 546 ip6 saddr fe80::/10 accept
         # DHCPv4 client: accept DHCP offers and ACKs from local router/gateway
         udp sport 67 udp dport 68 accept
+        # The Shared Drive: paired PCs on the home network, its two ports only.
+        iifname @shared_if ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta l4proto { tcp, udp } th dport { 47310, 47311 } accept
+        iifname @shared_if ip saddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } udp sport { 47310, 47311 } accept
     }
     chain forward {
         type filter hook forward priority filter; policy drop;
@@ -199,6 +207,9 @@ printf '[Service]\nExecStartPost=-/usr/local/sbin/ferro-tor reapply\nExecReload=
 # The same for the VPN's kill switch (ferro-vpn).
 printf '[Service]\nExecStartPost=-/usr/local/sbin/ferro-vpn reapply\nExecReload=-/usr/local/sbin/ferro-vpn reapply\nExecStopPost=-/usr/local/sbin/ferro-vpn reapply\n' \
     >/etc/systemd/system/nftables.service.d/61-ferro-vpn.conf
+# And the Shared Drive's home network, if it was open (ferro-shared-gate).
+printf '[Service]\nExecStartPost=-/usr/local/sbin/ferro-shared-gate reapply\nExecReload=-/usr/local/sbin/ferro-shared-gate reapply\n' \
+    >/etc/systemd/system/nftables.service.d/62-ferro-shared.conf
 
 # ---- Network privacy: a new random MAC address for every connection, wired
 # and Wi-Fi, and while scanning; no hostname sent to the network; temporary
@@ -648,6 +659,12 @@ chmod 644 /etc/systemd/system/nftables.service.d/62-ferro-switches.conf
 # doesn't keep a key for. Encrypting, remembering and forgetting ask.
 echo '%sudo ALL=(root) NOPASSWD: /usr/local/sbin/ferro-drive open *' >/etc/sudoers.d/60-ferro-drives
 chmod 0440 /etc/sudoers.d/60-ferro-drives
+# The Shared Drive lets itself through the firewall on the home network,
+# and only there (ferro-shared-gate checks the interface is a real one).
+# sudo records nothing of it: not in the journal, not as a session.
+printf '%s\n' 'Defaults!/usr/local/sbin/ferro-shared-gate !syslog, !pam_session' \
+    '%sudo ALL=(root) NOPASSWD: /usr/local/sbin/ferro-shared-gate open *, /usr/local/sbin/ferro-shared-gate close' >/etc/sudoers.d/60-ferro-shared
+chmod 0440 /etc/sudoers.d/60-ferro-shared
 
 # The VPN switch: on, and its kill switch on. Off, the kill switch off and
 # a new config (import) ask for the password. import takes the config on

@@ -249,6 +249,14 @@ vpn_dns_off() {
     systemctl reload-or-restart systemd-resolved 2>/dev/null || true
 }
 
+# The Shared Drive's home network interface (ferro-shared-gate), if open.
+shared_if_elements() {
+    [ -s /run/ferro/shared-if ] || return 0
+    i=$(head -n 1 /run/ferro/shared-if)
+    case "$i" in '' | *[!A-Za-z0-9_.-]*) return 0 ;; esac
+    printf 'elements = { "%s" }' "$i"
+}
+
 # The rules: SERVERS ("address port" lines) may be reached directly, all
 # else only through wg0.
 killswitch_on() { # killswitch_on SERVERS
@@ -278,6 +286,10 @@ table inet ferro_vpn {
         type ipv6_addr . inet_service
         $s6
     }
+    set shared_if {
+        type ifname
+        $(shared_if_elements)
+    }
     chain filter_out {
         type filter hook output priority filter; policy drop;
         oifname "lo" accept
@@ -289,6 +301,10 @@ table inet ferro_vpn {
         udp sport 68 udp dport 67 accept
         udp sport 546 udp dport 547 accept
         icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
+        # The Shared Drive: to and from the paired PCs on the home network,
+        # its two ports only (ferro-shared-gate fills shared_if at home).
+        oifname @shared_if ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta l4proto { tcp, udp } th dport { 47310, 47311 } accept
+        oifname @shared_if ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta l4proto { tcp, udp } th sport { 47310, 47311 } accept
         meta l4proto tcp reject with tcp reset
         reject
     }

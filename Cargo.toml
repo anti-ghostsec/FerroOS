@@ -50,6 +50,7 @@ members = [
     "crates/ferro-updates",
     "crates/ferro-drives",
     "crates/ferro-share",
+    "crates/ferro-shared",
     "crates/ferro-xgate",
     "crates/ferro-echo",
     "xtask",

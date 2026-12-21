@@ -296,6 +296,19 @@ fn other_mounts(known: &[PathBuf]) -> Vec<(String, PathBuf)> {
     found
 }
 
+/// The Shared Drive (ferro-shared), if it's there: folders shared between
+/// the PCs paired with this one, from the kernel's list of mounts.
+fn shared_drive(mounts: &str) -> Option<PathBuf> {
+    mounts.lines().find_map(|line| {
+        let mut f = line.split_whitespace();
+        let (Some(dev), Some(mnt), Some(fstype)) = (f.next(), f.next(), f.next()) else { return None };
+        // Mounted through fusermount3 it's "fuse.ferro-shared"; mounted
+        // directly (as root) just "fuse", with its name as the source.
+        let ours = fstype == "fuse.ferro-shared" || (dev == "ferro-shared" && fstype.starts_with("fuse"));
+        ours.then(|| PathBuf::from(unescape(&mnt.replace("\\040", " "))))
+    })
+}
+
 /// Where ferro-automount mounts phones (File transfer, over USB).
 pub fn phones_root() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(|run| PathBuf::from(run).join("Phones"))
@@ -347,8 +360,14 @@ pub fn detect_drives() -> Vec<DetectedDrive> {
         let Some(letter) = letters.next() else { break };
         drives.push(DetectedDrive { letter, label, path, icon: icons::DRIVE, erasable: None });
     }
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    if let Some(path) = shared_drive(&mounts) {
+        if let Some(letter) = letters.next() {
+            drives.push(DetectedDrive { letter, label: "Shared Drive".to_string(), path, icon: icons::NETWORK, erasable: None });
+        }
+    }
     if let Some(root) = phones_root() {
-        for (label, path) in phone_mounts(&fs::read_to_string("/proc/mounts").unwrap_or_default(), &root) {
+        for (label, path) in phone_mounts(&mounts, &root) {
             let Some(letter) = letters.next() else { break };
             drives.push(DetectedDrive { letter, label, path, icon: icons::PHONE, erasable: None });
         }
@@ -387,6 +406,15 @@ NAME="/dev/mapper/ferro-1" PKNAME="/dev/sda1" TYPE="crypt" FSTYPE="ext4" PARTTYP
         assert_eq!(found, ["/media/veracrypt1", "/media/veracrypt2", "/Drives/server"]);
         assert_eq!(label_for(&blocks[0], false), "VeraCrypt Volume 1G");
         assert_eq!(label_for(&blocks[3], false), "Backup 1T");
+    }
+
+    #[test]
+    fn the_shared_drive_is_a_drive() {
+        let mounts = "ferro-shared /run/user/1000/Shared\\040Drive fuse.ferro-shared rw,nosuid,nodev,noexec 0 0\nproc /proc proc rw 0 0\n";
+        assert_eq!(shared_drive(mounts), Some(PathBuf::from("/run/user/1000/Shared Drive")));
+        assert_eq!(shared_drive("proc /proc proc rw 0 0\n"), None);
+        assert_eq!(shared_drive("ferro-shared /x fuse rw,nosuid 0 0\n"), Some(PathBuf::from("/x")));
+        assert_eq!(shared_drive("other /y fuse rw 0 0\n"), None);
     }
 
     #[test]

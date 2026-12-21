@@ -312,6 +312,8 @@ struct ItemProps {
     same_folder: bool,
     /// A folder among them: no Opens with to change.
     any_dir: bool,
+    /// In the Shared Drive: which PC it's really on, and where there.
+    really: Option<String>,
 }
 
 impl ItemProps {
@@ -432,6 +434,7 @@ impl ItemProps {
             count: 1,
             same_folder: true,
             any_dir: is_dir,
+            really: shared_location(path),
         }
     }
 
@@ -475,12 +478,17 @@ impl ItemProps {
             applied: true,
             count: items.len(),
             same_folder: items.iter().all(|i| i.path.parent() == first.path.parent()),
+            really: None,
             any_dir: folders > 0,
         }
     }
 
-    /// Where it is, as shown.
+    /// Where it is, as shown: for something in the Shared Drive, where it
+    /// really is (which PC, and the folder there).
     fn location(&self) -> String {
+        if let Some(r) = &self.really {
+            return r.clone();
+        }
         if !self.same_folder {
             return "Various folders".to_string();
         }
@@ -1808,6 +1816,24 @@ fn run() -> Res<()> {
             _ => {}
         }
     }
+}
+
+/// Where something in the Shared Drive really is, as "On PC: folder"
+/// (ferro-shared keeps it in the `user.ferro.location` attribute); `None`
+/// for anything else.
+fn shared_location(path: &Path) -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut buf = vec![0u8; 8192];
+    // SAFETY: valid C strings, and a buffer of the size given.
+    let n = unsafe { libc::getxattr(c.as_ptr(), c"user.ferro.location".as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+    if n <= 0 {
+        return None;
+    }
+    let v = String::from_utf8_lossy(&buf[..n as usize]).into_owned();
+    let (pc, there) = v.split_once('\n')?;
+    let folder = Path::new(there).parent().map(|p| p.display().to_string()).unwrap_or_else(|| there.to_owned());
+    Some(format!("On {pc}: {folder}"))
 }
 
 #[cfg(test)]

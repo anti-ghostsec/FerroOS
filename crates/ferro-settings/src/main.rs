@@ -4,6 +4,7 @@
 
 mod restore;
 mod security;
+mod shared;
 mod usbkill;
 
 use ferro_gfx::{color, icons, text_width, Bevel, Rect, Surface, GLYPH_H};
@@ -31,7 +32,7 @@ struct Tile {
     command: &'static str,
 }
 
-const TILES: [Tile; 14] = [
+const TILES: [Tile; 15] = [
     Tile { name: "Network & Privacy", about: ["Wi-Fi, VPN, Tor", "Camera, Microphone"], icon: icons::NETWORK, command: "ferro-network" },
     Tile { name: "Appearance & Display", about: ["Wallpaper, Colours", "Screen"], icon: icons::COMPUTER, command: "ferro-appearance" },
     Tile { name: "Sound", about: ["Volume", "Speakers, Headphones"], icon: icons::SPEAKER, command: "ferro-volume" },
@@ -46,6 +47,7 @@ const TILES: [Tile; 14] = [
     Tile { name: "Backup", about: ["Back up to USB", "Automatic backup"], icon: icons::DRIVE, command: "ferro-backup" },
     Tile { name: "System Restore", about: ["Restore points", "Undo an update"], icon: icons::HELP, command: "ferro-settings --restore" },
     Tile { name: "USB Kill", about: ["Power off on USB change", "Allowed devices"], icon: icons::DRIVE, command: "ferro-settings --usbkill" },
+    Tile { name: "Shared Drive", about: ["Folders between your PCs", "Paired PCs"], icon: icons::NETWORK, command: "ferro-settings --shared" },
 ];
 
 fn tile_rect(i: usize) -> Rect {
@@ -135,6 +137,7 @@ fn main() -> Res<()> {
         Some("--security") => return security::run(),
         Some("--restore") => return restore::run(),
         Some("--usbkill") => return usbkill::run(),
+        Some("--shared") => return shared::run(),
         _ => {}
     }
     let (conn, n) = RustConnection::connect(None)?;

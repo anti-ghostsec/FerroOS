@@ -1,0 +1,88 @@
+#!/bin/sh
+# ferro-shared-gate: lets the Shared Drive (ferro-shared) through the
+# firewall, the VPN's kill switch and Tor mode, on the home network only.
+#
+#   ferro-shared-gate open IFACE    the home network is on IFACE
+#   ferro-shared-gate close         not at home (or the drive is off)
+#   ferro-shared-gate status
+#   ferro-shared-gate reapply       after the firewall was loaded again
+#
+# What gets through, and nothing else: Shared Drive's two ports (47310 for
+# the drive and for finding paired PCs, 47311 for pairing, which only
+# answers while a code is shown), to and from the home network's private
+# addresses (10/8, 172.16/12, 192.168/16, 169.254/16), on IFACE. Everything
+# for the internet still goes through the VPN or Tor or nowhere, and if the
+# VPN drops, the internet stays blocked. Who may talk over it is decided by
+# ferro-shared itself: only paired PCs, proving the key they were paired
+# with.
+#
+# Each table (the firewall's own, ferro-vpn's, ferro-tor's) has a set,
+# shared_if, of the interfaces let through; this fills or empties it. The
+# interface is also kept in /run/ferro/shared-if (in memory: gone at the
+# next start), so ferro-vpn and ferro-tor put it back when they make their
+# tables again. Run as root (sudo, without a password: harden.sh).
+
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+FILE=/run/ferro/shared-if
+
+usage() {
+    echo "usage: ferro-shared-gate open IFACE | close | reapply | status" >&2
+    exit 2
+}
+
+[ "$(id -u)" = 0 ] || { echo "ferro-shared-gate: run as root" >&2; exit 1; }
+
+# The tables that may have the set: the firewall's, and the VPN's and Tor's
+# while they're on.
+tables() {
+    for t in filter ferro_vpn ferro_tor; do
+        nft list set inet "$t" shared_if >/dev/null 2>&1 && echo "$t"
+    done
+    return 0
+}
+
+flush_all() {
+    for t in $(tables); do
+        nft flush set inet "$t" shared_if
+    done
+}
+
+case "${1:-}" in
+open)
+    [ $# -eq 2 ] || usage
+    iface=$2
+    # A real interface's name, and not a tunnel's: never the VPN's or
+    # Tor's way out, never a virtual machine's bridge.
+    case "$iface" in
+    '' | *[!A-Za-z0-9_.-]* | lo | wg* | tun* | tap* | ppp* | virbr* | docker* | veth* | br-*)
+        echo "ferro-shared-gate: $iface isn't a home network's interface" >&2
+        exit 1
+        ;;
+    esac
+    [ ${#iface} -le 15 ] && [ -e "/sys/class/net/$iface" ] || { echo "ferro-shared-gate: no interface $iface" >&2; exit 1; }
+    flush_all
+    for t in $(tables); do
+        nft add element inet "$t" shared_if "{ \"$iface\" }"
+    done
+    mkdir -p /run/ferro
+    printf '%s\n' "$iface" >"$FILE.new" && chmod 644 "$FILE.new" && mv -f "$FILE.new" "$FILE"
+    ;;
+close)
+    [ $# -eq 1 ] || usage
+    flush_all
+    rm -f "$FILE"
+    ;;
+reapply)
+    [ -s "$FILE" ] || exit 0
+    iface=$(head -n 1 "$FILE")
+    case "$iface" in '' | *[!A-Za-z0-9_.-]*) exit 0 ;; esac
+    for t in $(tables); do
+        nft add element inet "$t" shared_if "{ \"$iface\" }" 2>/dev/null || true
+    done
+    ;;
+status)
+    if [ -s "$FILE" ]; then echo "open on $(cat "$FILE")"; else echo closed; fi
+    ;;
+*) usage ;;
+esac

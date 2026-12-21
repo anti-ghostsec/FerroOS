@@ -139,17 +139,31 @@ write_torrc() { # write_torrc <use bridges: 0|1>
     } >"$TORRC.tmp" && chmod 644 "$TORRC.tmp" && mv -f "$TORRC.tmp" "$TORRC"
 }
 
+# The Shared Drive's home network interface (ferro-shared-gate), if open.
+shared_if_elements() {
+    [ -s /run/ferro/shared-if ] || return 0
+    i=$(head -n 1 /run/ferro/shared-if)
+    case "$i" in '' | *[!A-Za-z0-9_.-]*) return 0 ;; esac
+    printf 'elements = { "%s" }' "$i"
+}
+
 firewall_on() {
     nft -f - <<EOF
 table inet ferro_tor
 delete table inet ferro_tor
 table inet ferro_tor {
+    set shared_if {
+        type ifname
+        $(shared_if_elements)
+    }
     chain nat_out {
         type nat hook output priority -100; policy accept;
         meta skuid "debian-tor" return
         ip daddr 127.192.0.0/10 meta l4proto tcp redirect to :$TRANS_PORT
         meta nfproto ipv4 udp dport 53 redirect to :$DNS_PORT
         ip daddr 127.0.0.0/8 return
+        # The Shared Drive's links to paired PCs at home stay at home.
+        oifname @shared_if ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } tcp dport { 47310, 47311 } return
         meta nfproto ipv4 meta l4proto tcp redirect to :$TRANS_PORT
     }
     chain filter_out {
@@ -163,6 +177,10 @@ table inet ferro_tor {
         # still pass it on.
         udp sport 68 udp dport 67 accept
         icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept
+        # The Shared Drive: to and from the paired PCs on the home network,
+        # its two ports only (ferro-shared-gate fills shared_if at home).
+        oifname @shared_if ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta l4proto { tcp, udp } th dport { 47310, 47311 } accept
+        oifname @shared_if ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } meta l4proto { tcp, udp } th sport { 47310, 47311 } accept
         meta l4proto tcp reject with tcp reset
         reject
     }

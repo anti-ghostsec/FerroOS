@@ -318,6 +318,10 @@ pub enum MenuAction {
     PlaceProperties,
     /// A folder's right-click menu: onto the places down the left.
     AddToSide,
+    /// A folder's right-click menu: shared on the Shared Drive (ferro-shared),
+    /// or not any more.
+    ShareOnDrive,
+    StopSharing,
     DriveRename,
     DriveFormat,
     /// Opens a menu beside: New (SUB_NEW), View (SUB_VIEW), Sort by

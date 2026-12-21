@@ -15,6 +15,7 @@ mod added;
 mod drives;
 mod ops;
 mod search;
+mod shared;
 mod view;
 
 use ferro_gfx::{Rect, Surface};
@@ -1384,8 +1385,15 @@ impl Window {
                         // One folder: onto the places down the left, if not there yet.
                         if is_folder && self.selected_set.len() <= 1 {
                             let path = self.entries.get(i).map(|e| self.dir.join(&e.real));
-                            if path.is_some_and(|p| !self.places.iter().any(|pl| pl.path == p)) {
+                            if path.as_ref().is_some_and(|p| !self.places.iter().any(|pl| pl.path == *p)) {
                                 items.push(("Add to the side", MenuAction::AddToSide));
+                            }
+                            if let Some(p) = path.as_ref().filter(|_| shared::installed()) {
+                                if shared::name_of(p).is_some() {
+                                    items.push(("Stop sharing", MenuAction::StopSharing));
+                                } else if !shared::in_drive(p) {
+                                    items.push(("Share on Shared Drive", MenuAction::ShareOnDrive));
+                                }
                             }
                         }
                         // Comic books, if turned on (View): a folder's
@@ -2131,6 +2139,17 @@ impl Window {
                 let Some(path) = self.selected_path() else { return Ok(()) };
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 return self.change_side(|list| added::with(list, &path), format!("'{name}' is on the side now."));
+            }
+            MenuAction::ShareOnDrive | MenuAction::StopSharing => {
+                let Some(path) = self.selected_path() else { return Ok(()) };
+                let r = if action == MenuAction::ShareOnDrive { shared::share(&path) } else { shared::stop(&path) };
+                match r {
+                    Ok(done) => {
+                        self.status = done;
+                        return self.paint();
+                    }
+                    Err(why) => return self.tell(why),
+                }
             }
             MenuAction::DriveRename | MenuAction::DriveFormat => {
                 let Some((_, name, Some(drive))) = self.side_menu.take() else { return Ok(()) };

@@ -1,0 +1,20 @@
+[package]
+name = "ferro-shared"
+description = "FerroOS Heavy's Shared Drive: folders shared between your own paired PCs, shown together as one drive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+ferro-sandbox.workspace = true
+# The same rustls and ML-KEM ferro-net uses: keys agreed with X25519 and
+# ML-KEM-768 together.
+rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std"] }
+ring = "0.17"
+ml-kem = { version = "0.3", default-features = false }
+# Pairing by a code typed on the other PC (a password-authenticated key
+# exchange: watching the network doesn't help guess the code).
+spake2 = "0.3"
+# The drive: a FUSE file system, without libfuse (fusermount3 mounts it).
+fuser = { version = "0.15", default-features = false }
