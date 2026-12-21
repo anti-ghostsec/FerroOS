@@ -76,8 +76,7 @@ impl Fft {
     pub fn run(&self, x: &mut [C], inverse: bool) {
         let n = self.n;
         assert_eq!(x.len(), n);
-        for i in 0..n {
-            let j = self.rev[i];
+        for (i, &j) in self.rev.iter().enumerate() {
             if i < j {
                 x.swap(i, j);
             }
@@ -182,16 +181,16 @@ impl Canceller {
         assert!(mic.len() == BLOCK && reference.len() == BLOCK && out.len() == BLOCK);
         // The reference's newest spectrum: the last two blocks.
         let mut x = self.xs.pop().expect("partitions");
-        for k in 0..N {
-            self.xpow[k] -= x[k].norm();
+        for (p, v) in self.xpow.iter_mut().zip(&x) {
+            *p -= v.norm();
         }
         for i in 0..BLOCK {
             x[i] = C { re: self.last[i], im: 0.0 };
             x[BLOCK + i] = C { re: reference[i], im: 0.0 };
         }
         self.fft.run(&mut x, false);
-        for k in 0..N {
-            self.xpow[k] = (self.xpow[k] + x[k].norm()).max(0.0);
+        for (p, v) in self.xpow.iter_mut().zip(&x) {
+            *p = (*p + v.norm()).max(0.0);
         }
         self.xs.insert(0, x);
         self.last.copy_from_slice(reference);
@@ -247,8 +246,8 @@ impl Canceller {
                     *v = C { re: v.re * inv, im: 0.0 };
                 }
                 self.fft.run(&mut g, false);
-                for k in 0..N {
-                    self.w[p][k] = self.w[p][k].add(g[k].scale(mu));
+                for (w, v) in self.w[p].iter_mut().zip(&g) {
+                    *w = w.add(v.scale(mu));
                 }
             }
         }
@@ -420,9 +419,9 @@ impl Decimator {
 
     /// Interleaved stereo frames in, mono samples onto `out`.
     pub fn push(&mut self, stereo: &[f32], out: &mut Vec<f32>) {
-        for f in stereo.chunks_exact(2) {
+        for &[l, r] in stereo.as_chunks::<2>().0 {
             self.hist.rotate_left(1);
-            *self.hist.last_mut().expect("taps") = 0.5 * (f[0] + f[1]);
+            *self.hist.last_mut().expect("taps") = 0.5 * (l + r);
             self.phase += 1;
             if self.phase == 3 {
                 self.phase = 0;

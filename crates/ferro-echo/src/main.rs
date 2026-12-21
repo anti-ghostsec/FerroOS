@@ -92,7 +92,7 @@ fn spawn(cmd: &str, args: &[&str], out: bool) -> Option<Child> {
 }
 
 fn samples(bytes: &[u8], out: &mut Vec<f32>) {
-    out.extend(bytes.chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0));
+    out.extend(bytes.as_chunks::<2>().0.iter().map(|&b| f32::from(i16::from_le_bytes(b)) / 32768.0));
 }
 
 /// Where in the filter the echo is kept (40 ms in): room before it for
@@ -289,8 +289,8 @@ fn session() {
                 (dm, dr, dout, dn, dwaits) = (0.0, 0.0, 0.0, 0, 0);
             }
         }
-        for (b, v) in pcm.chunks_exact_mut(2).zip(&o) {
-            b.copy_from_slice(&((v * 32767.0).round() as i16).to_le_bytes());
+        for (b, v) in pcm.as_chunks_mut::<2>().0.iter_mut().zip(&o) {
+            *b = ((v * 32767.0).round() as i16).to_le_bytes();
         }
         if to.write_all(&pcm).is_err() {
             break;

@@ -47,7 +47,7 @@ fn db(a: f32, b: f32) -> f32 {
 
 fn run(c: &mut Canceller, mic: &[f32], reference: &[f32]) -> Vec<f32> {
     let mut out = vec![0.0; mic.len()];
-    for ((m, r), o) in mic.chunks_exact(BLOCK).zip(reference.chunks_exact(BLOCK)).zip(out.chunks_exact_mut(BLOCK)) {
+    for ((m, r), o) in mic.as_chunks::<BLOCK>().0.iter().zip(reference.as_chunks::<BLOCK>().0).zip(out.as_chunks_mut::<BLOCK>().0) {
         c.process(m, r, o);
     }
     out

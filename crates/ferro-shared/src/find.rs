@@ -89,7 +89,7 @@ impl Finder {
         let (kind, rest) = buf[..n].split_at(4);
         let (nonce, tags) = rest.split_at(NONCE);
         if kind == ASK {
-            for t in tags.chunks_exact(TAG) {
+            for t in tags.as_chunks::<TAG>().0 {
                 if let Some(index) = secrets.iter().position(|s| same(&tag(s, b"find", nonce), t)) {
                     let mut reply = HERE.to_vec();
                     reply.extend_from_slice(nonce);
