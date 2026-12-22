@@ -278,11 +278,23 @@ start A
 await A Movies 40 && AGAIN=back || AGAIN=gone
 check "started again (as at each log on): the same drive, no pairing again" "$AGAIN" back
 
+# ---- Updated while running: each drive starts again as the new version
+# (the old one can't start its parts again from a file that's gone), and
+# a folder shared after that still reaches the other PC.
+cp /usr/local/bin/ferro-shared /tmp/ferro-shared.new && mv -f /tmp/ferro-shared.new /usr/local/bin/ferro-shared
+sleep 5
+check "updated: both drives run the new version" "$(for p in $PID_A $PID_B; do readlink /proc/$p/exe; done | grep -c deleted)" 0
+check "updated: still one drive each" "$(running A)$(running B)" 11
+mkdir -p /tmp/B/files/Later && echo "later" >/tmp/B/files/Later/l.txt
+on B ferro-shared share /tmp/B/files/Later || fail "share Later"
+await A Later 40 && LATER=there || LATER=missing
+check "a folder shared after the update: on the other PC" "$LATER" there
+
 # ---- Nothing written to disk: only the settings and shared folders changed.
 stop A
 stop B
 WROTE=$(find / -xdev -newer /tmp/marker -type f 2>/dev/null |
-    grep -v -e '^/tmp/[ABC]/' -e '^/tmp/pair.out$' -e '^/tmp/[AB].err$' -e '^/run/ferro/shared-if$' -e '^/run/sudo/' -e '^/etc/mtab.fuselock$' -e '^/proc/' -e '^/sys/' | head -20)
+    grep -v -e '^/tmp/[ABC]/' -e '^/tmp/pair.out$' -e '^/tmp/[AB].err$' -e '^/run/ferro/shared-if$' -e '^/run/sudo/' -e '^/etc/mtab.fuselock$' -e '^/usr/local/bin/ferro-shared$' -e '^/proc/' -e '^/sys/' | head -20)
 check "nothing else written" "$WROTE" ""
 check "fusermount's lock file: empty" "$(stat -c %s /etc/mtab.fuselock 2>/dev/null || echo 0)" 0
 check "settings: only these" "$(ls /tmp/A/cfg | tr '\n' ' ')" "homes key name peers shares "

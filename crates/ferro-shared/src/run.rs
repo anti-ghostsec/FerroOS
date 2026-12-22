@@ -53,6 +53,16 @@ pub fn at_home(cfg: &Config) -> bool {
     net::network_id().is_some_and(|id| cfg.homes.contains(&id))
 }
 
+/// The program on disk, if an update put a new one where this one was
+/// started from: the old one goes on running, from a file no longer there,
+/// and can't start its parts (`serve`) again.
+fn replaced() -> Option<PathBuf> {
+    let exe = std::fs::read_link("/proc/self/exe").ok()?;
+    let old = exe.to_str()?.strip_suffix(" (deleted)")?;
+    let new = PathBuf::from(old);
+    new.is_file().then_some(new)
+}
+
 fn start_server() -> io::Result<Child> {
     let exe = std::env::current_exe()?;
     let mut cmd = Command::new(exe);
@@ -316,7 +326,13 @@ pub fn run() -> io::Result<()> {
     let mut gate_iface: Option<String> = None;
     let mut last_status = String::new();
     let mut shown: Vec<(String, String)> = Vec::new();
+    let mut renew = None;
     while !STOP.load(Ordering::Relaxed) {
+        // Updated: the drive starts again, as the new version.
+        if let Some(new) = replaced() {
+            renew = Some(new);
+            break;
+        }
         let cfg = Config::load();
         // Addresses (from older versions, which kept them) change nothing.
         let without_addrs = |c: &Config| {
@@ -406,5 +422,12 @@ pub fn run() -> io::Result<()> {
     drop(session);
     let _ = std::fs::remove_dir(&m);
     let _ = std::fs::remove_file(status_file());
+    if let Some(new) = renew {
+        use std::os::unix::process::CommandExt;
+        // The lock goes with this program (it's closed on exec), for the
+        // new one to take.
+        drop(_lock);
+        return Err(Command::new(new).arg("run").exec());
+    }
     Ok(())
 }
