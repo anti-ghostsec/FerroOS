@@ -90,8 +90,10 @@ networks and only to the home network's own addresses.
 Settings → Shared Drive:
 
 - Folders this PC shares, each with "Others may change", and Stop
-  sharing. Sharing a folder is in its right-click menu in File Explorer
-  (Share on Shared Drive).
+  sharing. "Add a folder..." chooses one to share, starting in the home
+  folder. A folder can also be shared from its right-click menu in File
+  Explorer (Share on Shared Drive), or with the "Shared" tick in its
+  Properties.
 - Paired PCs (name, on or away, Unpair)
 - Home networks (this one: Mark as home / Forget)
 - Turn the Shared Drive off (closes the port, unmounts the drive)

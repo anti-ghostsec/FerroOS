@@ -206,9 +206,9 @@ fn lock() -> Option<std::fs::File> {
 }
 
 /// Starts the drive if it isn't running (it starts at each log on, but not
-/// right after an update, or if it was stopped), and waits for it to have
-/// opened the firewall for the home network: pairing needs that.
-pub fn ensure_running() {
+/// right after an update, or if it was stopped). With `wait`, waits for it
+/// to have opened the firewall for the home network: pairing needs that.
+pub fn ensure_running(wait: bool) {
     match lock() {
         // Not running: let go of the lock for the drive to take.
         Some(l) => drop(l),
@@ -225,7 +225,7 @@ pub fn ensure_running() {
             Ok(())
         });
     }
-    if cmd.spawn().is_err() {
+    if cmd.spawn().is_err() || !wait {
         return;
     }
     // The status is first written once the firewall's been seen to.
@@ -290,7 +290,12 @@ pub fn run() -> io::Result<()> {
         fuser::MountOption::NoAtime,
         fuser::MountOption::DefaultPermissions,
     ];
-    let session = fuser::spawn_mount2(d, &m, &opts)?;
+    // Where FUSE isn't there (no /dev/fuse), this PC can't show the drive,
+    // but it still shares its own folders with the others.
+    let session = fuser::spawn_mount2(d, &m, &opts).ok();
+    if session.is_none() {
+        let _ = std::fs::remove_dir(&m);
+    }
     let mut st = State {
         cfg: Config::default(),
         me: me.clone(),

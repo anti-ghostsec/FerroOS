@@ -95,6 +95,11 @@ fn main() -> ExitCode {
             }
         }
         ["status"] | [] => {
+            // Settings asks this when its Shared Drive page opens: the drive
+            // should be running, if it's on.
+            if !cfg.off && (!cfg.shares.is_empty() || !cfg.peers.is_empty() || !cfg.homes.is_empty()) {
+                run::ensure_running(false);
+            }
             status(&cfg);
             ExitCode::SUCCESS
         }
@@ -130,7 +135,12 @@ fn main() -> ExitCode {
             }
             cfg.shares.push(Shared { name, path, writable: changes });
             match cfg.save() {
-                Ok(()) => ExitCode::SUCCESS,
+                Ok(()) => {
+                    if !cfg.off {
+                        run::ensure_running(false);
+                    }
+                    ExitCode::SUCCESS
+                }
                 Err(e) => fail(e),
             }
         }
@@ -148,7 +158,7 @@ fn main() -> ExitCode {
         ["pair"] if !run::at_home(&cfg) => fail(NOT_HOME),
         ["join", ..] if !run::at_home(&cfg) => fail(NOT_HOME),
         ["pair"] => {
-            run::ensure_running();
+            run::ensure_running(true);
             let me = match store::identity() {
                 Ok(k) => k,
                 Err(e) => return fail(e),
@@ -163,7 +173,7 @@ fn main() -> ExitCode {
         }
         ["join", code, rest @ ..] => {
             let Some(code) = pair::read_code(code) else { return fail("a code is eight digits") };
-            run::ensure_running();
+            run::ensure_running(true);
             let me = match store::identity() {
                 Ok(k) => k,
                 Err(e) => return fail(e),
@@ -218,7 +228,7 @@ fn main() -> ExitCode {
             match cfg.save() {
                 Ok(()) => {
                     if *what == "on" && !cfg.off {
-                        run::ensure_running();
+                        run::ensure_running(true);
                     }
                     ExitCode::SUCCESS
                 }
@@ -230,7 +240,7 @@ fn main() -> ExitCode {
             match cfg.save() {
                 Ok(()) => {
                     if !cfg.off {
-                        run::ensure_running();
+                        run::ensure_running(true);
                     }
                     ExitCode::SUCCESS
                 }

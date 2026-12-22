@@ -79,6 +79,27 @@ const RES_NOTE_Y: i32 = 388;
 /// opened as text (the execute bit).
 const CHECK_RUN: Rect = CHECK_RES;
 const CHECK_RUN_LABEL: Rect = Rect::new(95, 363, 140, 22);
+/// Folders, beside Restricted: shared on the Shared Drive.
+const CHECK_SHR: Rect = Rect::new(215, 368, 13, 13);
+const CHECK_SHR_LABEL: Rect = Rect::new(215, 363, 80, 22);
+const SHARED_TOOL: &str = "/usr/local/bin/ferro-shared";
+
+/// The name a folder is shared by on the Shared Drive, if it is (its
+/// settings' shares file: `ro|rw`, name, folder, a tab between).
+fn shared_name(folder: &Path) -> Option<String> {
+    let base = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    let shares = fs::read_to_string(base.join("ferro/shared/shares")).ok()?;
+    let real = fs::canonicalize(folder).ok()?;
+    shares.lines().find_map(|l| {
+        let f: Vec<&str> = l.splitn(3, '\t').collect();
+        (f.len() == 3 && Path::new(f[2]) == real).then(|| f[1].to_owned())
+    })
+}
+
+/// Inside the Shared Drive itself: not shared again from there.
+fn in_shared_drive(path: &Path) -> bool {
+    env::var_os("XDG_RUNTIME_DIR").is_some_and(|r| path.starts_with(PathBuf::from(r).join("Shared Drive")))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowId {
@@ -314,6 +335,13 @@ struct ItemProps {
     any_dir: bool,
     /// In the Shared Drive: which PC it's really on, and where there.
     really: Option<String>,
+    /// A folder of this PC's own, where the Shared Drive is installed:
+    /// shared on it as ticked, and the name it's shared by now, if it is.
+    can_share: bool,
+    shared: bool,
+    shared_as: Option<String>,
+    /// Why sharing or not sharing it didn't happen, under the box.
+    share_note: Option<String>,
 }
 
 impl ItemProps {
@@ -435,7 +463,12 @@ impl ItemProps {
             same_folder: true,
             any_dir: is_dir,
             really: shared_location(path),
+            can_share: false,
+            shared: false,
+            shared_as: None,
+            share_note: None,
         }
+        .with_sharing()
     }
 
     /// The sheet for several items at once: their sizes added up, what they
@@ -480,6 +513,10 @@ impl ItemProps {
             same_folder: items.iter().all(|i| i.path.parent() == first.path.parent()),
             really: None,
             any_dir: folders > 0,
+            can_share: false,
+            shared: false,
+            shared_as: None,
+            share_note: None,
         }
     }
 
@@ -544,6 +581,34 @@ impl ItemProps {
             said.push_str(&format!(", Program: {}", yes(self.was_program)));
         }
         said
+    }
+
+    /// Whether it can be shared on the Shared Drive, and whether it is.
+    fn with_sharing(mut self) -> Self {
+        self.can_share = self.is_dir && self.really.is_none() && Path::new(SHARED_TOOL).exists() && !in_shared_drive(&self.path);
+        self.shared_as = if self.can_share { shared_name(&self.path) } else { None };
+        self.shared = self.shared_as.is_some();
+        self
+    }
+
+    /// Shares the folder on the Shared Drive, or stops, as ticked. False if
+    /// it didn't happen.
+    fn change_sharing(&mut self) -> bool {
+        let path = self.path.display().to_string();
+        let args: Vec<&str> = match (&self.shared_as, self.shared) {
+            (None, true) => vec!["share", &path],
+            (Some(name), false) => vec!["unshare", name],
+            _ => return true,
+        };
+        let out = std::process::Command::new(SHARED_TOOL).args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).output();
+        self.share_note = match out {
+            Ok(o) if o.status.success() => None,
+            Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().trim_start_matches("ferro-shared: ").to_owned()),
+            Err(e) => Some(e.to_string()),
+        };
+        self.shared_as = shared_name(&self.path);
+        self.shared = self.shared_as.is_some();
+        self.share_note.is_none()
     }
 
     /// Restricts or frees the folder as ticked (asking for the password),
@@ -618,6 +683,10 @@ impl ItemProps {
         // Restricted last: what it was, read-only and all, is what unticking gives back.
         if self.is_dir && !self.was_restricted && self.restricted {
             done &= self.change_restriction();
+        }
+
+        if self.can_share && self.shared != self.shared_as.is_some() {
+            done &= self.change_sharing();
         }
 
         if !self.is_dir {
@@ -944,13 +1013,28 @@ fn draw(s: &mut Surface, v: &ViewState) {
             s.text(CHECK_RES.x + 3, CHECK_RES.y + 1, "v", color::BLACK);
         }
         s.text(CHECK_RES.right() + 6, CHECK_RES.y + 1, "Restricted", color::BLACK);
+        if props.can_share {
+            s.bevel(CHECK_SHR, Bevel::Sunken);
+            s.fill(CHECK_SHR.inset(1), color::WHITE);
+            if props.shared {
+                s.text(CHECK_SHR.x + 3, CHECK_SHR.y + 1, "v", color::BLACK);
+            }
+            s.text(CHECK_SHR.right() + 6, CHECK_SHR.y + 1, "Shared", color::BLACK);
+        }
+        let share_said = match (&props.share_note, props.shared, &props.shared_as) {
+            (Some(why), _, _) => why.clone(),
+            (None, true, None) => "Apply shares it, read-only, with your paired PCs.".to_string(),
+            (None, false, Some(_)) => "Apply stops sharing it on the Shared Drive.".to_string(),
+            (None, true, Some(name)) => format!("Shared on the Shared Drive, as {name}."),
+            (None, false, None) => String::new(),
+        };
         let note = match &props.restrict_note {
             Some(why) => why.clone(),
             None if props.restricted != props.was_restricted => "Apply asks for your password.".to_string(),
             None if props.was_restricted => "Only root can open it: untick to open it again.".to_string(),
-            None => String::new(),
+            None => share_said,
         };
-        let fg = if props.restrict_note.is_some() { color::BLACK } else { color::SHADOW };
+        let fg = if props.restrict_note.is_some() || props.share_note.is_some() { color::BLACK } else { color::SHADOW };
         for (k, line) in ferro_gfx::wrap(&note, ((W - 48) / GLYPH_W) as usize).iter().take(2).enumerate() {
             s.text(26, RES_NOTE_Y + k as i32 * (GLYPH_H + 2), line, fg);
         }
@@ -1551,6 +1635,15 @@ fn run() -> Res<()> {
                         props.restricted = !props.restricted;
                         touched.restricted = true;
                         props.restrict_note = None;
+                        props.applied = false;
+                        selected_row = Some(RowId::Attributes);
+                        select_all_details = false;
+                        repaint(&props, &name_text, name_cursor, name_sel, selected_row, select_all_details, copied_time, None)?;
+                        continue;
+                    }
+                    if props.can_share && CHECK_SHR_LABEL.contains(x, y) {
+                        props.shared = !props.shared;
+                        props.share_note = None;
                         props.applied = false;
                         selected_row = Some(RowId::Attributes);
                         select_all_details = false;

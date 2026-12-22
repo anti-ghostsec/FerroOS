@@ -153,10 +153,6 @@ check "pairing away from home: refused" "$(on A ferro-shared pair >/dev/null 2>&
 on A ferro-shared home on >/dev/null || fail "home A"
 on B ferro-shared home on >/dev/null || fail "home B"
 check "marking home starts the drive" "$(running A)$(running B)" 11
-# As right after an update, before the next log on: not running.
-for p in $(running_pid A) $(running_pid B); do kill "$p"; done
-sleep 2
-check "(stopped)" "$(running A)$(running B)" 00
 mkdir -p /tmp/A/files/Pictures /tmp/A/files/Music /tmp/B/files/Movies/Films /tmp/B/files/Music /tmp/B/files/Inbox /tmp/B/private
 echo "a picture" >/tmp/A/files/Pictures/cat.txt
 echo "A's music" >/tmp/A/files/Music/a.txt
@@ -171,6 +167,11 @@ on B ferro-shared share /tmp/B/files/Movies || fail "share Movies"
 on B ferro-shared share /tmp/B/files/Music || fail "share B's Music"
 on B ferro-shared share /tmp/B/files/Inbox --changes || fail "share Inbox"
 check "settings are private" "$(stat -c %a /tmp/A/cfg)" 700
+check "sharing a folder: still one drive each" "$(running A)$(running B)" 11
+# As right after an update, before the next log on: not running.
+for p in $(running_pid A) $(running_pid B); do kill "$p"; done
+sleep 2
+check "(stopped)" "$(running A)$(running B)" 00
 
 # ---- Pairing, with neither drive running yet (as right after an update,
 # before the next log on), and no address typed: the PC showing the code is

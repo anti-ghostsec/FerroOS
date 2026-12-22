@@ -14,7 +14,13 @@ pub struct Lan {
 
 /// Interfaces that are tunnels, never the home network.
 fn is_tunnel(name: &str) -> bool {
-    ["wg", "tun", "tap", "ppp", "virbr", "docker", "veth", "br-", "lo"].iter().any(|p| name.starts_with(p))
+    if ["wg", "tun", "tap", "ppp", "virbr", "docker", "veth", "br-", "lo"].iter().any(|p| name.starts_with(p)) {
+        return true;
+    }
+    // A VPN can be called anything: a home network's interface is Ethernet
+    // or Wi-Fi (type 1); WireGuard's has none (65534), tun's and ppp's
+    // their own.
+    std::fs::read_to_string(format!("/sys/class/net/{name}/type")).is_ok_and(|t| t.trim() != "1")
 }
 
 /// Addresses a home network may have: private ones only, so nothing is

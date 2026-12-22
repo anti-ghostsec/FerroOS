@@ -25,6 +25,8 @@ const SHARE_ROWS: usize = 6;
 const PC_ROWS: usize = 4;
 const SHARE_LIST: Rect = Rect::new(20, 142, W - 40, ROW_H * SHARE_ROWS as i32 + 4);
 const PC_LIST: Rect = Rect::new(20, 304, W - 40, ROW_H * PC_ROWS as i32 + 4);
+const FOLDER_ROWS: usize = 15;
+const FOLDER_LIST: Rect = Rect::new(20, 106, W - 40, ROW_H * FOLDER_ROWS as i32 + 4);
 const GREEN: u32 = 0x008000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -105,6 +107,7 @@ enum Ctl {
     Share(usize),
     Changes(usize),
     StopSharing,
+    AddFolder,
     Pc(usize),
     Pair,
     Unpair,
@@ -115,6 +118,11 @@ enum Ctl {
     CodeField,
     Join,
     Back,
+    // Choosing a folder to share
+    Up,
+    Folder(usize),
+    Writable,
+    ShareIt,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +131,27 @@ enum Pairing {
     Choose,
     Showing,
     Typing,
+    /// Not pairing: choosing a folder to share.
+    Adding,
+}
+
+/// The folders in `dir` to choose from: not hidden ones, by name.
+fn folders_in(dir: &std::path::Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|n| n.to_lowercase());
+    v
+}
+
+fn folder_row(i: usize) -> Rect {
+    Rect::new(FOLDER_LIST.x + 2, FOLDER_LIST.y + 2 + i as i32 * ROW_H, FOLDER_LIST.w - 4, ROW_H)
 }
 
 fn share_row(i: usize) -> Rect {
@@ -142,18 +171,29 @@ fn controls(p: &Page) -> Vec<(Rect, Ctl)> {
         }
         Pairing::Showing => return vec![back],
         Pairing::Typing => return vec![(Rect::new(40, 120, 200, 22), Ctl::CodeField), (Rect::new(250, 118, 90, 26), Ctl::Join), back],
+        Pairing::Adding => {
+            let mut v = vec![(Rect::new(20, 78, 70, 22), Ctl::Up)];
+            for i in 0..p.folders.len().saturating_sub(p.scroll).min(FOLDER_ROWS) {
+                v.push((folder_row(i), Ctl::Folder(p.scroll + i)));
+            }
+            v.push((Rect::new(20, 392, 260, 18), Ctl::Writable));
+            v.push((Rect::new(300, 388, 170, 26), Ctl::ShareIt));
+            v.push(back);
+            return v;
+        }
     }
     let mut v = vec![
         (Rect::new(24, 44, 300, 18), Ctl::On),
-        (Rect::new(130, 68, 220, 20), Ctl::NameField),
+        (Rect::new(150, 68, 200, 20), Ctl::NameField),
         (Rect::new(360, 67, 90, 22), Ctl::Rename),
         (Rect::new(360, 93, 190, 22), Ctl::Home),
     ];
     for i in 0..p.info.shares.len().min(SHARE_ROWS) {
         let r = share_row(i);
-        v.push((Rect::new(r.right() - 150, r.y, 148, r.h), Ctl::Changes(i)));
-        v.push((Rect::new(r.x, r.y, r.w - 152, r.h), Ctl::Share(i)));
+        v.push((Rect::new(r.right() - 162, r.y, 160, r.h), Ctl::Changes(i)));
+        v.push((Rect::new(r.x, r.y, r.w - 164, r.h), Ctl::Share(i)));
     }
+    v.push((Rect::new(20, 256, 130, 22), Ctl::AddFolder));
     v.push((Rect::new(W - 130, 256, 110, 22), Ctl::StopSharing));
     for i in 0..p.info.pcs.len().min(PC_ROWS) {
         v.push((pc_row(i), Ctl::Pc(i)));
@@ -186,6 +226,13 @@ struct Page {
     code: String,
     child: Option<Child>,
     out: Arc<Mutex<Vec<String>>>,
+    /// Choosing a folder: where, what's in it, which is picked, how far
+    /// down the list is, and whether others may change it.
+    browse: PathBuf,
+    folders: Vec<String>,
+    folder_sel: Option<usize>,
+    scroll: usize,
+    writable: bool,
 }
 
 impl Page {
@@ -203,6 +250,26 @@ impl Page {
             code: String::new(),
             child: None,
             out: Arc::new(Mutex::new(Vec::new())),
+            browse: PathBuf::new(),
+            folders: Vec::new(),
+            folder_sel: None,
+            scroll: 0,
+            writable: false,
+        }
+    }
+
+    fn browse_to(&mut self, dir: PathBuf) {
+        self.folders = folders_in(&dir);
+        self.browse = dir;
+        self.folder_sel = None;
+        self.scroll = 0;
+    }
+
+    /// The folder Share this folder shares: the one picked, or the one open.
+    fn chosen(&self) -> PathBuf {
+        match self.folder_sel.and_then(|i| self.folders.get(i)) {
+            Some(n) => self.browse.join(n),
+            None => self.browse.clone(),
         }
     }
 
@@ -335,6 +402,32 @@ fn draw(s: &mut Surface, p: &Page) {
             ferro_ui::button(s, at(Ctl::Back), if p.child.is_some() { "Cancel" } else { "Back" }, true);
             return draw_said(s, p);
         }
+        Pairing::Adding => {
+            s.text_bold(20, 44, "Choose a folder to share", color::BLACK);
+            s.text(20, 60, &ellipsize(&p.browse.display().to_string(), ((W - 40) / GLYPH_W) as usize), color::BLACK);
+            ferro_ui::button(s, at(Ctl::Up), "Up", p.browse.parent().is_some());
+            s.text(100, 84, "Click a folder to pick it, click it again to open it.", color::SHADOW);
+            s.fill(FOLDER_LIST, color::WHITE);
+            s.bevel(FOLDER_LIST, Bevel::Sunken);
+            if p.folders.is_empty() {
+                s.text(28, FOLDER_LIST.y + 6, "No folders in here.", color::SHADOW);
+            }
+            for (i, name) in p.folders.iter().skip(p.scroll).take(FOLDER_ROWS).enumerate() {
+                let r = folder_row(i);
+                let y = r.y + (r.h - GLYPH_H) / 2;
+                let label = ellipsize(name, ((r.w - 8) / GLYPH_W) as usize);
+                if p.folder_sel == Some(p.scroll + i) {
+                    s.fill(r, color::NAVY);
+                    s.text(r.x + 4, y, &label, color::WHITE);
+                } else {
+                    s.text(r.x + 4, y, &label, color::BLACK);
+                }
+            }
+            checkbox(s, at(Ctl::Writable), "Others may change what's in it", p.writable);
+            ferro_ui::default_button(s, at(Ctl::ShareIt), "Share this folder", true);
+            ferro_ui::button(s, at(Ctl::Back), "Back", true);
+            return draw_said(s, p);
+        }
         Pairing::No => {}
     }
     checkbox(s, at(Ctl::On), "Turn on the Shared Drive", p.info.on);
@@ -343,9 +436,9 @@ fn draw(s: &mut Surface, p: &Page) {
     ferro_ui::button(s, at(Ctl::Rename), "Rename", p.name.trim() != p.info.name && !p.name.trim().is_empty());
     s.text(24, 98, "This network:", color::BLACK);
     if p.info.home {
-        s.text_bold(130, 98, "Home", GREEN);
+        s.text_bold(150, 98, "Home", GREEN);
     } else {
-        s.text_bold(130, 98, "Not home: nothing shared here", color::RED);
+        s.text_bold(150, 98, "Not home: off here", color::RED);
     }
     ferro_ui::button(s, at(Ctl::Home), if p.info.home { "It isn't home" } else { "Mark this network as home" }, true);
 
@@ -358,17 +451,18 @@ fn draw(s: &mut Surface, p: &Page) {
     for (i, sh) in p.info.shares.iter().take(SHARE_ROWS).enumerate() {
         let r = share_row(i);
         let y = r.y + (r.h - GLYPH_H) / 2;
-        let room = ((r.w - 160) / GLYPH_W) as usize;
+        let room = ((r.w - 172) / GLYPH_W) as usize;
         let label = ellipsize(&format!("{}  ({})", sh.name, sh.path), room);
         if p.share_sel == Some(i) {
-            s.fill(Rect::new(r.x, r.y, r.w - 152, r.h), color::NAVY);
+            s.fill(Rect::new(r.x, r.y, r.w - 164, r.h), color::NAVY);
             s.text(r.x + 4, y, &label, color::WHITE);
         } else {
             s.text(r.x + 4, y, &label, color::BLACK);
         }
         checkbox(s, at(Ctl::Changes(i)), "Others may change", sh.writable);
     }
-    s.text(20, 262, "To share a folder: right-click it in File Explorer, Share on Shared Drive.", color::SHADOW);
+    ferro_ui::button(s, at(Ctl::AddFolder), "Add a folder...", true);
+    s.text(160, 262, "Or: right-click it in File Explorer", color::SHADOW);
     ferro_ui::button(s, at(Ctl::StopSharing), "Stop sharing", p.share_sel.is_some());
 
     s.group_box(Rect::new(10, 288, W - 20, 128), "Paired PCs");
@@ -438,6 +532,44 @@ fn click(p: &mut Page, c: Ctl) -> bool {
             p.share_sel = None;
             let r = ask(&["unshare", &sh.name]);
             p.result(r, &format!("{} isn't shared any more (the folder itself is as it was).", sh.name));
+        }
+        Ctl::AddFolder => {
+            p.said.clear();
+            p.writable = false;
+            p.pairing = Pairing::Adding;
+            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+            p.browse_to(home);
+        }
+        Ctl::Up => {
+            if let Some(up) = p.browse.parent().map(PathBuf::from) {
+                p.browse_to(up);
+            }
+        }
+        Ctl::Folder(i) if p.folder_sel == Some(i) => {
+            let Some(n) = p.folders.get(i).cloned() else { return false };
+            let d = p.browse.join(n);
+            p.browse_to(d);
+        }
+        Ctl::Folder(i) => p.folder_sel = Some(i),
+        Ctl::Writable => p.writable = !p.writable,
+        Ctl::ShareIt => {
+            let folder = p.chosen();
+            let f = folder.display().to_string();
+            let mut args = vec!["share", f.as_str()];
+            if p.writable {
+                args.push("--changes");
+            }
+            let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            match ask(&args) {
+                None => {
+                    p.pairing = Pairing::No;
+                    p.result(None, &format!("{name} is shared: your paired PCs see it in their Shared Drive."));
+                }
+                Some(e) => {
+                    p.said = e;
+                    p.bad = true;
+                }
+            }
         }
         Ctl::Pc(i) => p.pc_sel = Some(i),
         Ctl::Pair if p.info.on => {
@@ -565,6 +697,12 @@ pub fn run() -> Res<()> {
                 paint(&page)?;
             }
             Event::ClientMessage(cm) if cm.data.as_data32()[0] == wm_delete => break,
+            // The wheel, over the folders being chosen from.
+            Event::ButtonPress(b) if (b.detail == 4 || b.detail == 5) && page.pairing == Pairing::Adding => {
+                let most = page.folders.len().saturating_sub(FOLDER_ROWS);
+                page.scroll = if b.detail == 4 { page.scroll.saturating_sub(3) } else { (page.scroll + 3).min(most) };
+                paint(&page)?;
+            }
             Event::ButtonPress(b) if b.detail == 1 => {
                 let (x, y) = (i32::from(b.event_x), i32::from(b.event_y));
                 let Some(c) = controls(&page).into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, c)| c) else { continue };
@@ -611,7 +749,8 @@ mod tests {
         let mut p = Page::new();
         p.info.shares = (0..10).map(|i| Shared { name: format!("s{i}"), path: "/x".into(), writable: false }).collect();
         p.info.pcs = (0..10).map(|i| (format!("pc{i}"), false)).collect();
-        for pairing in [Pairing::No, Pairing::Choose, Pairing::Showing, Pairing::Typing] {
+        p.folders = (0..40).map(|i| format!("f{i}")).collect();
+        for pairing in [Pairing::No, Pairing::Choose, Pairing::Showing, Pairing::Typing, Pairing::Adding] {
             p.pairing = pairing;
             let c = controls(&p);
             for (i, (a, _)) in c.iter().enumerate() {
