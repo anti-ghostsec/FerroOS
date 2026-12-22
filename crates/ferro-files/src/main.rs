@@ -962,8 +962,8 @@ impl Window {
         }
         let side = view::side_rect(self.w, self.h);
         for (i, p) in self.places.iter().enumerate() {
-            let r = view::side_row(self.w, self.h, i);
-            if side.w > 0 && r.bottom() <= side.bottom() {
+            let r = view::side_row(self.w, self.h, self.places.len(), i);
+            if side.w > 0 && r.y >= side.y && r.bottom() <= side.bottom() {
                 add(r, &p.path);
             }
         }
@@ -1292,6 +1292,10 @@ impl Window {
             // Ctrl and the wheel: bigger or smaller icons.
             4 if ctrl => return self.set_icon_size(view::icon_size() + 1),
             5 if ctrl => return self.set_icon_size(view::icon_size().saturating_sub(1)),
+            // The wheel over the places down the left: those scrolled.
+            4 | 5 if view::side_rect(self.w, self.h).contains(px, py) => {
+                view::scroll_side(self.w, self.h, self.places.len(), if e.detail == 4 { -3 } else { 3 });
+            }
             // The wheel (dragging too: to a folder further up or down).
             4 => {
                 self.scroll = self.scroll.saturating_sub(3);

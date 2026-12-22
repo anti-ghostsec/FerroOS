@@ -291,7 +291,9 @@ fn other_mounts(mounts: &str, known: &[PathBuf]) -> Vec<(String, PathBuf)> {
         // A disk's or volume's (ntfs-3g and exFAT through FUSE are fuseblk).
         let volume = dev.starts_with("/dev/") && fstype != "squashfs";
         let path = PathBuf::from(&mnt);
-        let under = mnt.starts_with("/media/") || mnt.starts_with("/mnt/") || mnt.starts_with("/run/media/");
+        // VeraCrypt's volumes wherever they were mounted (it lets you choose).
+        let veracrypt = dev.starts_with("/dev/mapper/veracrypt") && !is_system_mount(&mnt);
+        let under = mnt.starts_with("/media/") || mnt.starts_with("/mnt/") || mnt.starts_with("/run/media/") || veracrypt;
         if (shared || volume) && under && !known.contains(&path) && !found.iter().any(|(_, p)| *p == path) {
             let fallback = if shared { "Network Drive" } else { "Local Disk" };
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(fallback).to_owned();
@@ -545,9 +547,11 @@ NAME="/dev/sdc1" PKNAME="/dev/sdc" TYPE="part" FSTYPE="vfat" PARTTYPE="0xc" LABE
 /dev/loop4 /mnt/app squashfs ro 0 0\n\
 //nas/films /mnt/films cifs rw 0 0\n\
 /dev/mapper/ferro-system / ext4 rw 0 0\n\
-tmpfs /media/a/ram tmpfs rw 0 0\n";
+tmpfs /media/a/ram tmpfs rw 0 0\n\
+/dev/mapper/veracrypt3 /home/a/Secret ext4 rw 0 0\n\
+veracrypt /tmp/.veracrypt_aux_mnt3 fuse.veracrypt rw 0 0\n";
         let found = other_mounts(mounts, &[PathBuf::from("/media/a/Known")]);
         let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["ver", "USB STICK", "films"]);
+        assert_eq!(names, ["ver", "USB STICK", "films", "Secret"]);
     }
 }

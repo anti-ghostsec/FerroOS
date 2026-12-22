@@ -47,20 +47,45 @@ pub fn side_rect(w: i32, h: i32) -> Rect {
     Rect::new(2, TOOLBAR_H, (side_w(w) - 4).max(0), (h - TOOLBAR_H - STATUS_H).max(0))
 }
 
+thread_local! {
+    // How far down the places are scrolled (the wheel over them).
+    static SIDE_SCROLL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many places there's room for down the left.
+fn side_fits(w: i32, h: i32) -> usize {
+    ((side_rect(w, h).h - 6).max(0) / SIDE_ROW_H) as usize
+}
+
+/// The first place shown down the left: scrolled no further than there are
+/// places for (fewer, or a taller window, bring it back up).
+fn side_first(w: i32, h: i32, count: usize) -> usize {
+    SIDE_SCROLL.with(std::cell::Cell::get).min(count.saturating_sub(side_fits(w, h)))
+}
+
+/// Scrolls the places down the left by `by` rows (up when negative).
+pub fn scroll_side(w: i32, h: i32, count: usize, by: i32) {
+    let first = side_first(w, h, count) as i32 + by;
+    let most = count.saturating_sub(side_fits(w, h)) as i32;
+    SIDE_SCROLL.with(|s| s.set(first.clamp(0, most) as usize));
+}
+
 /// Which place is at `(x, y)`.
 pub fn side_hit(w: i32, h: i32, count: usize, x: i32, y: i32) -> Option<usize> {
     let r = side_rect(w, h);
     if !r.contains(x, y) || y < r.y + 4 {
         return None;
     }
-    let i = ((y - r.y - 4) / SIDE_ROW_H) as usize;
-    (i < count).then_some(i)
+    let i = side_first(w, h, count) + ((y - r.y - 4) / SIDE_ROW_H) as usize;
+    (i < count && i < side_first(w, h, count) + side_fits(w, h)).then_some(i)
 }
 
-/// Where place `i` is down the left (whether there's room for it or not).
-pub fn side_row(w: i32, h: i32, i: usize) -> Rect {
+/// Where place `i` (of `count`) is down the left, as scrolled: above or
+/// below the list when there's no room for it.
+pub fn side_row(w: i32, h: i32, count: usize, i: usize) -> Rect {
     let r = side_rect(w, h);
-    Rect::new(r.x + 2, r.y + 4 + i as i32 * SIDE_ROW_H, (r.w - 4).max(0), SIDE_ROW_H)
+    let row = i as i32 - side_first(w, h, count) as i32;
+    Rect::new(r.x + 2, r.y + 4 + row * SIDE_ROW_H, (r.w - 4).max(0), SIDE_ROW_H)
 }
 
 /// The places, `current` (the folder shown) marked.
@@ -71,12 +96,11 @@ pub fn draw_side(s: &mut Surface, w: i32, h: i32, places: &[Place], current: &st
     }
     s.fill(r, color::WHITE);
     s.bevel(r, Bevel::Sunken);
-    let room = ((r.w - 32) / GLYPH_W).max(1) as usize;
-    for (i, p) in places.iter().enumerate() {
-        let y = r.y + 4 + i as i32 * SIDE_ROW_H;
-        if y + SIDE_ROW_H > r.bottom() {
-            break;
-        }
+    let room = ((r.w - 40) / GLYPH_W).max(1) as usize;
+    let first = side_first(w, h, places.len());
+    let fits = side_fits(w, h);
+    for (i, p) in places.iter().enumerate().skip(first).take(fits) {
+        let y = r.y + 4 + (i - first) as i32 * SIDE_ROW_H;
         let here = p.path == current || target == Some(i);
         s.sprite(r.x + 6, y + (SIDE_ROW_H - 16) / 2, p.icon, 1);
         let label = ellipsize(&p.label, room);
@@ -87,6 +111,13 @@ pub fn draw_side(s: &mut Surface, w: i32, h: i32, places: &[Place], current: &st
         } else {
             s.text(lx, ly, &label, color::BLACK);
         }
+    }
+    // More above or below: the wheel over the list shows them.
+    if first > 0 {
+        s.text(r.right() - 12, r.y + 4, "^", color::SHADOW);
+    }
+    if first + fits < places.len() {
+        s.text(r.right() - 12, r.bottom() - GLYPH_H - 4, "v", color::SHADOW);
     }
 }
 
@@ -984,6 +1015,25 @@ mod tests {
         assert_eq!(kind_name(&e[0]), "File folder");
         assert_eq!(kind_name(&Entry { real: "a.jpg".into(), is_dir: false, ..e[1].clone() }), "JPG File");
         set_icon_size(1);
+    }
+
+    #[test]
+    fn places_scroll_when_there_are_more_than_fit() {
+        // 360 high: room for some of 30 places, the rest a scroll away.
+        let (w, h, n) = (700, 360, 30);
+        let fits = side_fits(w, h);
+        assert!(fits > 3 && fits < n);
+        let side = side_rect(w, h);
+        let top = side.y + 4 + 2;
+        assert_eq!(side_hit(w, h, n, side.x + 10, top), Some(0));
+        scroll_side(w, h, n, 100);
+        assert_eq!(side_hit(w, h, n, side.x + 10, top), Some(n - fits), "no further than the last");
+        assert!(side_row(w, h, n, n - 1).bottom() <= side.bottom());
+        assert!(side_row(w, h, n, 0).y < side.y, "the first is above, out of sight");
+        // Fewer places (a drive taken out): back up as far as needed.
+        assert_eq!(side_hit(w, h, 5, side.x + 10, top), Some(0));
+        scroll_side(w, h, n, -100);
+        assert_eq!(side_hit(w, h, n, side.x + 10, top), Some(0));
     }
 
     #[test]
