@@ -90,9 +90,15 @@ start() {
     eval "PID_$1=$!"
 }
 stop() {
-    eval "kill \$PID_$1"
-    eval "wait \$PID_$1" 2>/dev/null
+    eval "pid=\$PID_$1"
+    kill "$pid"
+    i=0
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i + 1)); done
+    wait "$pid" 2>/dev/null || true
 }
+# The drives running on PC $1 ("ferro-shared run" in its network).
+running_pid() { for p in $(ip netns pids "$1"); do case "$(tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null)" in *ferro-shared\ run\ ) echo "$p" ;; esac; done; }
+running() { running_pid "$1" | wc -l; }
 inside() {
     pc=$1
     shift
@@ -146,6 +152,11 @@ on B ferro-shared name "PC B" || fail "name B"
 check "pairing away from home: refused" "$(on A ferro-shared pair >/dev/null 2>&1; echo $?)" 1
 on A ferro-shared home on >/dev/null || fail "home A"
 on B ferro-shared home on >/dev/null || fail "home B"
+check "marking home starts the drive" "$(running A)$(running B)" 11
+# As right after an update, before the next log on: not running.
+for p in $(running_pid A) $(running_pid B); do kill "$p"; done
+sleep 2
+check "(stopped)" "$(running A)$(running B)" 00
 mkdir -p /tmp/A/files/Pictures /tmp/A/files/Music /tmp/B/files/Movies/Films /tmp/B/files/Music /tmp/B/files/Inbox /tmp/B/private
 echo "a picture" >/tmp/A/files/Pictures/cat.txt
 echo "A's music" >/tmp/A/files/Music/a.txt
@@ -161,12 +172,9 @@ on B ferro-shared share /tmp/B/files/Music || fail "share B's Music"
 on B ferro-shared share /tmp/B/files/Inbox --changes || fail "share Inbox"
 check "settings are private" "$(stat -c %a /tmp/A/cfg)" 700
 
-start A
-start B
-sleep 3
-check "at home: the gate opens the firewall for the home network only" "$(ip netns exec A nft list set inet filter shared_if | grep -c '"eth0"')" 1
-
-# ---- Pairing.
+# ---- Pairing, with neither drive running yet (as right after an update,
+# before the next log on), and no address typed: the PC showing the code is
+# found on the network, and each drive is started by pair and join.
 rm -f /tmp/pair.out
 on A ferro-shared pair >/tmp/pair.out 2>&1 &
 PAIR=$!
@@ -175,7 +183,7 @@ while ! grep -q 'type this code' /tmp/pair.out && [ $i -lt 20 ]; do sleep 1; i=$
 CODE=$(sed -n 's/.*type this code: //p' /tmp/pair.out | tr -dc 0-9)
 check "a code of eight digits" "${#CODE}" 8
 WRONG=$(printf '%08d' $(((${CODE#0} + 1) % 100000000)))
-check "a wrong code: not paired" "$(on B ferro-shared join "$WRONG" 192.168.50.1 >/dev/null 2>&1; echo $?)" 1
+check "a wrong code: not paired" "$(on B ferro-shared join "$WRONG" >/dev/null 2>&1; echo $?)" 1
 wait $PAIR
 check "and the code is used up on the other side" "$(grep -c 'Paired with' /tmp/pair.out)" 0
 rm -f /tmp/pair.out
@@ -185,9 +193,12 @@ i=0
 while ! grep -q 'type this code' /tmp/pair.out && [ $i -lt 20 ]; do sleep 1; i=$((i + 1)); done
 CODE=$(sed -n 's/.*type this code: //p' /tmp/pair.out | tr -dc 0-9)
 [ ${#CODE} = 8 ] || { echo "== pair said:"; cat /tmp/pair.out; }
-check "the right code: paired" "$(on B ferro-shared join "$CODE" 192.168.50.1 2>&1)" "Paired with PC A."
+check "the right code: paired" "$(on B ferro-shared join "$CODE" 2>&1)" "Paired with PC A."
 wait $PAIR
 check "on both sides" "$(cat /tmp/pair.out | tail -n 1)" "Paired with PC B."
+check "pair and join started the drives, one each" "$(running A)$(running B)" 11
+eval "PID_A=$(running_pid A) PID_B=$(running_pid B)"
+check "at home: the gate opens the firewall for the home network only" "$(ip netns exec A nft list set inet filter shared_if | grep -c '"eth0"')" 1
 
 # ---- The drive.
 await A Movies 40 || {

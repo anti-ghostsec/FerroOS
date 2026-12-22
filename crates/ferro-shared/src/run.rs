@@ -33,9 +33,7 @@ pub fn mountpoint() -> PathBuf {
     if let Some(m) = std::env::var_os("FERRO_SHARED_MOUNT") {
         return PathBuf::from(m);
     }
-    let run =
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })));
-    run.join("Shared Drive")
+    runtime_dir().join("Shared Drive")
 }
 
 /// An address to use in place of every interface's (tests: two "PCs" on
@@ -187,12 +185,54 @@ impl State {
     }
 }
 
+fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })))
+}
+
 /// Which paired PCs are there now, for Settings: in memory (the session's
 /// own folder), gone when the drive stops.
 pub fn status_file() -> PathBuf {
-    let run =
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::getuid() })));
-    run.join("ferro-shared.status")
+    runtime_dir().join("ferro-shared.status")
+}
+
+/// Held by the running drive, so there's only ever one, and so the rest
+/// can tell whether it's running. In memory, like the status.
+fn lock() -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(runtime_dir().join("ferro-shared.lock")).ok()?;
+    // SAFETY: a file we hold open; the lock goes with it.
+    (unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0).then_some(f)
+}
+
+/// Starts the drive if it isn't running (it starts at each log on, but not
+/// right after an update, or if it was stopped), and waits for it to have
+/// opened the firewall for the home network: pairing needs that.
+pub fn ensure_running() {
+    match lock() {
+        // Not running: let go of the lock for the drive to take.
+        Some(l) => drop(l),
+        None => return,
+    }
+    let _ = std::fs::remove_file(status_file());
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut cmd = Command::new(exe);
+    cmd.arg("run").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: setsid in the child before exec: it outlives this command.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    if cmd.spawn().is_err() {
+        return;
+    }
+    // The status is first written once the firewall's been seen to.
+    let until = Instant::now() + Duration::from_secs(8);
+    while !status_file().exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Saves addresses PCs were found at, so they're tried there first next time.
@@ -214,6 +254,8 @@ fn remember_addresses(remotes: &[Arc<Remote>]) {
 }
 
 pub fn run() -> io::Result<()> {
+    // Running already: nothing to do.
+    let Some(_lock) = lock() else { return Ok(()) };
     // SAFETY: handlers that only set a flag.
     unsafe {
         libc::signal(libc::SIGTERM, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t);

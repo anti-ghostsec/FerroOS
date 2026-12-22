@@ -154,6 +154,8 @@ pub fn find_host() -> io::Result<SocketAddr> {
         for l in &lans {
             let _ = udp.send_to(ASK, SocketAddrV4::new(l.broadcast, PAIR_PORT));
         }
+        // Some networks pass only the all-ones broadcast on.
+        let _ = udp.send_to(ASK, SocketAddrV4::new(Ipv4Addr::BROADCAST, PAIR_PORT));
         let mut buf = [0u8; 64];
         if let Ok((n, from)) = udp.recv_from(&mut buf) {
             if &buf[..n] == HERE && is_lan(&from) {
@@ -161,7 +163,7 @@ pub fn find_host() -> io::Result<SocketAddr> {
             }
         }
     }
-    Err(io::Error::new(io::ErrorKind::NotFound, "no PC on this network is showing a code"))
+    Err(io::Error::new(io::ErrorKind::NotFound, "no PC on this network is showing a code: check the other PC still shows one, and is on this network too (or type its address after the code)"))
 }
 
 /// Pairs with the PC at `host` showing `code`.

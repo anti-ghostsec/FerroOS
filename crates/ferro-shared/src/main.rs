@@ -148,6 +148,7 @@ fn main() -> ExitCode {
         ["pair"] if !run::at_home(&cfg) => fail(NOT_HOME),
         ["join", ..] if !run::at_home(&cfg) => fail(NOT_HOME),
         ["pair"] => {
+            run::ensure_running();
             let me = match store::identity() {
                 Ok(k) => k,
                 Err(e) => return fail(e),
@@ -162,6 +163,7 @@ fn main() -> ExitCode {
         }
         ["join", code, rest @ ..] => {
             let Some(code) = pair::read_code(code) else { return fail("a code is eight digits") };
+            run::ensure_running();
             let me = match store::identity() {
                 Ok(k) => k,
                 Err(e) => return fail(e),
@@ -214,14 +216,24 @@ fn main() -> ExitCode {
                 _ => return fail("home on, or home off"),
             }
             match cfg.save() {
-                Ok(()) => ExitCode::SUCCESS,
+                Ok(()) => {
+                    if *what == "on" && !cfg.off {
+                        run::ensure_running();
+                    }
+                    ExitCode::SUCCESS
+                }
                 Err(e) => fail(e),
             }
         }
         [what @ ("on" | "off")] => {
             cfg.off = *what == "off";
             match cfg.save() {
-                Ok(()) => ExitCode::SUCCESS,
+                Ok(()) => {
+                    if !cfg.off {
+                        run::ensure_running();
+                    }
+                    ExitCode::SUCCESS
+                }
                 Err(e) => fail(e),
             }
         }

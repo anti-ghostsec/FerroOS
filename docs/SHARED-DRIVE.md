@@ -46,7 +46,10 @@ to the laptop's disk, so a full disk doesn't matter.
   on or off are kept in `~/.config/ferro/shared` (mode 0600), and the
   drive starts by itself at each log on, so after a restart everything is
   back as it was. On plain Debian, `ferro-shared autostart on` does the
-  same with a systemd user service.
+  same with a systemd user service. If it isn't running (right after an
+  update, before the next log on), turning it on, marking home, showing a
+  code or typing one starts it: pairing needs it, as only the running drive
+  opens the firewall for the home network. One drive runs at a time.
 - A PC that's off or away just isn't in the drive; nothing hangs waiting
   for it.
 
