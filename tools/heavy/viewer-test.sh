@@ -140,9 +140,101 @@ sleep 2
 check "after Q: at page 5" "$(title "$w" | grep -o 'page [0-9]* of 8')" "page 5 of 8"
 pkill -x ferro-viewer
 
+# Web comic mode: six pages with one line drawn slanting down across them
+# all, so a join that isn't one shows as a break in it.
+cat >/tmp/make-strip.py <<'EOF'
+import struct, zlib, zipfile, sys
+W, H, N = 400, 500, 6
+def png(k):
+    rows = []
+    for y in range(H):
+        at = 20 + (k * H + y) * (W - 60) // (N * H)
+        row = bytearray(bytes([235, 225 - k * 12, 200]) * W)
+        row[at * 3:(at + 20) * 3] = bytes([200, 30, 30]) * 20
+        rows.append(b"\0" + bytes(row))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for i in range(N):
+        z.writestr("%d.png" % (i + 1), png(i))
+EOF
+as_reader "python3 /tmp/make-strip.py Comics/web.cbz" || fail "make the web comic"
+as_reader "/usr/local/bin/ferro-viewer Comics/web.cbz" >/tmp/viewer5.log 2>&1 &
+w=$(viewer_window)
+sleep 2
+page() { title "$w" | grep -o 'page [0-9]* of 6'; }
+point() {
+    DISPLAY=:9 xdotool mousemove --window "$w" "$1" "$2"
+    sleep 0.3
+}
+shot pages
+# Its button (toolbar.rs: the first of the third group).
+point 300 20
+shot button-pointed-at
+DISPLAY=:9 xdotool mousedown 1
+sleep 0.3
+shot button-held
+DISPLAY=:9 xdotool mouseup 1
+sleep 1
+point 400 300
+shot strip-top
+check "the strip starts at the first page" "$(page)" "page 1 of 6"
+# A page is 1015 high here and the window's view about 525: a few notches
+# (a fifth of the view each) bring the join into it.
+for _ in 1 2 3 4 5 6 7; do
+    DISPLAY=:9 xdotool click 5
+    sleep 0.15
+done
+sleep 1
+shot strip-join
+for _ in 1 2 3 4 5; do
+    DISPLAY=:9 xdotool click 5
+    sleep 0.1
+done
+sleep 0.5
+check "the wheel goes on into the next page" "$(page)" "page 2 of 6"
+key "$w" minus minus
+sleep 1
+shot strip-smaller
+key "$w" End
+sleep 1.5
+shot strip-end
+check "End: the last page" "$(page)" "page 6 of 6"
+key "$w" Home
+sleep 1.5
+check "Home: the first" "$(page)" "page 1 of 6"
+key "$w" Next Next Next Next
+sleep 2
+kept=$(page)
+echo "left at $kept"
+check "Page Down scrolls on" "$([ "$kept" != "page 1 of 6" ] && echo on)" "on"
+# A page out of the strip to edit, and back into it.
+key "$w" e
+sleep 1
+shot strip-edit
+key "$w" e
+sleep 1
+check "after Edit, at the same place" "$(page)" "$kept"
+key "$w" q
+sleep 1
+as_reader "/usr/local/bin/ferro-viewer Comics/web.cbz" >/tmp/viewer5.log 2>&1 &
+w=$(viewer_window)
+sleep 2.5
+shot strip-again
+check "opened again where it was left" "$(page)" "$kept"
+check "in web comic mode" "$(grep -c ' strip$' /home/reader/.config/ferro/viewer/pages)" 1
+key "$w" w
+sleep 1
+shot pages-again
+check "W: pages again, the same one" "$(page)" "$kept"
+sleep 1
+check "and that's kept" "$(grep -c ' strip$' /home/reader/.config/ferro/viewer/pages)" 0
+pkill -x ferro-viewer
+
 tar -cf /dev/vda -C /out . || echo "couldn't write the screenshots"
 echo "FERRO-BUILD-OK viewer test: $FAILS checks failed"
-[ "$FAILS" -eq 0 ] || for f in /tmp/viewer1.log /tmp/viewer2.log /tmp/viewer3.log /tmp/viewer4.log; do
+[ "$FAILS" -eq 0 ] || for f in /tmp/viewer1.log /tmp/viewer2.log /tmp/viewer3.log /tmp/viewer4.log /tmp/viewer5.log; do
     echo "== $f"
     cat "$f"
 done

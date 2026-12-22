@@ -238,11 +238,9 @@ impl Inner {
             let mut pos = want.start;
             while pos < want.end {
                 let start = pos - pos % CHUNK;
-                let data = match self.chunk(&s, &path, ino, start) {
-                    Ok(d) => d,
-                    Err(e) if out.is_empty() => return Err(e),
-                    Err(_) => break,
-                };
+                // All of it or an error: a short answer means "the file ends
+                // here" to the kernel, which fills the rest in with zeros.
+                let data = self.chunk(&s, &path, ino, start)?;
                 let from = ((pos - start) as usize).min(data.len());
                 let to = ((want.end - start) as usize).min(data.len());
                 out.extend_from_slice(&data[from..to]);

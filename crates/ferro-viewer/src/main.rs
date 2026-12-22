@@ -23,32 +23,19 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 mod memory;
+mod strip;
+mod toolbar;
 
-const TOOLBAR_H: i32 = 32;
+use toolbar::{Look, Tool, TOOLBAR_H};
+
 const STATUS_H: i32 = 22;
 
 /// The narrowest the window goes: the toolbar's last button still fits.
 const MIN_W: i32 = 560;
 const MIN_H: i32 = 240;
 
-const PREV_BTN: Rect = Rect::new(4, 4, 68, 24);
-const NEXT_BTN: Rect = Rect::new(76, 4, 68, 24);
-const ZOOM_OUT_BTN: Rect = Rect::new(154, 4, 32, 24);
-const ZOOM_IN_BTN: Rect = Rect::new(190, 4, 32, 24);
-const ACTUAL_BTN: Rect = Rect::new(226, 4, 44, 24);
-const FIT_BTN: Rect = Rect::new(274, 4, 44, 24);
-const SLIDESHOW_BTN: Rect = Rect::new(328, 4, 76, 24);
-const DELETE_BTN: Rect = Rect::new(414, 4, 68, 24);
-const EDIT_BTN: Rect = Rect::new(492, 4, 52, 24);
-
-// Edit mode's own toolbar: Undo and Save As where Prev and Next were, Fit
-// in 1:1's place, then what's done to the box; Edit stays where it was.
-const UNDO_BTN: Rect = Rect::new(4, 4, 52, 24);
-const SAVE_BTN: Rect = Rect::new(60, 4, 88, 24);
-const EDIT_FIT_BTN: Rect = Rect::new(226, 4, 44, 24);
-const BOX_ZOOM_BTN: Rect = Rect::new(280, 4, 52, 24);
-const CROP_BTN: Rect = Rect::new(336, 4, 52, 24);
-const BLACK_BTN: Rect = Rect::new(392, 4, 88, 24);
+/// The narrowest a web comic's strip is zoomed out to.
+const MIN_STRIP: i32 = 120;
 
 const KEY_ESCAPE: u8 = 9;
 const KEY_SPACE: u8 = 65;
@@ -82,6 +69,7 @@ const KEY_Z: u8 = 52;
 const KEY_T: u8 = 28;
 const KEY_M: u8 = 58;
 const KEY_H: u8 = 43;
+const KEY_W: u8 = 25;
 const KEY_F1: u8 = 67;
 
 /// The most one picture in a comic may unpack to. A booby-trapped archive
@@ -185,18 +173,71 @@ fn scan_directory_images(path: &Path) -> (Vec<PathBuf>, usize) {
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_file() && is_supported_image(&p) {
+            // What the listing itself says it is: asking about each one is a
+            // question over the network in a shared folder. Links are asked.
+            let file = match entry.file_type() {
+                Ok(t) if !t.is_symlink() => t.is_file(),
+                _ => p.is_file(),
+            };
+            if is_supported_image(&p) && file {
                 files.push(p);
             }
         }
     }
-    files.sort_by(|a, b| natural_path_cmp(a, b));
-
-    let current_idx = files.iter().position(|p| p == &abs).unwrap_or(0);
-    if files.is_empty() {
-        files.push(abs);
+    // The one asked for is always among them, whatever the listing said.
+    if !abs.is_dir() && !files.contains(&abs) {
+        files.push(abs.clone());
     }
+    files.sort_by(|a, b| natural_path_cmp(a, b));
+    let current_idx = files.iter().position(|p| p == &abs).unwrap_or(0);
     (files, current_idx)
+}
+
+/// Why something couldn't be read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unread {
+    /// The disk (or the PC it's shared from) didn't answer: worth asking
+    /// again.
+    Disk,
+    /// It's damaged, locked or too big: it always will be.
+    Bad,
+}
+
+impl From<std::io::Error> for Unread {
+    fn from(e: std::io::Error) -> Self {
+        // The system's own errors; a damaged archive's have no number.
+        if e.raw_os_error().is_some() {
+            Unread::Disk
+        } else {
+            Unread::Bad
+        }
+    }
+}
+
+impl From<zip::result::ZipError> for Unread {
+    fn from(e: zip::result::ZipError) -> Self {
+        match e {
+            zip::result::ZipError::Io(e) => e.into(),
+            _ => Unread::Bad,
+        }
+    }
+}
+
+/// How long is waited before each new try at a comic or a page of it (made
+/// aside, with the window free): a PC on Wi-Fi can be gone for seconds.
+const TRIES: [u64; 4] = [250, 1000, 2000, 4000];
+/// The same for a picture, which the window waits for.
+const TRIES_WAITED_FOR: [u64; 2] = [250, 750];
+
+/// `read`, tried again a little later each time the disk didn't answer.
+fn patiently<T>(waits: &[u64], mut read: impl FnMut() -> Result<T, Unread>) -> Result<T, Unread> {
+    for ms in waits {
+        match read() {
+            Err(Unread::Disk) => std::thread::sleep(Duration::from_millis(*ms)),
+            done => return done,
+        }
+    }
+    read()
 }
 
 /// A comic book read where it is on the disk, a piece at a time: never
@@ -211,10 +252,10 @@ struct OnDisk {
 }
 
 impl OnDisk {
-    fn open(path: &Path) -> Option<Self> {
-        let file = fs::File::open(path).ok()?;
-        let len = file.metadata().ok()?.len();
-        Some(Self { file: std::sync::Arc::new(file), pos: 0, len })
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let file = fs::File::open(path)?;
+        let len = file.metadata()?.len();
+        Ok(Self { file: std::sync::Arc::new(file), pos: 0, len })
     }
 }
 
@@ -261,20 +302,20 @@ fn is_page_name(name: &str) -> bool {
     matches!(extension(Path::new(name)).as_str(), "png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif")
 }
 
-/// One picture of a comic, unpacked in memory: `None` if it's damaged,
+/// One picture of a comic, unpacked in memory: `Bad` if it's damaged,
 /// locked, or would unpack to more than `cap` bytes.
-fn comic_page_in<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, index: usize, cap: u64) -> Option<Vec<u8>> {
-    let entry = zip.by_index(index).ok()?;
+fn comic_page_in<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, index: usize, cap: u64) -> Result<Vec<u8>, Unread> {
+    let entry = zip.by_index(index)?;
     if entry.size() > cap {
-        return None;
+        return Err(Unread::Bad);
     }
     // The size it claims can be a lie: read one byte past the cap to tell.
     let mut out = Vec::with_capacity(entry.size() as usize);
-    entry.take(cap + 1).read_to_end(&mut out).ok()?;
+    entry.take(cap + 1).read_to_end(&mut out)?;
     if out.len() as u64 > cap {
-        return None;
+        return Err(Unread::Bad);
     }
-    Some(out)
+    Ok(out)
 }
 
 /// A comic's fingerprint: SHA-256 of its pages (each one's name, size and
@@ -303,7 +344,7 @@ fn comic_pages(bytes: &[u8]) -> Option<Vec<(usize, String)>> {
 
 #[cfg(test)]
 fn comic_page(bytes: &[u8], index: usize, cap: u64) -> Option<Vec<u8>> {
-    comic_page_in(&mut zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?, index, cap)
+    comic_page_in(&mut zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?, index, cap).ok()
 }
 
 #[cfg(test)]
@@ -321,6 +362,7 @@ fn workers() -> usize {
 /// A comic book open: the archive where it is on the disk, its pictures in
 /// order, and the one showing.
 struct Comic {
+    path: PathBuf,
     zip: Book,
     len: u64,
     pages: Vec<(usize, String)>,
@@ -331,6 +373,11 @@ struct Comic {
     ready: Vec<(usize, Option<Ready>)>,
     /// Pages being made ready aside, and where each comes.
     coming: Vec<(usize, std::sync::mpsc::Receiver<Option<Ready>>)>,
+    /// In web comic mode: how many pages before the one at the window's top
+    /// are worth having ready, and how many after.
+    reach: Option<(usize, usize)>,
+    /// Pages of the strip being resized aside, for which size.
+    resizing: Vec<(usize, (i32, i32), std::sync::mpsc::Receiver<DecodedImage>)>,
 }
 
 /// A page made ready: its picture, and that resized for the window (the
@@ -349,9 +396,15 @@ fn comic_fit(vw: i32, w: usize, h: usize) -> (i32, i32) {
 
 /// Page `index` (named `name`) of a comic, decoded, and resized to fit a
 /// viewport `vw` wide when given (as `prepare_smooth` would).
-fn make_ready<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, file_len: u64, index: usize, name: &str, vw: Option<i32>) -> Option<Ready> {
+fn make_ready<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    file_len: u64,
+    index: usize,
+    name: &str,
+    vw: Option<i32>,
+) -> Result<Ready, Unread> {
     let data = comic_page_in(zip, index, MAX_PAGE_BYTES)?;
-    let media = LoadedMedia::from_bytes(data, &extension(Path::new(name)), file_len)?;
+    let media = LoadedMedia::from_bytes(data, &extension(Path::new(name)), file_len).ok_or(Unread::Bad)?;
     let smooth = match (vw, &media.single) {
         (Some(vw), Some(f)) => {
             let (dw, dh) = comic_fit(vw, f.width, f.height);
@@ -360,20 +413,84 @@ fn make_ready<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, file_len: u
         }
         _ => None,
     };
-    Some(Ready { media, smooth })
+    Ok(Ready { media, smooth })
 }
 
 impl Comic {
-    fn open(path: &Path) -> Option<Self> {
+    fn open(path: &Path) -> Result<Self, Unread> {
         let disk = OnDisk::open(path)?;
         let len = disk.len;
-        let zip = zip::ZipArchive::new(disk).ok()?;
+        let zip = zip::ZipArchive::new(disk)?;
         let pages = comic_pages_in(&zip);
         if pages.is_empty() {
-            return None;
+            return Err(Unread::Bad);
         }
         let id = comic_id_in(&zip, &pages, len);
-        Some(Self { zip, len, pages, page: 0, id, ready: Vec::new(), coming: Vec::new() })
+        let path = path.to_path_buf();
+        Ok(Self { path, zip, len, pages, page: 0, id, ready: Vec::new(), coming: Vec::new(), reach: None, resizing: Vec::new() })
+    }
+
+    /// Opens it aside: over the network it can take a while, and a few
+    /// tries, and the window doesn't freeze for it.
+    fn open_aside(path: &Path) -> std::sync::mpsc::Receiver<Result<Self, Unread>> {
+        let path = path.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(patiently(&TRIES, || Self::open(&path)));
+        });
+        rx
+    }
+
+    /// Page `n`'s picture in the strip, if it's been read (`Some(None)`: it
+    /// couldn't be).
+    fn read(&self, n: usize) -> Option<Option<&Ready>> {
+        self.ready.iter().find(|(m, _)| *m == n).map(|(_, r)| r.as_ref())
+    }
+
+    /// Page `n`'s size in a strip `width` wide, once it's read.
+    fn strip_size(&self, n: usize, width: i32) -> Option<(i32, i32)> {
+        Some(match self.read(n)? {
+            Some(r) => {
+                let (w, h) = comic_fit(width, r.media.dim.0, r.media.dim.1);
+                (w.max(1), h.max(1))
+            }
+            None => (width, UNREAD_H),
+        })
+    }
+
+    /// Resizes page `n` of the strip aside, for `size`.
+    fn resize_aside(&mut self, n: usize, size: (i32, i32)) {
+        if self.resizing.len() >= workers() || self.resizing.iter().any(|(m, s, _)| *m == n && *s == size) {
+            return;
+        }
+        let Some(Some(f)) = self.read(n).map(|r| r.and_then(|r| r.media.single.as_ref())) else { return };
+        let copy = f.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(smooth_resize(&copy, size.0 as usize, size.1 as usize));
+        });
+        self.resizing.push((n, size, rx));
+    }
+
+    /// Resized pages that have come; true if any did.
+    fn collect_resized(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let mut came = false;
+        let mut i = 0;
+        while i < self.resizing.len() {
+            match self.resizing[i].2.try_recv() {
+                Ok(img) => {
+                    let (n, size, _) = self.resizing.swap_remove(i);
+                    if let Some((_, Some(r))) = self.ready.iter_mut().find(|(m, _)| *m == n) {
+                        r.smooth = Some((size, img));
+                        came = true;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => drop(self.resizing.swap_remove(i)),
+                Err(TryRecvError::Empty) => i += 1,
+            }
+        }
+        came
     }
 
     fn page_name(&self) -> &str {
@@ -400,6 +517,11 @@ impl Comic {
     /// The pages worth having ready: the one showing, the next few, and
     /// the one before.
     fn wanted(&self) -> Vec<usize> {
+        if let Some((back, ahead)) = self.reach {
+            let last = self.pages.len() - 1;
+            let after = self.page..=(self.page + ahead).min(last);
+            return after.chain((self.page.saturating_sub(back)..self.page).rev()).collect();
+        }
         let mut w = vec![self.page];
         let mut n = self.page;
         for _ in 0..AHEAD {
@@ -451,9 +573,23 @@ impl Comic {
             return;
         }
         let (mut zip, len, (index, name)) = (self.zip.clone(), self.len, self.pages[n].clone());
+        let path = self.path.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = tx.send(make_ready(&mut zip, len, index, &name, vw));
+            let mut first = true;
+            let made = patiently(&TRIES, || {
+                // Again: from the file opened anew (what was read of it so
+                // far isn't trusted), if it's still the same one.
+                if !std::mem::take(&mut first) {
+                    let disk = OnDisk::open(&path)?;
+                    if disk.len != len {
+                        return Err(Unread::Bad);
+                    }
+                    zip = zip::ZipArchive::new(disk)?;
+                }
+                make_ready(&mut zip, len, index, &name, vw)
+            });
+            let _ = tx.send(made.ok());
         });
         self.coming.push((n, rx));
     }
@@ -463,7 +599,10 @@ impl Comic {
     fn look_ahead(&mut self, vw: Option<i32>) {
         let wanted = self.wanted();
         self.ready.retain(|(m, _)| wanted.contains(m));
-        for &n in &wanted[1..wanted.len() - 1] {
+        // The one showing is asked for when it's turned to, and the one
+        // before is the page left; in a strip, all of them are wanted here.
+        let ask = if self.reach.is_some() { &wanted[..] } else { &wanted[1..wanted.len() - 1] };
+        for &n in ask {
             if self.coming.len() >= workers() {
                 break;
             }
@@ -471,6 +610,9 @@ impl Comic {
         }
     }
 }
+
+/// How high a page that couldn't be read is in the strip.
+const UNREAD_H: i32 = 60;
 
 struct LoadedMedia {
     single: Option<DecodedImage>,
@@ -486,7 +628,12 @@ struct LoadedMedia {
 
 impl LoadedMedia {
     fn load(path: &Path) -> Option<Self> {
-        let bytes = fs::read(path).ok()?;
+        let bytes = patiently(&TRIES_WAITED_FOR, || match fs::read(path) {
+            // Gone is gone; anything else may pass.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Unread::Bad),
+            r => Ok(r?),
+        })
+        .ok()?;
         let size = bytes.len() as u64;
         Self::from_bytes(bytes, &extension(path), size)
     }
@@ -824,6 +971,27 @@ struct App {
     media: Option<LoadedMedia>,
     /// The comic book open, when the file is one; `media` is its page.
     comic: Option<Comic>,
+    /// A comic being opened aside, and whether it's to open at its last page.
+    opening: Option<(std::sync::mpsc::Receiver<Result<Comic, Unread>>, bool)>,
+    /// Web comic mode (W): a comic's pages joined in one long strip, scrolled
+    /// through; `media` is empty then, its pages are the comic's `ready`.
+    strip: bool,
+    /// How far down the page at the window's top the strip is scrolled.
+    strip_y: i32,
+    /// The strip's width when zoomed; the window's when not.
+    strip_w: Option<i32>,
+    /// The width `strip_y` was measured at.
+    strip_at: i32,
+    /// The page the title names, and whether it was read by then.
+    strip_told: Option<(usize, bool)>,
+    /// Where the strip was when edit mode took a page out of it.
+    strip_back: (usize, i32),
+    /// When the page the strip's at is to be kept: a moment after the
+    /// scrolling stops, not at every page that goes by.
+    keep_due: Option<Instant>,
+    /// The toolbar button under the pointer, and the one held down.
+    hover: Option<Tool>,
+    held: Option<Tool>,
     /// A comic's pages drawn bigger or smaller than they are: resized with a
     /// good filter (and sharpened a little when enlarged) instead of by
     /// repeating or dropping pixels, which on a big screen made the lettering
@@ -901,6 +1069,7 @@ impl App {
             | EventMask::BUTTON_PRESS
             | EventMask::BUTTON_RELEASE
             | EventMask::POINTER_MOTION
+            | EventMask::LEAVE_WINDOW
             | EventMask::KEY_PRESS;
 
         conn.create_window(
@@ -948,6 +1117,16 @@ impl App {
             idx,
             media: None,
             comic: None,
+            opening: None,
+            strip: false,
+            strip_y: 0,
+            strip_w: None,
+            strip_at: 0,
+            strip_told: None,
+            strip_back: (0, 0),
+            keep_due: None,
+            hover: None,
+            held: None,
             zoom: ZoomMode::Fit,
             smooth: true,
             smoothed: None,
@@ -986,9 +1165,9 @@ impl App {
             let count = self.files.len();
             let mut idx_str = format!("[{}/{count}] {name}", self.idx + 1);
             if let Some(c) = &self.comic {
-                idx_str += &format!(" - page {} of {}", c.page + 1, c.pages.len());
+                idx_str += &format!(" - page {} of {}", self.page_now() + 1, c.pages.len());
             }
-            if let Some(ref m) = self.media {
+            if let Some(m) = self.media_now() {
                 format!("{idx_str} ({}x{}) - FerroOS Viewer", m.dim.0, m.dim.1)
             } else {
                 format!("{idx_str} - FerroOS Viewer")
@@ -1010,35 +1189,241 @@ impl App {
     /// kept, else its first), or its last (paging back into it from the
     /// next file).
     fn load_file(&mut self, last_page: bool) -> Res<()> {
+        self.keep_now();
         self.media = None;
         self.comic = None;
+        self.opening = None;
+        self.waiting = None;
         if let Some(p) = self.files.get(self.idx) {
             if is_comic(p) {
-                self.comic = Comic::open(p);
-                self.waiting = None;
-                if let Some(c) = &mut self.comic {
-                    c.page = if last_page { c.pages.len() - 1 } else { self.memory.page(&c.id).unwrap_or(0).min(c.pages.len() - 1) };
-                    // Shown when it's ready; the window doesn't wait for it.
-                    c.start(c.page, None);
-                    self.waiting = Some(!last_page);
-                    if self.memory.choice == memory::Choice::Unasked && self.ask.is_none() && self.edit.is_none() {
-                        self.ask = Some(Ask::Memory);
-                    }
-                }
+                self.opening = Some((Comic::open_aside(p), last_page));
             } else {
-                self.waiting = None;
                 self.media = LoadedMedia::load(p);
             }
         }
-        let vw = self.ahead_width();
-        if let Some(c) = &mut self.comic {
-            c.look_ahead(vw);
+        self.pan_x = 0;
+        self.pan_y = 0;
+        self.update_title()?;
+        self.paint()
+    }
+
+    /// The comic being opened, once it is.
+    fn opened(&mut self) -> Res<()> {
+        use std::sync::mpsc::TryRecvError;
+        let Some((rx, last_page)) = &self.opening else { return Ok(()) };
+        let (done, last_page) = (rx.try_recv(), *last_page);
+        if matches!(done, Err(TryRecvError::Empty)) {
+            return Ok(());
+        }
+        self.opening = None;
+        let Ok(Ok(mut c)) = done else { return self.paint() };
+        c.page = if last_page { c.pages.len() - 1 } else { self.memory.page(&c.id).unwrap_or(0).min(c.pages.len() - 1) };
+        // As this comic was read before, or the last one was.
+        self.strip = self.memory.strip(&c.id).unwrap_or(self.strip);
+        self.strip_y = 0;
+        self.strip_told = None;
+        if !self.strip {
+            // Shown when it's ready; the window doesn't wait for it.
+            c.start(c.page, None);
+            self.waiting = Some(!last_page);
+        }
+        self.comic = Some(c);
+        if self.memory.choice == memory::Choice::Unasked && self.ask.is_none() && self.edit.is_none() {
+            self.ask = Some(Ask::Memory);
+        }
+        if !self.strip {
+            let vw = self.ahead_width();
+            if let Some(c) = &mut self.comic {
+                c.look_ahead(vw);
+            }
         }
         self.pan_x = 0;
         self.pan_y = 0;
         self.page_top();
         self.update_title()?;
         self.paint()
+    }
+
+    /// The strip is what's showing.
+    fn stripping(&self) -> bool {
+        self.strip && self.comic.is_some() && self.edit.is_none()
+    }
+
+    fn strip_width(&self) -> i32 {
+        self.strip_w.unwrap_or_else(|| self.viewport_rect().w)
+    }
+
+    /// Where the strip is drawn.
+    fn strip_view(&self) -> Rect {
+        self.viewport_rect().inset(1)
+    }
+
+    /// The page being read, of a comic. In the strip it's the one at the
+    /// window's top (the next, when little of it is left; the last, at the
+    /// very end): opened at it again, it's still the one.
+    fn page_now(&self) -> usize {
+        let Some(c) = &self.comic else { return 0 };
+        if !self.stripping() || (c.page == 0 && self.strip_y == 0) {
+            return c.page;
+        }
+        let (w, view) = (self.strip_width(), self.strip_view().h);
+        let left = c.strip_size(c.page, w).map_or(view, |(_, h)| h - self.strip_y);
+        let mut shown = left;
+        for p in c.page + 1..c.pages.len() {
+            let Some((_, h)) = c.strip_size(p, w).filter(|_| shown <= view) else {
+                shown = i32::MAX;
+                break;
+            };
+            shown += h;
+        }
+        if shown <= view {
+            c.pages.len() - 1
+        } else if self.strip_y > 0 && left < view / 4 {
+            (c.page + 1).min(c.pages.len() - 1)
+        } else {
+            c.page
+        }
+    }
+
+    /// The picture showing (in the strip, the page being read).
+    fn media_now(&self) -> Option<&LoadedMedia> {
+        if self.stripping() {
+            return self.comic.as_ref()?.read(self.page_now())?.map(|r| &r.media);
+        }
+        self.media.as_ref()
+    }
+
+    /// The strip put right before it's drawn: after a scroll, a zoom, the
+    /// window resized, a page come. Asks for the pages it's getting near.
+    fn strip_fix(&mut self) -> Res<()> {
+        let (w, view, vp) = (self.strip_width(), self.strip_view().h, self.viewport_rect());
+        let ahead_w = self.ahead_width();
+        let Some(c) = &mut self.comic else { return Ok(()) };
+        if self.strip_at != w && self.strip_at > 0 {
+            self.strip_y = (i64::from(self.strip_y) * i64::from(w) / i64::from(self.strip_at)) as i32;
+        }
+        self.strip_at = w;
+        let height = |p: usize| c.strip_size(p, w).map(|(_, h)| h);
+        let (page, y) = strip::settle(c.page, self.strip_y, c.pages.len(), view, height);
+        // Enough pages ready for a few windows more (a web comic's can be
+        // cut in short pieces), those not read yet taken as a window high.
+        let far = |pages: &mut dyn Iterator<Item = usize>, windows: i32| {
+            let mut sum = 0;
+            pages.take_while(|&p| (sum < windows * view, sum += height(p).unwrap_or(view)).0).count()
+        };
+        let ahead = far(&mut (page..c.pages.len()), 4).clamp(AHEAD, 40);
+        let back = far(&mut (0..page).rev(), 2).clamp(1, 16);
+        c.page = page;
+        self.strip_y = y;
+        c.reach = Some((back, ahead));
+        c.look_ahead(ahead_w);
+        let most = (w - vp.w).max(0) / 2;
+        self.pan_x = self.pan_x.clamp(-most, most);
+        let told = Some((self.page_now(), self.media_now().is_some()));
+        if self.strip_told != told {
+            if self.strip_told.map(|t| t.0) != told.map(|t| t.0) {
+                self.keep_due = Some(Instant::now() + Duration::from_secs(1));
+            }
+            self.strip_told = told;
+            self.update_title()?;
+        }
+        Ok(())
+    }
+
+    fn strip_scroll(&mut self, by: i32) -> Res<()> {
+        self.strip_y = self.strip_y.saturating_add(by);
+        self.paint()
+    }
+
+    /// The strip `factor` wider, what's `at` down the window staying there.
+    fn strip_zoom(&mut self, factor: f32, at: Option<i32>) {
+        let (old, vp) = (self.strip_width(), self.viewport_rect());
+        let new = ((old as f32 * factor).round() as i32).clamp(MIN_STRIP, vp.w * 4);
+        let at = at.unwrap_or(vp.y + vp.h / 2) - vp.y;
+        self.strip_w = Some(new);
+        self.strip_y = ((self.strip_y + at) as f32 * new as f32 / old as f32).round() as i32 - at;
+        self.strip_at = new;
+    }
+
+    /// The page showing put among the comic's ready ones, as it was resized.
+    fn stash(&mut self) {
+        let Some(media) = self.media.take() else { return };
+        let smooth = match (self.smoothed.take(), media.single.as_ref()) {
+            (Some((k, img)), Some(f)) if k.0 == f.pixels.as_ptr() as usize => Some(((k.3, k.4), img)),
+            _ => None,
+        };
+        self.smoothing = None;
+        if let Some(c) = &mut self.comic {
+            let n = c.page;
+            c.ready.retain(|(m, _)| *m != n);
+            c.ready.push((n, Some(Ready { media, smooth })));
+        }
+    }
+
+    /// Web comic mode on or off (W, or its button), at the same place.
+    fn toggle_strip(&mut self) -> Res<()> {
+        if self.comic.is_none() || self.edit.is_some() {
+            return Ok(());
+        }
+        let fitted = matches!(self.zoom, ZoomMode::Fit);
+        if self.strip {
+            let (page, y) = (self.page_now(), self.strip_y);
+            let same = self.comic.as_ref().is_some_and(|c| c.page == page);
+            self.strip = false;
+            self.zoom = ZoomMode::Fit;
+            if let Some(c) = &mut self.comic {
+                c.reach = None;
+                c.resizing.clear();
+            }
+            let fit = self.strip_w.is_none();
+            self.show_page(page)?;
+            if same && fit {
+                let (above, _) = self.scroll_room();
+                self.pan_y += above - y;
+                self.keep_in_sight();
+            }
+        } else {
+            self.strip_y = if fitted { self.scroll_room().0.max(0) } else { 0 };
+            self.stash();
+            self.strip = true;
+            self.strip_w = None;
+            self.strip_at = 0;
+            self.pan_x = 0;
+            self.waiting = None;
+            self.boxing = None;
+        }
+        self.strip_told = None;
+        self.memory.strip = self.strip;
+        self.keep_due = Some(Instant::now());
+        self.update_title()?;
+        self.paint()
+    }
+
+    /// Keeps the comic's page (when pages are kept).
+    fn keep_page(&mut self) {
+        self.keep_due = None;
+        let page = self.page_now();
+        let Some(c) = &self.comic else { return };
+        // Said once if it can't be kept, not on every page turned.
+        if let Err(e) = self.memory.keep(&c.id, page, self.strip) {
+            if !self.told_unkept {
+                self.told_unkept = true;
+                self.notice = Some(format!("Couldn't keep the page you're on: {e}"));
+                self.dirty = true;
+            }
+        }
+    }
+
+    /// Keeps the strip's page if that's still to be done (closing).
+    fn keep_now(&mut self) {
+        if self.keep_due.is_some() {
+            self.keep_page();
+        }
+    }
+
+    fn quit(&mut self) -> ! {
+        self.keep_now();
+        std::process::exit(0)
     }
 
     /// A comic's page from its top (where reading starts), or its bottom
@@ -1074,6 +1459,9 @@ impl App {
             return Ok(());
         }
         let step = (self.viewport_rect().h / 5).max(40);
+        if self.stripping() {
+            return self.strip_scroll(if down { step } else { -step });
+        }
         let (above, below) = self.scroll_room();
         if down {
             if below > 0 {
@@ -1097,8 +1485,14 @@ impl App {
 
     fn show_page_at(&mut self, n: usize, top: bool) -> Res<()> {
         let vw = self.ahead_width();
+        let stripping = self.stripping();
         let Some(c) = &mut self.comic else { return Ok(()) };
         let n = n.min(c.pages.len() - 1);
+        if stripping {
+            c.page = n;
+            self.strip_y = 0;
+            return self.paint();
+        }
         // The page left is kept, resized as it was, for scrolling back up.
         if let Some(media) = self.media.take() {
             let smooth = match (&self.smoothed, media.single.as_ref()) {
@@ -1124,13 +1518,7 @@ impl App {
         }
         let Some(c) = &mut self.comic else { return Ok(()) };
         c.look_ahead(vw);
-        // Said once if the page can't be kept, not on every page turned.
-        if let Err(e) = self.memory.keep(&c.id, c.page) {
-            if !self.told_unkept {
-                self.told_unkept = true;
-                self.notice = Some(format!("Couldn't keep the page you're on: {e}"));
-            }
-        }
+        self.keep_page();
         self.pan_x = 0;
         self.pan_y = 0;
         self.page_edge(top);
@@ -1143,10 +1531,11 @@ impl App {
     /// the next file.
     fn next_image(&mut self) -> Res<()> {
         if let Some(c) = &self.comic {
-            let n = if c.page + 1 < c.pages.len() { c.page + 1 } else { 0 };
+            // The strip ends at its end.
+            let n = if c.page + 1 < c.pages.len() || self.stripping() { c.page + 1 } else { 0 };
             return self.show_page(n);
         }
-        if self.files.is_empty() {
+        if self.files.is_empty() || self.opening.is_some() {
             return Ok(());
         }
         self.idx = (self.idx + 1) % self.files.len();
@@ -1160,10 +1549,14 @@ impl App {
     /// The page before (before the first, the last), at its top or bottom.
     fn prev_image_at(&mut self, top: bool) -> Res<()> {
         if let Some(c) = &self.comic {
+            if self.stripping() {
+                // To this page's top, then the one before's.
+                return self.show_page(if self.strip_y > 0 { c.page } else { c.page.saturating_sub(1) });
+            }
             let n = if c.page > 0 { c.page - 1 } else { c.pages.len() - 1 };
             return self.show_page_at(n, top);
         }
-        if self.files.is_empty() {
+        if self.files.is_empty() || self.opening.is_some() {
             return Ok(());
         }
         self.idx = if self.idx == 0 { self.files.len() - 1 } else { self.idx - 1 };
@@ -1209,6 +1602,17 @@ impl App {
     /// showing, as a still: the frames' timing can't be saved, so it's
     /// edited and saved as the one picture).
     fn enter_edit(&mut self) -> Res<()> {
+        if self.stripping() && self.media_now().is_some() {
+            // The page being read, out of the strip.
+            let page = self.page_now();
+            let Some(c) = &mut self.comic else { return Ok(()) };
+            self.strip_back = (c.page, self.strip_y);
+            c.page = page;
+            let r = c.take(page).flatten();
+            self.install(r);
+            self.zoom = ZoomMode::Fit;
+            (self.pan_x, self.pan_y) = (0, 0);
+        }
         let Some(frame) = self.media.as_ref().and_then(|m| m.current_frame()).cloned() else { return Ok(()) };
         let Some(path) = self.files.get(self.idx) else { return Ok(()) };
         let file_stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -1244,8 +1648,16 @@ impl App {
                 self.zoom = ZoomMode::Fit;
                 self.pan_x = 0;
                 self.pan_y = 0;
+                if self.strip && self.comic.is_some() {
+                    self.stash();
+                    let (page, y) = self.strip_back;
+                    if let Some(c) = &mut self.comic {
+                        c.page = page;
+                    }
+                    self.strip_y = y;
+                }
             }
-            After::Quit => std::process::exit(0),
+            After::Quit => self.quit(),
         }
         self.paint()
     }
@@ -1305,7 +1717,7 @@ impl App {
         e.saved = Some(e.undo.len());
         self.add_file(path);
         if after == After::Quit {
-            std::process::exit(0);
+            self.quit();
         }
         self.notice = Some(format!("Saved as '{}'.", ellipsize(&name, 30)));
         self.finish(after)
@@ -1365,11 +1777,8 @@ impl App {
         match self.memory.choose(yes) {
             Err(e) => self.notice = Some(format!("Couldn't keep that choice: {e}")),
             Ok(()) if yes => {
-                if let Some(c) = &self.comic {
-                    if let Err(e) = self.memory.keep(&c.id, c.page) {
-                        self.notice = Some(format!("Couldn't keep the page: {e}"));
-                    }
-                }
+                self.memory.strip = self.strip;
+                self.keep_page();
             }
             Ok(()) => {}
         }
@@ -1387,13 +1796,6 @@ impl App {
         self.paint()
     }
 
-    /// The toolbar's Help button, at its right end when the window's wide
-    /// enough for it (F1 opens Help either way).
-    fn help_btn(&self) -> Option<Rect> {
-        let r = Rect::new(self.w - 4 - 52, 4, 52, 24);
-        (self.edit.is_none() && r.x >= EDIT_BTN.right() + 10).then_some(r)
-    }
-
     /// What the Help box says: the keys, and whether comics' pages are kept.
     fn help_lines(&self) -> Vec<String> {
         let kept = match self.memory.choice {
@@ -1404,7 +1806,8 @@ impl App {
             "Right, Space, Page Down   next picture or page".into(),
             "Left, Page Up             the one before".into(),
             "Home, End                 a comic's first, last page".into(),
-            "Mouse wheel               scroll; on to the next page".into(),
+            "Mouse wheel, Up, Down     scroll; on to the next page".into(),
+            "W (in a comic)            web comic: one long strip".into(),
             "+  -   F   1              zoom in, out; fit; actual size".into(),
             "T                         smooth resizing on or off".into(),
             "S   E   Delete            slideshow; edit; Recycle Bin".into(),
@@ -1528,7 +1931,14 @@ impl App {
     fn arrivals(&mut self) -> Res<()> {
         let vw = self.ahead_width();
         let Some(c) = &mut self.comic else { return Ok(()) };
-        if !c.collect() {
+        let came = c.collect();
+        if self.strip && self.edit.is_none() {
+            if c.collect_resized() || came {
+                self.dirty = true;
+            }
+            return Ok(());
+        }
+        if !came {
             return Ok(());
         }
         if let Some(top) = self.waiting {
@@ -1551,6 +1961,9 @@ impl App {
     /// The viewport's width, for resizing pages made ready aside: only when
     /// they'd be shown resized (fitted, smooth, not editing).
     fn ahead_width(&self) -> Option<i32> {
+        if self.stripping() {
+            return self.smooth.then(|| self.strip_width());
+        }
         (self.smooth && self.edit.is_none() && matches!(self.zoom, ZoomMode::Fit)).then(|| self.viewport_rect().w)
     }
 
@@ -1583,6 +1996,9 @@ impl App {
     /// from 100% when it was fitted), keeping the point under `anchor`
     /// (the pointer) where it is, or the middle; and in sight after.
     fn zoom_by(&mut self, factor: f32, anchor: Option<(i32, i32)>) {
+        if self.stripping() {
+            return self.strip_zoom(factor, anchor.map(|a| a.1));
+        }
         let Some(old) = self.scale_now() else { return };
         let new = (old * factor).clamp(0.02, 25.0);
         let vp = self.viewport_rect();
@@ -1767,42 +2183,134 @@ impl App {
         Ok(())
     }
 
+    /// The strip's pages in the window, one right under the other.
+    fn draw_strip(&mut self, s: &mut Surface) {
+        let (vp, view, w) = (self.viewport_rect(), self.strip_view(), self.strip_width());
+        let (smooth, pan_x) = (self.smooth, self.pan_x);
+        let mut y = view.y - self.strip_y;
+        let Some(c) = &mut self.comic else { return };
+        let say = |s: &mut Surface, y: i32, h: i32, msg: &str| {
+            let ty = y + (h - GLYPH_H) / 2;
+            if ty >= view.y && ty + GLYPH_H <= view.bottom() {
+                s.text(vp.x + (vp.w - text_width(msg)) / 2, ty, msg, color::SHADOW);
+            }
+        };
+        let mut resize = Vec::new();
+        for n in c.page..c.pages.len() {
+            if y >= view.bottom() {
+                break;
+            }
+            let Some((dw, dh)) = c.strip_size(n, w) else {
+                say(s, y, view.bottom() - y, "Loading the page...");
+                break;
+            };
+            match c.read(n).flatten().and_then(|r| Some((r, r.media.current_frame()?))) {
+                Some((r, frame)) => {
+                    let at = Rect::new(vp.x + (vp.w - dw) / 2 + pan_x, y, dw, dh);
+                    match &r.smooth {
+                        Some((size, img)) if smooth && *size == (dw, dh) => Self::draw_image_scaled(s, view, img, at.x, at.y, dw, dh),
+                        _ if smooth && (dw as usize, dh as usize) != (frame.width, frame.height) => {
+                            strip::draw_mixed(s, view, frame, at);
+                            if r.media.single.is_some() && dw as usize * dh as usize <= SMOOTH_MOST {
+                                resize.push((n, (dw, dh)));
+                            }
+                        }
+                        _ => Self::draw_image_scaled(s, view, frame, at.x, at.y, dw, dh),
+                    }
+                }
+                None => say(s, y, dh, &format!("Page {} couldn't be read", n + 1)),
+            }
+            y += dh;
+        }
+        for (n, size) in resize {
+            c.resize_aside(n, size);
+        }
+    }
+
+    /// How a toolbar button looks now.
+    fn look(&self, t: Tool) -> Look {
+        let has = self.media_now().is_some();
+        let more = self.files.len() > 1 || self.comic.as_ref().is_some_and(|c| c.pages.len() > 1);
+        let box_drawn = self.edit.as_ref().is_some_and(|e| e.sel.is_some());
+        let enabled = match t {
+            Tool::Prev | Tool::Next | Tool::Slideshow => more,
+            Tool::ZoomOut | Tool::ZoomIn | Tool::Actual | Tool::Fit | Tool::Edit => has,
+            Tool::Strip => self.comic.is_some(),
+            Tool::Delete => !self.files.is_empty(),
+            Tool::Help | Tool::SaveAs => true,
+            Tool::Undo => self.edit.as_ref().is_some_and(|e| !e.undo.is_empty()),
+            Tool::BoxZoom | Tool::Crop | Tool::Black => box_drawn,
+        };
+        let on = match t {
+            Tool::Strip => self.stripping(),
+            Tool::Slideshow => self.slideshow,
+            Tool::Edit => self.edit.is_some(),
+            _ => false,
+        };
+        let hover = self.hover == Some(t);
+        Look { enabled, on, held: hover && self.held == Some(t), hover: hover && (self.held.is_none() || self.held == Some(t)) }
+    }
+
+    /// A toolbar button's work.
+    fn use_tool(&mut self, t: Tool) -> Res<()> {
+        if !self.look(t).enabled {
+            return Ok(());
+        }
+        match t {
+            Tool::Prev => return self.prev_image(),
+            Tool::Next => return self.next_image(),
+            Tool::ZoomOut => self.zoom_by(0.75, None),
+            Tool::ZoomIn => self.zoom_by(1.33, None),
+            Tool::Actual => self.actual_size(),
+            Tool::Fit => self.fit(),
+            Tool::Strip => return self.toggle_strip(),
+            Tool::Slideshow => {
+                self.slideshow = !self.slideshow;
+                self.last_slide_time = Instant::now();
+            }
+            Tool::Delete => return self.ask_delete(),
+            Tool::Edit if self.edit.is_some() => return self.request_leave(After::Leave),
+            Tool::Edit => return self.enter_edit(),
+            Tool::Help => self.help = true,
+            Tool::SaveAs => return self.ask_save(After::Stay),
+            Tool::BoxZoom => {
+                if let Some(r) = self.edit.as_ref().and_then(|e| e.sel) {
+                    self.zoom_to(r);
+                }
+            }
+            Tool::Undo | Tool::Crop | Tool::Black => {
+                let changed = self.edit.as_mut().is_some_and(|e| match t {
+                    Tool::Undo => e.undo(),
+                    Tool::Crop => e.crop(),
+                    _ => e.black_box(),
+                });
+                if changed {
+                    self.after_change();
+                }
+            }
+        }
+        self.paint()
+    }
+
+    /// The pointer's on this button now, or on none.
+    fn point_at(&mut self, t: Option<Tool>) -> Res<()> {
+        if self.hover == t {
+            return Ok(());
+        }
+        self.hover = t;
+        self.paint()
+    }
+
     fn render(&mut self) -> Res<()> {
+        if self.stripping() {
+            self.strip_fix()?;
+        }
         self.prepare_smooth();
         self.dirty = false;
         let mut s = Surface::new(self.w as usize, self.h as usize);
         s.fill(Rect::new(0, 0, self.w, self.h), color::FACE);
 
-        // Toolbar Buttons
-        let has = self.media.is_some();
-        if let Some(e) = &self.edit {
-            let sel = e.sel.is_some();
-            button(&mut s, UNDO_BTN, "Undo", !e.undo.is_empty());
-            button(&mut s, SAVE_BTN, "Save As...", true);
-            button(&mut s, ZOOM_OUT_BTN, "-", true);
-            button(&mut s, ZOOM_IN_BTN, "+", true);
-            button(&mut s, EDIT_FIT_BTN, "Fit", true);
-            button(&mut s, BOX_ZOOM_BTN, "Zoom", sel);
-            button(&mut s, CROP_BTN, "Crop", sel);
-            button(&mut s, BLACK_BTN, "Black box", sel);
-            // Edit held down, as a toggle is on Windows 95.
-            s.button(EDIT_BTN, true);
-            s.text(EDIT_BTN.x + (EDIT_BTN.w - text_width("Edit")) / 2 + 1, EDIT_BTN.y + (EDIT_BTN.h - GLYPH_H) / 2 + 1, "Edit", color::BLACK);
-        } else {
-            let pages = self.comic.as_ref().is_some_and(|c| c.pages.len() > 1);
-            button(&mut s, PREV_BTN, "< Prev", self.idx > 0 || self.files.len() > 1 || pages);
-            button(&mut s, NEXT_BTN, "Next >", self.idx + 1 < self.files.len() || self.files.len() > 1 || pages);
-            button(&mut s, ZOOM_OUT_BTN, "-", has);
-            button(&mut s, ZOOM_IN_BTN, "+", has);
-            button(&mut s, ACTUAL_BTN, "1:1", has);
-            button(&mut s, FIT_BTN, "Fit", has);
-            button(&mut s, SLIDESHOW_BTN, if self.slideshow { "Stop" } else { "Slideshow" }, self.files.len() > 1 || pages);
-            button(&mut s, DELETE_BTN, "Delete", !self.files.is_empty());
-            button(&mut s, EDIT_BTN, "Edit", has);
-            if let Some(b) = self.help_btn() {
-                button(&mut s, b, "Help", true);
-            }
-        }
+        toolbar::draw(&mut s, self.w, self.edit.is_some(), |t| self.look(t));
 
         // Viewport Frame
         let vp = self.viewport_rect();
@@ -1810,7 +2318,13 @@ impl App {
         s.bevel(vp, Bevel::Sunken);
 
         let mut zoom_str = "Fit".to_string();
-        if let Some(frame) = self.shown() {
+        if self.stripping() {
+            self.draw_strip(&mut s);
+            if let Some(m) = self.media_now() {
+                let percent = self.strip_width() as f32 * 100.0 / m.dim.0.max(1) as f32;
+                zoom_str = if self.strip_w.is_some() { format!("{percent:.0}%") } else { format!("Fit ({percent:.0}%)") };
+            }
+        } else if let Some(frame) = self.shown() {
             let (scale, dx, dy, dw, dh) = self.compute_scale_and_pos(vp, frame.width, frame.height);
             zoom_str = match self.zoom {
                 ZoomMode::Fit => format!("Fit ({:.0}%)", scale * 100.0),
@@ -1832,8 +2346,12 @@ impl App {
         } else {
             let msg = if self.files.is_empty() {
                 "No images in folder"
+            } else if self.opening.is_some() {
+                "Opening the comic..."
             } else if self.waiting.is_some() {
                 "Loading the page..."
+            } else if self.comic.is_some() {
+                "This page couldn't be read"
             } else {
                 "Failed to load image"
             };
@@ -1845,6 +2363,15 @@ impl App {
         // Status Bar (Sunken 3D Panels): the name gets what's left over.
         let sb_y = self.h - STATUS_H + 2;
         let sb_h = STATUS_H - 4;
+
+        // The pointer on a button: what that button does, in place of it all.
+        if let Some(t) = self.hover {
+            let all = Rect::new(4, sb_y, self.w - 8, sb_h);
+            s.bevel(all, Bevel::Field);
+            s.text(all.x + 5, all.y + (all.h - GLYPH_H) / 2, t.hint(), color::BLACK);
+            self.draw_dialog(&mut s);
+            return self.present(&s);
+        }
 
         let fixed = 130 + 72 + 90 + 130 + 4 * 6;
         let pan1 = Rect::new(4, sb_y, (self.w - fixed).max(60), sb_h);
@@ -1865,7 +2392,7 @@ impl App {
             let fname = p.file_name().unwrap_or_default().to_string_lossy();
             put(pan1, &fname);
 
-            if let Some(ref m) = self.media {
+            if let Some(m) = self.media_now() {
                 let (w, h) = self.shown().map_or(m.dim, |f| (f.width, f.height));
                 put(pan2, &format!("{w}x{h} {}", m.format_name));
 
@@ -1887,7 +2414,7 @@ impl App {
                     None => "Drag a box".into(),
                 }
             } else if let Some(c) = &self.comic {
-                format!("page {} of {}", c.page + 1, c.pages.len())
+                format!("page {} of {}", self.page_now() + 1, c.pages.len())
             } else {
                 format!("{} of {}", self.idx + 1, self.files.len())
             };
@@ -2026,39 +2553,6 @@ impl App {
         Ok(())
     }
 
-    /// A toolbar button in edit mode.
-    fn click_edit_toolbar(&mut self, x: i32, y: i32) -> Res<bool> {
-        let Some(e) = &mut self.edit else { return Ok(false) };
-        let changed = if UNDO_BTN.contains(x, y) {
-            e.undo()
-        } else if CROP_BTN.contains(x, y) {
-            e.crop()
-        } else if BLACK_BTN.contains(x, y) {
-            e.black_box()
-        } else if SAVE_BTN.contains(x, y) {
-            self.ask_save(After::Stay)?;
-            return Ok(true);
-        } else if BOX_ZOOM_BTN.contains(x, y) {
-            if let Some(r) = e.sel {
-                self.zoom_to(r);
-                self.paint()?;
-            }
-            return Ok(true);
-        } else if EDIT_FIT_BTN.contains(x, y) {
-            self.fit();
-            return Ok(true);
-        } else if EDIT_BTN.contains(x, y) {
-            self.request_leave(After::Leave)?;
-            return Ok(true);
-        } else {
-            return Ok(false);
-        };
-        if changed {
-            self.after_change();
-        }
-        Ok(true)
-    }
-
     /// After a crop, undo or black box: the picture may be another size.
     fn after_change(&mut self) {
         if matches!(self.zoom, ZoomMode::Fit) && self.comic.is_none() {
@@ -2070,6 +2564,13 @@ impl App {
     }
 
     fn fit(&mut self) {
+        if self.stripping() {
+            // As wide as the window; what's at its top stays there.
+            self.strip_w = None;
+            self.pan_x = 0;
+            self.dirty = true;
+            return;
+        }
         self.zoom = ZoomMode::Fit;
         self.pan_x = 0;
         self.pan_y = 0;
@@ -2078,6 +2579,11 @@ impl App {
     }
 
     fn actual_size(&mut self) {
+        if self.stripping() {
+            self.strip_w = self.media_now().map(|m| (m.dim.0 as i32).max(MIN_STRIP));
+            self.dirty = true;
+            return;
+        }
         self.zoom = ZoomMode::Scale(1.0);
         self.pan_x = 0;
         self.pan_y = 0;
@@ -2105,50 +2611,26 @@ impl App {
             return self.click_dialog(x, y);
         }
 
-        if y < TOOLBAR_H && e.detail == 1 {
-            if self.edit.is_some() {
-                if self.click_edit_toolbar(x, y)? {
-                    return Ok(());
-                }
-            } else if PREV_BTN.contains(x, y) {
-                return self.prev_image();
-            } else if NEXT_BTN.contains(x, y) {
-                return self.next_image();
-            } else if ACTUAL_BTN.contains(x, y) {
-                self.actual_size();
-                return Ok(());
-            } else if FIT_BTN.contains(x, y) {
-                self.fit();
-                return Ok(());
-            } else if SLIDESHOW_BTN.contains(x, y) {
-                self.slideshow = !self.slideshow;
-                self.last_slide_time = now;
-                return self.paint();
-            } else if DELETE_BTN.contains(x, y) {
-                return self.ask_delete();
-            } else if EDIT_BTN.contains(x, y) {
-                return self.enter_edit();
-            } else if self.help_btn().is_some_and(|b| b.contains(x, y)) {
-                self.help = true;
+        if y < TOOLBAR_H {
+            // Held down now; it does its work when it's let go on.
+            if e.detail == 1 {
+                self.held = toolbar::at(self.edit.is_some(), x, y).filter(|t| self.look(*t).enabled);
+                self.hover = self.held;
                 return self.paint();
             }
-            if ZOOM_OUT_BTN.contains(x, y) {
-                self.zoom_by(0.75, None);
-                return self.paint();
-            }
-            if ZOOM_IN_BTN.contains(x, y) {
-                self.zoom_by(1.33, None);
-                return self.paint();
-            }
+            return Ok(());
         }
 
         let vp = self.viewport_rect();
         if vp.contains(x, y) {
             let ctrl = e.state.contains(KeyButMask::CONTROL);
+            // The strip has no box to zoom to: any button moves it.
+            let stripping = self.stripping();
             match e.detail {
+                3 if stripping => self.start_pan(x, y),
                 // Edit mode: the box. Anywhere, the right button (or Ctrl)
                 // drags one to zoom to.
-                1 if self.edit.is_some() || ctrl => {
+                1 if self.edit.is_some() || (ctrl && !stripping) => {
                     self.boxing = Some(Boxing { from: (x, y), to: (x, y), zoom: self.edit.is_none() });
                 }
                 3 => self.boxing = Some(Boxing { from: (x, y), to: (x, y), zoom: true }),
@@ -2159,6 +2641,13 @@ impl App {
                         && (y - self.last_click.2).abs() < 5;
 
                     self.last_click = (now, x, y);
+                    if is_double && stripping {
+                        match self.strip_w {
+                            None => self.actual_size(),
+                            Some(_) => self.fit(),
+                        }
+                        return self.paint();
+                    }
                     if is_double {
                         self.zoom = match self.zoom {
                             ZoomMode::Fit => ZoomMode::Scale(1.0),
@@ -2200,6 +2689,9 @@ impl App {
 
     fn motion(&mut self, e: &MotionNotifyEvent) -> Res<()> {
         let (x, y) = (i32::from(e.event_x), i32::from(e.event_y));
+        let asking = self.help || self.confirm_delete.is_some() || self.notice.is_some() || self.ask.is_some();
+        let on = if asking || self.dragging || self.boxing.is_some() { None } else { toolbar::at(self.edit.is_some(), x, y) };
+        self.point_at(on)?;
         if let Some(b) = &mut self.boxing {
             b.to = (x, y);
             return self.paint();
@@ -2208,6 +2700,12 @@ impl App {
             let dx = x - self.drag_start.0;
             let dy = y - self.drag_start.1;
             self.pan_x = self.pan_start.0 + dx;
+            if self.stripping() {
+                // From the last place, not the first: the page at the top
+                // may be another one by now.
+                self.drag_start.1 = y;
+                return self.strip_scroll(-dy);
+            }
             self.pan_y = self.pan_start.1 + dy;
             self.keep_in_sight();
             self.paint()?;
@@ -2217,6 +2715,20 @@ impl App {
 
     fn release(&mut self, e: &ButtonReleaseEvent) -> Res<()> {
         self.dragging = false;
+        if e.detail == 1 {
+            if let Some(t) = self.held.take() {
+                self.paint()?;
+                let on = toolbar::at(self.edit.is_some(), i32::from(e.event_x), i32::from(e.event_y));
+                if on == Some(t) {
+                    self.use_tool(t)?;
+                    // A question's up, or the buttons are others now.
+                    if self.help || self.confirm_delete.is_some() || self.ask.is_some() || t == Tool::Edit {
+                        self.hover = None;
+                    }
+                }
+                return Ok(());
+            }
+        }
         let Some(mut b) = self.boxing.take() else { return Ok(()) };
         b.to = (i32::from(e.event_x), i32::from(e.event_y));
         let r = self.placement().and_then(|(at, size)| box_from_drag(b.from, b.to, at, size));
@@ -2343,8 +2855,19 @@ impl App {
         if self.edit.is_some() {
             return self.key_edit(e);
         }
+        if self.stripping() {
+            let view = self.strip_view().h;
+            match e.detail {
+                KEY_SPACE | KEY_PAGE_DOWN => return self.strip_scroll(view * 9 / 10),
+                KEY_PAGE_UP => return self.strip_scroll(-view * 9 / 10),
+                KEY_DOWN => return self.strip_scroll(60),
+                KEY_UP => return self.strip_scroll(-60),
+                _ => {}
+            }
+        }
         match e.detail {
-            KEY_ESCAPE | KEY_Q => std::process::exit(0),
+            KEY_ESCAPE | KEY_Q => self.quit(),
+            KEY_W => self.toggle_strip()?,
             KEY_LEFT | KEY_BACKSPACE | KEY_PAGE_UP => self.prev_image()?,
             KEY_RIGHT | KEY_SPACE | KEY_RETURN | KEY_PAGE_DOWN => self.next_image()?,
             // A comic's first and last page.
@@ -2379,10 +2902,12 @@ impl App {
             }
             KEY_UP => {
                 self.pan_y += 30;
+                self.keep_in_sight();
                 self.paint()?;
             }
             KEY_DOWN => {
                 self.pan_y -= 30;
+                self.keep_in_sight();
                 self.paint()?;
             }
             _ => {}
@@ -2400,13 +2925,18 @@ impl App {
             self.paint()?;
             return Ok(false);
         }
+        self.keep_now();
         Ok(true)
     }
 
     fn tick(&mut self) -> Res<()> {
         self.collect_smooth();
+        self.opened()?;
         self.arrivals()?;
         let now = Instant::now();
+        if self.keep_due.is_some_and(|t| now >= t) {
+            self.keep_page();
+        }
         let mut need_paint = false;
 
         // An animation holds still while its frame's being edited.
@@ -2457,6 +2987,7 @@ fn main() -> Res<()> {
                 Event::ButtonPress(e) => app.click(&e)?,
                 Event::ButtonRelease(e) => app.release(&e)?,
                 Event::MotionNotify(e) => app.motion(&e)?,
+                Event::LeaveNotify(_) => app.point_at(None)?,
                 Event::KeyPress(e) => app.key(&e)?,
                 // Closed: at once, unless there are edits to ask about.
                 Event::ClientMessage(e) if e.data.as_data32()[0] == app.atoms.wm_delete && app.close()? => return Ok(()),
@@ -2575,8 +3106,8 @@ mod tests {
             ferro_sandbox::linux::jail(&jail).unwrap();
             let mut m = memory::Memory::load(Some(&state));
             m.choose(true).unwrap();
-            m.keep(&[7; 32], 12).unwrap();
-            m.keep(&[7; 32], 13).unwrap();
+            m.keep(&[7; 32], 12, false).unwrap();
+            m.keep(&[7; 32], 13, true).unwrap();
             assert_eq!(memory::Memory::load(Some(&state)).page(&[7; 32]), Some(13));
             assert!(fs::write(&conf, b"x").is_err(), "associations.conf can't be changed");
             return;
@@ -2636,52 +3167,13 @@ mod tests {
         assert_eq!(natural_cmp("p99999999999999999999999", "p100000000000000000000000"), Ordering::Less);
     }
 
-    /// Both toolbars, each button's label and place.
-    fn toolbars() -> [Vec<(Rect, &'static str)>; 2] {
-        [
-            vec![
-                (PREV_BTN, "< Prev"),
-                (NEXT_BTN, "Next >"),
-                (ZOOM_OUT_BTN, "-"),
-                (ZOOM_IN_BTN, "+"),
-                (ACTUAL_BTN, "1:1"),
-                (FIT_BTN, "Fit"),
-                (SLIDESHOW_BTN, "Slideshow"),
-                (DELETE_BTN, "Delete"),
-                (EDIT_BTN, "Edit"),
-            ],
-            vec![
-                (UNDO_BTN, "Undo"),
-                (SAVE_BTN, "Save As..."),
-                (ZOOM_OUT_BTN, "-"),
-                (ZOOM_IN_BTN, "+"),
-                (EDIT_FIT_BTN, "Fit"),
-                (BOX_ZOOM_BTN, "Zoom"),
-                (CROP_BTN, "Crop"),
-                (BLACK_BTN, "Black box"),
-                (EDIT_BTN, "Edit"),
-            ],
-        ]
-    }
-
     #[test]
     fn help_fits_the_smallest_window() {
         // Its lines: the most there are (help_lines), at their widest.
-        let r = help_rect(MIN_W, MIN_H, 10);
+        let r = help_rect(MIN_W, MIN_H, 11);
         assert!(r.x >= 0 && r.right() <= MIN_W && r.y >= 0 && r.bottom() <= MIN_H, "{r:?}");
         assert!(14 + 60 * GLYPH_W <= r.w, "the longest line fits");
-        assert!(help_ok(r).y > r.y + 30 + 10 * HELP_LINE - 6, "OK is below the last line");
-    }
-
-    #[test]
-    fn toolbars_fit_the_narrowest_window() {
-        for bar in toolbars() {
-            for (i, (r, label)) in bar.iter().enumerate() {
-                assert!(r.right() + 4 <= MIN_W, "{label} is past the window's edge");
-                assert!(text_width(label) + 4 <= r.w, "{label} doesn't fit its button");
-                assert!(bar[i + 1..].iter().all(|(o, _)| !o.overlaps(r)), "{label} overlaps another button");
-            }
-        }
+        assert!(help_ok(r).y > r.y + 30 + 11 * HELP_LINE - 6, "OK is below the last line");
     }
 
     fn picture(w: usize, h: usize) -> DecodedImage {
@@ -2865,6 +3357,50 @@ mod tests {
         let (len, (i, name)) = (c.len, c.pages[3].clone());
         assert!(make_ready(&mut c.zip, len, i, &name, None).unwrap().smooth.is_none());
         assert!(make_ready(&mut c.zip, len, i, &name, Some(40)).unwrap().smooth.is_none());
+    }
+
+    #[test]
+    fn a_disk_that_doesnt_answer_is_asked_again_a_damaged_file_isnt() {
+        let asked = std::cell::Cell::new(0);
+        let ask = |ok_at: i32, e: fn() -> std::io::Error| {
+            asked.set(0);
+            let r = patiently(&[1, 1], || {
+                asked.set(asked.get() + 1);
+                if asked.get() == ok_at {
+                    Ok(())
+                } else {
+                    Err(Unread::from(e()))
+                }
+            });
+            (r, asked.get())
+        };
+        let away = || std::io::Error::from_raw_os_error(libc::EHOSTUNREACH);
+        assert_eq!(ask(3, away), (Ok(()), 3));
+        assert_eq!(ask(9, away), (Err(Unread::Disk), 3));
+        assert_eq!(ask(3, || std::io::ErrorKind::InvalidData.into()), (Err(Unread::Bad), 1));
+        assert_eq!(Comic::open(Path::new("/nowhere/x.cbz")).err(), Some(Unread::Disk));
+    }
+
+    #[test]
+    fn the_strip_has_the_pages_round_it_ready() {
+        let mut c = comic_of("strip", 9, 40, 60);
+        c.page = 7;
+        c.reach = Some((2, 4));
+        assert_eq!(c.wanted(), [7, 8, 6, 5], "not round to the first");
+        for _ in 0..4 {
+            c.look_ahead(Some(80));
+            settle(&mut c);
+        }
+        assert_eq!(c.strip_size(7, 80), Some((80, 120)));
+        assert_eq!(c.strip_size(5, 80), Some((80, 120)));
+        assert_eq!(c.strip_size(0, 80), None, "not read");
+        // Zoomed: resized again aside, for the new size.
+        c.resize_aside(7, (100, 150));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !c.collect_resized() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(c.read(7).unwrap().unwrap().smooth.as_ref().unwrap().0, (100, 150));
     }
 
     #[test]

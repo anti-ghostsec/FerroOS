@@ -12,7 +12,9 @@
 //! ```text
 //! remember yes
 //! key <64 hex digits>
-//! <32 hex digits> <page>      newest first, at most MAX of them
+//! strip yes                   the last comic was read as one long strip
+//! <32 hex digits> <page>      newest first, at most MAX of them; "strip"
+//!                             after the page if that one was
 //! ```
 //!
 //! "remember never" is kept too, so the question isn't asked again; then
@@ -41,8 +43,10 @@ pub struct Memory {
     file: Option<PathBuf>,
     pub choice: Choice,
     key: Option<[u8; 32]>,
-    /// (mark, page), newest first.
-    places: Vec<(String, usize)>,
+    /// Web comic mode, as last chosen: for a comic not read before.
+    pub strip: bool,
+    /// (mark, page, in web comic mode), newest first.
+    places: Vec<(String, usize, bool)>,
 }
 
 /// The viewer's own folder, `~/.config/ferro/viewer`.
@@ -66,17 +70,18 @@ impl Memory {
     }
 
     fn parse(text: &str) -> Self {
-        let mut m = Self { file: None, choice: Choice::Unasked, key: None, places: Vec::new() };
+        let mut m = Self { file: None, choice: Choice::Unasked, key: None, strip: false, places: Vec::new() };
         for line in text.lines() {
             let mut w = line.split_whitespace();
             match (w.next(), w.next()) {
                 (Some("remember"), Some("yes")) => m.choice = Choice::Yes,
                 (Some("remember"), Some("never")) => m.choice = Choice::No,
                 (Some("key"), Some(k)) => m.key = unhex::<32>(k),
+                (Some("strip"), Some("yes")) => m.strip = true,
                 (Some(mark), Some(page)) if unhex::<16>(mark).is_some() && m.places.len() < MAX => {
                     if let Ok(page) = page.parse() {
-                        if !m.places.iter().any(|(k, _)| k == mark) {
-                            m.places.push((mark.to_string(), page));
+                        if !m.places.iter().any(|(k, ..)| k == mark) {
+                            m.places.push((mark.to_string(), page, w.next() == Some("strip")));
                         }
                     }
                 }
@@ -90,26 +95,38 @@ impl Memory {
         }
         if m.choice != Choice::Yes {
             m.key = None;
+            m.strip = false;
         }
         m
     }
 
     /// The page this comic was left at, if pages are kept and it was.
     pub fn page(&self, id: &[u8; 32]) -> Option<usize> {
-        let key = self.remembering()?;
-        let mark = mark(key, id);
-        self.places.iter().find(|(m, _)| *m == mark).map(|&(_, p)| p)
+        self.place(id).map(|p| p.1)
     }
 
-    /// Keeps this comic's page (when pages are kept at all).
-    pub fn keep(&mut self, id: &[u8; 32], page: usize) -> io::Result<()> {
+    /// Whether this comic was read in web comic mode (one not read before:
+    /// whether the last one was); `None` when nothing's kept.
+    pub fn strip(&self, id: &[u8; 32]) -> Option<bool> {
+        self.remembering()?;
+        Some(self.place(id).map_or(self.strip, |p| p.2))
+    }
+
+    fn place(&self, id: &[u8; 32]) -> Option<&(String, usize, bool)> {
+        let mark = mark(self.remembering()?, id);
+        self.places.iter().find(|(m, ..)| *m == mark)
+    }
+
+    /// Keeps this comic's page, and whether it's in web comic mode (when
+    /// pages are kept at all).
+    pub fn keep(&mut self, id: &[u8; 32], page: usize, strip: bool) -> io::Result<()> {
         let Some(key) = self.remembering() else { return Ok(()) };
         let mark = mark(key, id);
-        if self.places.first().is_some_and(|(m, p)| *m == mark && *p == page) {
+        if self.places.first().is_some_and(|(m, p, s)| *m == mark && *p == page && *s == strip) {
             return Ok(());
         }
-        self.places.retain(|(m, _)| *m != mark);
-        self.places.insert(0, (mark, page));
+        self.places.retain(|(m, ..)| *m != mark);
+        self.places.insert(0, (mark, page, strip));
         self.places.truncate(MAX);
         self.save()
     }
@@ -144,8 +161,11 @@ impl Memory {
             (Choice::Yes, Some(key)) => {
                 s += "remember yes\n";
                 s += &format!("key {}\n", hex(key));
-                for (m, p) in &self.places {
-                    s += &format!("{m} {p}\n");
+                if self.strip {
+                    s += "strip yes\n";
+                }
+                for (m, p, strip) in &self.places {
+                    s += &format!("{m} {p}{}\n", if *strip { " strip" } else { "" });
                 }
             }
             (Choice::No, _) => s += "remember never\n",
@@ -242,12 +262,12 @@ mod tests {
         let (a, b) = ([1u8; 32], [2u8; 32]);
         let mut m = Memory::load(Some(&d));
         assert_eq!(m.choice, Choice::Unasked);
-        m.keep(&a, 5).unwrap();
+        m.keep(&a, 5, false).unwrap();
         assert!(!d.join("pages").exists(), "nothing written before it's asked");
         m.choose(true).unwrap();
-        m.keep(&a, 5).unwrap();
-        m.keep(&b, 9).unwrap();
-        m.keep(&a, 6).unwrap();
+        m.keep(&a, 5, false).unwrap();
+        m.keep(&b, 9, false).unwrap();
+        m.keep(&a, 6, false).unwrap();
         let m = Memory::load(Some(&d));
         assert_eq!((m.page(&a), m.page(&b), m.page(&[3; 32])), (Some(6), Some(9), None));
         let text = fs::read_to_string(d.join("pages")).unwrap();
@@ -267,16 +287,31 @@ mod tests {
         let d = temp("no");
         let mut m = Memory::load(Some(&d));
         m.choose(true).unwrap();
-        m.keep(&[1; 32], 3).unwrap();
+        m.keep(&[1; 32], 3, false).unwrap();
         m.choose(false).unwrap();
         assert_eq!(fs::read_to_string(d.join("pages")).unwrap(), "remember never\n");
         let mut m = Memory::load(Some(&d));
         assert_eq!(m.choice, Choice::No);
-        m.keep(&[1; 32], 4).unwrap();
+        m.keep(&[1; 32], 4, false).unwrap();
         assert_eq!(m.page(&[1; 32]), None);
         // Yes again: a new key, so nothing from before could match.
         m.choose(true).unwrap();
         assert_eq!(Memory::load(Some(&d)).page(&[1; 32]), None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn web_comic_mode_is_kept_for_each_comic_and_the_next_new_one() {
+        let d = temp("strip");
+        let mut m = Memory::load(Some(&d));
+        assert_eq!(m.strip(&[1; 32]), None, "nothing kept: nothing said");
+        m.choose(true).unwrap();
+        m.keep(&[1; 32], 3, false).unwrap();
+        m.strip = true;
+        m.keep(&[2; 32], 5, true).unwrap();
+        let m = Memory::load(Some(&d));
+        assert_eq!((m.strip(&[1; 32]), m.strip(&[2; 32]), m.strip(&[3; 32])), (Some(false), Some(true), Some(true)));
+        assert_eq!((m.page(&[1; 32]), m.page(&[2; 32])), (Some(3), Some(5)));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -288,9 +323,9 @@ mod tests {
         for i in 0..MAX + 20 {
             let mut id = [0u8; 32];
             id[..8].copy_from_slice(&(i as u64).to_le_bytes());
-            m.places.insert(0, (mark(m.key.as_ref().unwrap(), &id), i));
+            m.places.insert(0, (mark(m.key.as_ref().unwrap(), &id), i, false));
         }
-        m.keep(&[9; 32], 1).unwrap();
+        m.keep(&[9; 32], 1, false).unwrap();
         let m = Memory::load(Some(&d));
         assert_eq!(m.places.len(), MAX);
         assert_eq!(m.page(&[9; 32]), Some(1));

@@ -57,16 +57,25 @@ impl Remote {
         }
         let msg = req.encode();
         // Links kept open first (any of them may have been closed at the
-        // other end meanwhile), then one new link: only if that fails too
-        // is the PC away.
+        // other end meanwhile), then a new link, and for what only looks a
+        // second one (Wi-Fi drops the odd packet, and one lost shouldn't
+        // fail a comic): only if that fails too is the PC away.
+        let looks = matches!(req, Request::Shares | Request::Stat { .. } | Request::List { .. } | Request::Read { .. } | Request::Statfs { .. });
+        let mut fresh_left = if looks { 2 } else { 1 };
         loop {
             let kept = self.pooled();
             let fresh = kept.is_none();
+            if fresh {
+                if fresh_left == 0 {
+                    break;
+                }
+                fresh_left -= 1;
+            }
             let mut s = match kept {
                 Some(s) => s,
                 None => match self.connect() {
                     Ok(s) => s,
-                    Err(_) => break,
+                    Err(_) => continue,
                 },
             };
             let answer = wire::send(&mut s, &msg).and_then(|_| wire::recv(&mut s)).and_then(|b| Response::decode(&b));
@@ -75,7 +84,6 @@ impl Remote {
                     self.keep(s);
                     return r;
                 }
-                Err(_) if fresh => break,
                 Err(_) => continue,
             }
         }
@@ -84,13 +92,19 @@ impl Remote {
     }
 
     /// Checks it's there and what it shares, with a new link. True when it
-    /// answered.
+    /// answered. (One that was there is asked twice before it's away.)
     pub fn refresh(&self) -> bool {
-        let answer = self.connect().and_then(|mut s| {
-            wire::send(&mut s, &Request::Shares.encode())?;
-            let r = Response::decode(&wire::recv(&mut s)?)?;
-            Ok((s, r))
-        });
+        let ask = || {
+            self.connect().and_then(|mut s| {
+                wire::send(&mut s, &Request::Shares.encode())?;
+                let r = Response::decode(&wire::recv(&mut s)?)?;
+                Ok((s, r))
+            })
+        };
+        let mut answer = ask();
+        if answer.is_err() && self.online.load(Ordering::Relaxed) {
+            answer = ask();
+        }
         match answer {
             Ok((s, Response::Shares(list))) => {
                 *self.shares.lock().unwrap() = list.into_iter().filter(|s| crate::store::check_display_name(&s.name).is_ok()).collect();
