@@ -210,11 +210,15 @@ impl Inner {
     }
 
     fn stat(&self, s: &Source, path: &str) -> Result<FileAttr, i32> {
+        let ino = self.inodes.lock().unwrap().get(&s.id, path);
+        // A shared folder itself is a folder, whatever the other PC says
+        // or doesn't just now (slow to answer, or reconnecting): asked
+        // only for its time, and shown as a folder either way.
+        let top = |mtime: i64, mtime_ns: u32| Attr { kind: Kind::Dir, size: 0, mtime, mtime_ns, perm: if s.writable { 0o755 } else { 0o555 } };
         match s.backend.call(&Request::Stat { share: s.share.clone(), path: path.to_owned() }) {
-            Response::Attr(a) => {
-                let ino = self.inodes.lock().unwrap().get(&s.id, path);
-                Ok(self.attr(ino, &a, s.writable))
-            }
+            Response::Attr(a) if path.is_empty() => Ok(self.attr(ino, &top(a.mtime, a.mtime_ns), s.writable)),
+            Response::Attr(a) => Ok(self.attr(ino, &a, s.writable)),
+            _ if path.is_empty() => Ok(self.attr(ino, &top(0, 0), s.writable)),
             Response::Err(e) => Err(e),
             _ => Err(libc::EIO),
         }

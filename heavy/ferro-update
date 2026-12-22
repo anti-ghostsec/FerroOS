@@ -1150,6 +1150,14 @@ for f in /ProgramData/ferro/* /ProgramData/ferro/.[!.]*; do
 done
 # Restricted folders keep what each folder was here (see harden.sh).
 mkdir -p /var/lib/ferro/restricted && chmod 711 /var/lib/ferro/restricted
+# Debian's point updates put Debian's own os-release back (base-files):
+# FerroOS's again, so programs see it's FerroOS Heavy (C:\Users and all).
+if ! grep -q '^ID=ferroos-heavy$' /etc/os-release 2>/dev/null; then
+    rm -f /etc/os-release
+    printf '%s\n' 'PRETTY_NAME="FerroOS Heavy"' 'NAME="FerroOS Heavy"' 'ID=ferroos-heavy' 'ID_LIKE=debian' \
+        'HOME_URL="https://github.com/anti-ghostsec/FerroOS"' >/etc/os-release
+    chmod 644 /etc/os-release
+fi
 # The Shared Drive came later (ferro-shared, which comes with this update):
 # its sudo rule, its set in the firewall, putting that back when the
 # firewall's loaded again, and starting it at log on.

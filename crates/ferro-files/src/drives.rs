@@ -382,8 +382,17 @@ pub fn detect_drives() -> Vec<DetectedDrive> {
     drives
 }
 
+/// Whether this is FerroOS Heavy: its os-release says so (quoted or not),
+/// or, where a Debian update put Debian's own os-release back, its own
+/// programs are there.
+fn is_heavy() -> bool {
+    let id = fs::read_to_string("/etc/os-release")
+        .is_ok_and(|r| r.lines().any(|l| l.strip_prefix("ID=").is_some_and(|v| v.trim_matches('"') == "ferroos-heavy")));
+    id || std::path::Path::new("/usr/local/lib/ferro-heavy/desktop-session").exists()
+}
+
 pub fn system_drives_with_detected() -> (DriveTable, Vec<DetectedDrive>) {
-    let heavy = fs::read_to_string("/etc/os-release").is_ok_and(|r| r.lines().any(|l| l == "ID=ferroos-heavy"));
+    let heavy = is_heavy();
     let mut table = if heavy { DriveTable::heavy() } else { DriveTable::default() };
 
     let detected = detect_drives();

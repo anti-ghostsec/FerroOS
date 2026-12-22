@@ -662,8 +662,13 @@ fn wifi_send(request: &str, out: &mut dyn Write) -> io::Result<()> {
     }
 }
 
+/// Whether this is FerroOS Heavy: its os-release says so (quoted or not),
+/// or, where a Debian update put Debian's own os-release back, its own
+/// programs are there.
 fn is_heavy() -> bool {
-    fs::read_to_string("/etc/os-release").is_ok_and(|r| r.lines().any(|l| l == "ID=ferroos-heavy"))
+    let id = fs::read_to_string("/etc/os-release")
+        .is_ok_and(|r| r.lines().any(|l| l.strip_prefix("ID=").is_some_and(|v| v.trim_matches('"') == "ferroos-heavy")));
+    id || std::path::Path::new("/usr/local/lib/ferro-heavy/desktop-session").exists()
 }
 
 fn wifi_heavy(args: &str, out: &mut dyn Write) -> io::Result<Option<String>> {
@@ -1081,7 +1086,7 @@ fn mem(out: &mut dyn Write, detail: bool) -> io::Result<()> {
 /// The drive table for the system this is running on: FerroOS Heavy shows
 /// `/home` as `C:\Users`.
 pub fn system_drives() -> ferro_path::DriveTable {
-    let heavy = fs::read_to_string("/etc/os-release").is_ok_and(|r| r.lines().any(|l| l == "ID=ferroos-heavy"));
+    let heavy = is_heavy();
     let mut table = if heavy { ferro_path::DriveTable::heavy() } else { ferro_path::DriveTable::default() };
     if cfg!(windows) {
         table.mount('C', "C:/");

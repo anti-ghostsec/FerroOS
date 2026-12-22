@@ -340,6 +340,8 @@ pub enum MenuAction {
     PlaceOpen,
     /// A place down the left: in a window of its own.
     PlaceNewWindow,
+    /// A folder (or drive) right-clicked: in a window of its own.
+    NewWindow,
     /// A folder added to the side: the name it has there changed, or taken
     /// off the side (the folder itself stays as it is).
     PlaceRename,

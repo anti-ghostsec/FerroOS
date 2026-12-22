@@ -1044,6 +1044,22 @@ ran=none
 for _ in $(seq 60); do [ -e /home/gatetest/script-ran ] && { ran=ran; break; }; sleep 0.5; done
 pcheck "on another drive under /media, marked: double-clicked, it runs" "$ran" ran
 shot5 38f-script-other-drive
+# A drive mounted while File Explorer is open: down the left at once (the
+# places it shows are published on its window), and gone when taken away.
+# (A tmpfs named as a disk is, as this VM has no disks to spare.)
+real xdotool search --name '^bash$' windowkill 2>/dev/null
+for t in xterm lxterminal alacritty; do killall -9 "$t" 2>/dev/null; done
+# Tall enough that every place down the left shows (only those shown
+# are published).
+real xdotool windowsize "$fw" 900 700; sleep 1
+before=$(real xprop -id "$fw" _FERRO_FOLDERS 2>/dev/null | grep -c /media/gatetest/Late)
+mkdir -p /media/gatetest/Late && mount -t tmpfs -o size=1m /dev/ferro-test-late /media/gatetest/Late
+sleep 2
+pcheck "a drive mounted while it's open: down the left, no refresh" "$before $(real xprop -id "$fw" _FERRO_FOLDERS 2>/dev/null | grep -c /media/gatetest/Late)" "0 1"
+shot5 38g-drive-mounted
+umount /media/gatetest/Late
+sleep 2
+pcheck "and taken away: gone" "$(real xprop -id "$fw" _FERRO_FOLDERS 2>/dev/null | grep -c /media/gatetest/Late)" 0
 real xdotool windowkill "$fw" 2>/dev/null
 for t in xterm lxterminal alacritty; do killall -9 "$t" 2>/dev/null; done
 umount /media/gatetest/Vol 2>/dev/null

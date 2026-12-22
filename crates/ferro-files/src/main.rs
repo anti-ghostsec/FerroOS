@@ -124,7 +124,13 @@ fn list(dir: &Path, drives: &DriveTable, show_hidden: bool) -> Vec<Entry> {
             if !show_hidden && real.starts_with('.') {
                 return None;
             }
-            let is_dir = e.path().is_dir();
+            // Followed through a link; where that can't be looked at just
+            // now (a folder on another PC, slow to answer), what the
+            // folder's own list says it is.
+            let is_dir = match std::fs::metadata(e.path()) {
+                Ok(m) => m.is_dir(),
+                Err(_) => e.file_type().is_ok_and(|t| t.is_dir()),
+            };
             let meta = e.metadata().ok();
             let size = if is_dir { 0 } else { meta.as_ref().map_or(0, |m| m.len()) };
             let modified =
@@ -294,10 +300,16 @@ fn places() -> Vec<view::Place> {
     // sticks, other disks wherever they're mounted, VeraCrypt volumes,
     // network shares.
     for d in drives::detect_drives().into_iter().filter(|d| d.letter != 'C') {
-        out.push(view::Place { label: format!("{} ({}:)", without_size(&d.label), d.letter), path: d.path, icon: d.icon });
+        out.push(view::Place { label: side_label(&d.label, d.letter), path: d.path, icon: d.icon });
     }
     out.push(view::Place { label: "Recycle Bin".into(), path: home.join(".local/share/Trash"), icon: icons::RECYCLE });
     out
+}
+
+/// A drive as the places down the left show it: its letter first, where
+/// the eye finds it ("D: server").
+fn side_label(label: &str, letter: char) -> String {
+    format!("{letter}: {}", without_size(label))
 }
 
 /// A drive's name without the size My Computer adds ("server 931.5G" is
@@ -1105,7 +1117,7 @@ impl Window {
                 let place = &self.places[i];
                 let drive = drives::detect_drives().into_iter().find(|d| d.letter != 'C' && d.path == place.path);
                 let erasable = drive.as_ref().and_then(|d| d.erasable.clone());
-                let name = drive.map(|d| format!("{} ({}:)", without_size(&d.label), d.letter)).unwrap_or_else(|| place.label.clone());
+                let name = drive.map(|d| side_label(&d.label, d.letter)).unwrap_or_else(|| place.label.clone());
                 let list = added::load();
                 let mut items = vec![("Open", MenuAction::PlaceOpen), ("Open in New Window", MenuAction::PlaceNewWindow)];
                 if erasable.is_some() {
@@ -1371,10 +1383,18 @@ impl Window {
                         self.selected = Some(i);
                     }
                     let items = if self.is_my_computer {
-                        vec![("Open", MenuAction::Open), ("Properties", MenuAction::Properties)]
+                        let mut items = vec![("Open", MenuAction::Open)];
+                        if self.entries.get(i).is_some_and(|e| Path::new(&e.real).is_dir()) {
+                            items.push(("Open in New Window", MenuAction::NewWindow));
+                        }
+                        items.push(("Properties", MenuAction::Properties));
+                        items
                     } else {
                         let is_folder = self.entries.get(i).is_some_and(|e| e.is_dir);
                         let mut items = vec![("Open", MenuAction::Open)];
+                        if is_folder {
+                            items.push(("Open in New Window", MenuAction::NewWindow));
+                        }
                         if self.entries.get(i).is_some_and(|e| ops::is_installable(&e.real)) {
                             items.push(("Install", MenuAction::Install));
                         }
@@ -2111,6 +2131,20 @@ impl Window {
                     self.go(path)?;
                 }
             }
+            MenuAction::NewWindow => {
+                // Each folder (or drive) selected, in a window of its own:
+                // to move things between, side by side.
+                let folders: Vec<PathBuf> = if self.is_my_computer {
+                    let picked: Vec<usize> =
+                        if self.selected_set.is_empty() { self.selected.into_iter().collect() } else { self.selected_set.iter().copied().collect() };
+                    picked.into_iter().filter_map(|i| self.entries.get(i)).map(|e| PathBuf::from(&e.real)).collect()
+                } else {
+                    self.selected_paths()
+                };
+                for f in folders.into_iter().filter(|f| f.is_dir()).take(8) {
+                    launch("ferro-files", &[&f.to_string_lossy()]);
+                }
+            }
             MenuAction::PlaceNewWindow => {
                 if let Some((path, _, _)) = self.side_menu.take() {
                     launch("ferro-files", &[&path.to_string_lossy()]);
@@ -2748,17 +2782,44 @@ fn wake_pipe() -> Res<(i32, i32)> {
     Ok((-1, -1))
 }
 
-/// Sleeps until the X server has something or the pipe is written to;
-/// `true` (with the pipe emptied) for the pipe.
+thread_local! {
+    // The kernel's list of mounts, open: it says when a drive is mounted or
+    // taken away (POLLPRI), and reading it again is what it waits for.
+    static MOUNTS: std::cell::RefCell<Option<std::fs::File>> = std::cell::RefCell::new(std::fs::File::open("/proc/self/mounts").ok());
+    static MOUNTS_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a drive was mounted or taken away since last asked.
+fn mounts_changed() -> bool {
+    MOUNTS_CHANGED.with(|c| c.replace(false))
+}
+
+/// Sleeps until the X server has something, the pipe is written to or the
+/// mounts change; `true` (with the pipe emptied) for the pipe. A change of
+/// mounts is kept for `mounts_changed`.
 #[cfg(unix)]
 fn wait_for(conn: &RustConnection, wake_read: i32, timeout_ms: i32) -> bool {
+    use std::io::{Read, Seek};
     use std::os::fd::AsRawFd;
+    let mounts_fd = MOUNTS.with(|m| m.borrow().as_ref().map_or(-1, |f| f.as_raw_fd()));
     let mut fds = [
         libc::pollfd { fd: conn.stream().as_raw_fd(), events: libc::POLLIN, revents: 0 },
         libc::pollfd { fd: wake_read, events: libc::POLLIN, revents: 0 },
+        libc::pollfd { fd: mounts_fd, events: libc::POLLPRI, revents: 0 },
     ];
-    // SAFETY: `fds` is two valid pollfd entries for the length given.
-    if unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout_ms) } <= 0 || fds[1].revents == 0 {
+    // SAFETY: `fds` is three valid pollfd entries for the length given (a
+    // negative fd is left out by poll).
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout_ms) };
+    if n > 0 && fds[2].revents & (libc::POLLPRI | libc::POLLERR) != 0 {
+        MOUNTS.with(|m| {
+            if let Some(f) = m.borrow_mut().as_mut() {
+                let _ = f.rewind();
+                let _ = f.read_to_end(&mut Vec::new());
+            }
+        });
+        MOUNTS_CHANGED.with(|c| c.set(true));
+    }
+    if n <= 0 || fds[1].revents == 0 {
         return false;
     }
     let mut buf = [0u8; 64];
@@ -2978,6 +3039,15 @@ fn run() -> Res<()> {
             let timeout = window.rename_soon.map(|(_, at)| at.saturating_duration_since(std::time::Instant::now()).as_millis() as i32);
             if wait_for(&window.conn, wake_read, timeout.unwrap_or(-1)) {
                 window.finished()?;
+            }
+            // A drive mounted or taken away: down the left, and in My
+            // Computer, as it is now.
+            if mounts_changed() {
+                window.places = places();
+                if window.is_my_computer {
+                    window.go_computer()?;
+                }
+                window.want_paint = true;
             }
             if let Some((i, at)) = window.rename_soon {
                 if std::time::Instant::now() >= at {
