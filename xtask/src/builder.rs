@@ -909,6 +909,8 @@ pub fn shared_test() {
     let cache = cache_dir().join("builder");
     fs::create_dir_all(&cache).expect("create builder cache");
     let mut extra = vec![("in/ferro-shared".to_owned(), fs::read(crate::build_static("ferro-shared")).expect("read ferro-shared"))];
+    // What opens pictures and films: its jail must still see the drive.
+    extra.push(("in/ferro-jail".to_owned(), fs::read(crate::build_static("ferro-jail")).expect("read ferro-jail")));
     for name in ["ferro-shared-gate", "harden.sh", "ferro-vpn"] {
         let path = crate::root().join("heavy").join(name);
         extra.push((format!("in/heavy/{name}"), fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))));

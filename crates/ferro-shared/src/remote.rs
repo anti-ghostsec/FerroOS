@@ -8,16 +8,20 @@ use crate::wire::{self, Request, Response, ShareInfo};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Links kept open to one PC.
 const POOL: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(1500);
+/// The other PC closes a link after 20 seconds without a question
+/// (link::tune): one quiet for longer than this isn't used again.
+const KEEP_IDLE: Duration = Duration::from_secs(15);
 
 pub struct Remote {
     pub peer: Mutex<Peer>,
     me: Arc<Vec<u8>>,
-    pool: Mutex<Vec<ClientStream>>,
+    /// Links kept open, with when each was last used.
+    pool: Mutex<Vec<(ClientStream, Instant)>>,
     pub online: AtomicBool,
     pub shares: Mutex<Vec<ShareInfo>>,
 }
@@ -52,9 +56,13 @@ impl Remote {
             return Response::Err(libc::EHOSTUNREACH);
         }
         let msg = req.encode();
-        for _ in 0..2 {
-            let s = self.pool.lock().unwrap().pop();
-            let mut s = match s {
+        // Links kept open first (any of them may have been closed at the
+        // other end meanwhile), then one new link: only if that fails too
+        // is the PC away.
+        loop {
+            let kept = self.pooled();
+            let fresh = kept.is_none();
+            let mut s = match kept {
                 Some(s) => s,
                 None => match self.connect() {
                     Ok(s) => s,
@@ -64,14 +72,10 @@ impl Remote {
             let answer = wire::send(&mut s, &msg).and_then(|_| wire::recv(&mut s)).and_then(|b| Response::decode(&b));
             match answer {
                 Ok(r) => {
-                    let mut pool = self.pool.lock().unwrap();
-                    if pool.len() < POOL {
-                        pool.push(s);
-                    }
+                    self.keep(s);
                     return r;
                 }
-                // A link kept open may have been closed at the other end
-                // meanwhile: one more try on a new one.
+                Err(_) if fresh => break,
                 Err(_) => continue,
             }
         }
@@ -90,10 +94,7 @@ impl Remote {
         match answer {
             Ok((s, Response::Shares(list))) => {
                 *self.shares.lock().unwrap() = list.into_iter().filter(|s| crate::store::check_display_name(&s.name).is_ok()).collect();
-                let mut pool = self.pool.lock().unwrap();
-                if pool.len() < POOL {
-                    pool.push(s);
-                }
+                self.keep(s);
                 self.online.store(true, Ordering::Relaxed);
                 true
             }
@@ -101,6 +102,21 @@ impl Remote {
                 self.gone();
                 false
             }
+        }
+    }
+
+    /// A link kept open and used lately, if there is one (those quiet too
+    /// long are closed here: the other end has, or soon will).
+    fn pooled(&self) -> Option<ClientStream> {
+        let mut pool = self.pool.lock().unwrap();
+        pool.retain(|(_, used)| used.elapsed() < KEEP_IDLE);
+        pool.pop().map(|(s, _)| s)
+    }
+
+    fn keep(&self, s: ClientStream) {
+        let mut pool = self.pool.lock().unwrap();
+        if pool.len() < POOL {
+            pool.push((s, Instant::now()));
         }
     }
 

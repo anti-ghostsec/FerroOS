@@ -382,9 +382,14 @@ pub fn hide_sessions_sockets(runtime: Option<&Path>, keep: &[PathBuf]) -> io::Re
         over.push(r.to_path_buf());
     }
     over.retain(|o| o.symlink_metadata().is_ok_and(|m| m.is_dir()));
+    // The Shared Drive (ferro-shared) is in the session's folder too: put
+    // back, so its pictures and films open like any other (read as the rest
+    // of the files are; nothing in it runs, its mount says noexec).
+    let drives: Vec<PathBuf> = over.iter().map(|o| o.join("Shared Drive")).collect();
     // What's to be put back: files and folders (not links) in those folders.
     let keep: Vec<(&PathBuf, bool)> = keep
         .iter()
+        .chain(drives.iter().filter(|d| is_mount_point(d)))
         .filter(|k| over.iter().any(|o| k.starts_with(o) && *k != o))
         .filter_map(|k| k.symlink_metadata().ok().filter(|m| !m.file_type().is_symlink()).map(|m| (k, m.is_dir())))
         .collect();
@@ -434,6 +439,15 @@ pub fn hide_sessions_sockets(runtime: Option<&Path>, keep: &[PathBuf]) -> io::Re
         }
     }
     Ok(())
+}
+
+/// Whether `path` has something mounted on it (the Shared Drive, not the
+/// empty folder it leaves behind when it's stopped).
+fn is_mount_point(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string("/proc/self/mountinfo") else { return false };
+    // The mount point is the fifth field, with spaces as \040.
+    let want = path.to_string_lossy().replace(' ', "\\040");
+    text.lines().any(|l| l.split(' ').nth(4) == Some(want.as_str()))
 }
 
 const OPEN_TREE_CLONE: u32 = 1;

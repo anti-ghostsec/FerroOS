@@ -39,6 +39,7 @@ nft list tables >/dev/null || fail "nftables"
 
 install -m 755 /in/ferro-shared /usr/local/bin/ || fail "install ferro-shared"
 install -m 755 /in/heavy/ferro-shared-gate /usr/local/sbin/ || fail "install the gate"
+install -m 755 /in/ferro-jail /usr/local/bin/ || fail "install ferro-jail"
 # The firewall, exactly as harden.sh writes it.
 sed -n "/^cat >\/etc\/nftables.conf <<'EOF'/,/^EOF/p" /in/heavy/harden.sh | sed '1d;$d' >/tmp/nftables.conf
 grep -q shared_if /tmp/nftables.conf || fail "no shared_if in harden.sh's firewall"
@@ -227,6 +228,15 @@ T1=$(date +%s%N)
 check "and within a second" "$([ $(((T1 - T0) / 1000000)) -lt 1000 ] && echo yes || echo "$(((T1 - T0) / 1000000)) ms")" yes
 check "the whole film, the same" "$(inside A sh -c 'sha256sum <"$0"' "$(drive A)/Movies/Films/film.mkv")" "$(sha256sum </tmp/B/files/Movies/Films/film.mkv)"
 check "a clip read from A" "$(inside A cat "$(drive A)/Movies/Films/clip.mkv")" "a clip"
+# Links kept open are closed by the other PC after 20 quiet seconds: after
+# longer than that, what's opened still opens (not "No route to host").
+sleep 25
+check "after a quiet half minute: a folder listed" "$(inside A ls "$(drive A)/Movies/Films" 2>&1 | grep -c -e '^clip.mkv$' -e '^film.mkv$')" 2
+check "and a file read" "$(inside A cat "$(drive A)/Movies/Films/clip.mkv" 2>&1)" "a clip"
+# Pictures, films and comics open in a jail (ferro-jail) that hides the
+# session's folder, where the drive is: the drive is put back in it.
+check "the Video Player's jail: the clip read" "$(inside A env $(env_of A) ferro-jail --exec /usr/bin/cat /usr/bin/cat "$(drive A)/Movies/Films/clip.mkv" 2>&1)" "a clip"
+check "the jail: nothing written in a folder others may change" "$(inside A env $(env_of A) ferro-jail --exec /usr/bin/touch /usr/bin/touch "$(drive A)/Inbox/jailed" >/dev/null 2>&1; [ -e /tmp/B/files/Inbox/jailed ] && echo written || echo refused)" refused
 check "B's disk has no record of when A read it" "$(stat -c %x /tmp/B/files/Movies/Films/clip.mkv | cut -c1-10)" 2000-01-01
 check "read-only: no writing" "$(inside A sh -c "echo x >'$(drive A)/Movies/new'" 2>/dev/null && echo written || echo refused)" refused
 check "read-only: no deleting" "$(inside A rm -f "$(drive A)/Movies/Films/film.mkv" 2>/dev/null; [ -f /tmp/B/files/Movies/Films/film.mkv ] && echo kept)" kept
