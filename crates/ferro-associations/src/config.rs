@@ -360,8 +360,10 @@ pub fn parse_desktop_entry_content(content: &str, working_dir: Option<&Path>) ->
 /// Whether `path` may be started as a program (or, for a `.desktop` file,
 /// have its `Exec=` line run) when it's opened. Only what the user (or the
 /// system) put there on purpose: a file of theirs or root's that nobody
-/// else can change, marked executable, and not on a USB stick or other
-/// removable or foreign file system, where every file can look executable.
+/// else can change, and marked executable, on any drive (a USB stick or
+/// another disk too) whose file system keeps that mark. Not on one that
+/// doesn't (FAT, exFAT, NTFS, discs, network shares), where every file can
+/// look executable.
 /// The system's own application folders count as marked.
 pub fn trusted_launcher(path: &Path) -> bool {
     let Ok(resolved) = fs::canonicalize(path) else { return false };
@@ -419,13 +421,12 @@ fn script_command(path: &Path) -> String {
     format!("cd {} && ferro-terminal --hold -e {run}", shell_quote(&dir.to_string_lossy()))
 }
 
-/// USB sticks, SD cards, discs and other systems' file systems: what's on
-/// them came from elsewhere.
+/// Other systems' file systems (FAT, exFAT, NTFS, discs, network shares):
+/// they don't keep who may run a file, so every file can look runnable.
+/// Linux ones (ext4, btrfs...) do, on a USB stick or another disk as much as
+/// on this PC's own: there a file runs only if it was marked to.
 #[cfg(unix)]
 fn on_removable_media(path: &Path) -> bool {
-    if ["/media/", "/run/media/", "/mnt/"].iter().any(|d| path.starts_with(d)) {
-        return true;
-    }
     let Ok(c) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return true };
     // SAFETY: statfs fills the struct for a valid C path.
     let mut st: libc::statfs = unsafe { std::mem::zeroed() };
@@ -505,7 +506,7 @@ fn windows_program_command(path: &Path, resolved: &Path) -> String {
         false
     };
     if removable {
-        return "zenity --info --title 'Windows program' --text 'Programs are not started straight from a CD or USB stick. Copy the folder to your Documents first, or run it from a terminal: wine /path/to/SETUP.EXE'".into();
+        return "zenity --info --title 'Windows program' --text 'Programs are not started straight from a CD, or a USB stick or drive formatted for Windows. Copy the folder to your Documents first, or run it from a terminal: wine /path/to/SETUP.EXE'".into();
     }
     let quoted = shell_quote(&path.to_string_lossy());
     format!(

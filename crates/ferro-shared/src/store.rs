@@ -114,7 +114,9 @@ impl Config {
                 continue;
             }
             let (Some(key), Some(secret)) = (unhex::<32>(f[0]), unhex::<32>(f[1])) else { continue };
-            c.peers.push(Peer { key, secret, name: f[2].to_owned(), addr: f.get(3).and_then(|a| a.parse().ok()) });
+            // Where a PC was isn't kept (older versions did, in a fourth
+            // field): it's found on the home network each time.
+            c.peers.push(Peer { key, secret, name: f[2].to_owned(), addr: None });
         }
         for line in read("shares").lines() {
             let f: Vec<&str> = line.splitn(3, '\t').collect();
@@ -134,8 +136,7 @@ impl Config {
         write_private(&d.join("name"), format!("{}\n", self.name).as_bytes())?;
         let mut peers = String::new();
         for p in &self.peers {
-            let addr = p.addr.map(|a| a.to_string()).unwrap_or_default();
-            peers += &format!("{}\t{}\t{}\t{}\n", hex(&p.key), hex(&p.secret), p.name, addr);
+            peers += &format!("{}\t{}\t{}\n", hex(&p.key), hex(&p.secret), p.name);
         }
         write_private(&d.join("peers"), peers.as_bytes())?;
         let mut shares = String::new();
@@ -202,7 +203,11 @@ mod tests {
             off: false,
         };
         c.save_to(&d).unwrap();
-        assert_eq!(Config::load_from(&d), c);
+        // All but where the laptop was: that isn't kept.
+        let mut without = c.clone();
+        without.peers[0].addr = None;
+        assert_eq!(Config::load_from(&d), without);
+        assert!(!fs::read_to_string(d.join("peers")).unwrap().contains("192.168"));
         let mode = fs::metadata(d.join("peers")).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let k = identity_in(&d).unwrap();

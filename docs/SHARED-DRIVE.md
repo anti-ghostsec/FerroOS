@@ -74,9 +74,11 @@ to the laptop's disk, so a full disk doesn't matter.
   authenticated key exchange, so the code can't be guessed by watching the
   network). Both PCs must be on a network marked as home. Each PC then keeps the other's public key; that is the pairing.
   Unpairing on either side forgets the key.
-- **Finding each other**: a paired PC is looked for at the address it last
-  had. If it's moved, a small encrypted "who's here" packet goes to the
-  home network; only paired PCs can read it or answer. Nothing is
+- **Finding each other**: a small encrypted "who's here" packet goes to
+  the home network; only paired PCs can read it or answer. Where a PC was
+  is kept in memory only, never on the disk, so there's no record of which
+  address each PC had. Reading a shared folder doesn't change the time its
+  files were last read on the PC they're on, either. Nothing is
   announced in the clear (no mDNS, no NetBIOS), so a stranger on the
   network can't even tell the drive exists.
 

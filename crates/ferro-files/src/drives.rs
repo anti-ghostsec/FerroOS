@@ -277,19 +277,24 @@ fn label_for(b: &Block, removable: bool) -> String {
     }
 }
 
-/// Network shares and the like that are mounted under /media or /mnt but
-/// aren't block devices, from the kernel's list of mounts (so only ones that
-/// really are mounted).
-fn other_mounts(known: &[PathBuf]) -> Vec<(String, PathBuf)> {
-    let mut found = Vec::new();
-    for line in fs::read_to_string("/proc/mounts").unwrap_or_default().lines() {
+/// What's mounted under /media, /run/media or /mnt that lsblk didn't give
+/// (network shares, and volumes it couldn't place: an encrypted one opened
+/// by hand, a disk image), from the kernel's list of mounts (`mounts`, as
+/// /proc/mounts has it), so only ones that really are mounted.
+fn other_mounts(mounts: &str, known: &[PathBuf]) -> Vec<(String, PathBuf)> {
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for line in mounts.lines() {
         let mut f = line.split_whitespace();
-        let (Some(_dev), Some(mnt), Some(fstype)) = (f.next(), f.next(), f.next()) else { continue };
+        let (Some(dev), Some(mnt), Some(fstype)) = (f.next(), f.next(), f.next()) else { continue };
         let mnt = unescape(&mnt.replace("\\040", " "));
         let shared = matches!(fstype, "cifs" | "smb3" | "nfs" | "nfs4" | "sshfs" | "fuse.sshfs" | "davfs" | "fuse.rclone");
+        // A disk's or volume's (ntfs-3g and exFAT through FUSE are fuseblk).
+        let volume = dev.starts_with("/dev/") && fstype != "squashfs";
         let path = PathBuf::from(&mnt);
-        if shared && (mnt.starts_with("/media/") || mnt.starts_with("/mnt/") || mnt.starts_with("/run/media/")) && !known.contains(&path) {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("Network Drive").to_owned();
+        let under = mnt.starts_with("/media/") || mnt.starts_with("/mnt/") || mnt.starts_with("/run/media/");
+        if (shared || volume) && under && !known.contains(&path) && !found.iter().any(|(_, p)| *p == path) {
+            let fallback = if shared { "Network Drive" } else { "Local Disk" };
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or(fallback).to_owned();
             found.push((name, path));
         }
     }
@@ -356,11 +361,11 @@ pub fn detect_drives() -> Vec<DetectedDrive> {
         let erasable = erasable(&blocks, b, removable);
         drives.push(DetectedDrive { letter, label: label_for(b, removable), path, icon: icons::DRIVE, erasable });
     }
-    for (label, path) in other_mounts(&known) {
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    for (label, path) in other_mounts(&mounts, &known) {
         let Some(letter) = letters.next() else { break };
         drives.push(DetectedDrive { letter, label, path, icon: icons::DRIVE, erasable: None });
     }
-    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
     if let Some(path) = shared_drive(&mounts) {
         if let Some(letter) = letters.next() {
             drives.push(DetectedDrive { letter, label: "Shared Drive".to_string(), path, icon: icons::NETWORK, erasable: None });
@@ -529,5 +534,20 @@ NAME="/dev/sdc1" PKNAME="/dev/sdc" TYPE="part" FSTYPE="vfat" PARTTYPE="0xc" LABE
         assert_eq!(unescape(r"plain"), "plain");
         assert_eq!(unescape(r"end\x2"), r"end\x2");
         assert_eq!(unescape("\\xé!"), "\\xé!");
+    }
+
+    #[test]
+    fn volumes_lsblk_missed_are_drives() {
+        let mounts = "/dev/mapper/ver /media/a/ver ext3 rw,nosuid,nodev 0 0\n\
+/dev/sdc1 /media/a/USB\\040STICK fuseblk rw 0 0\n\
+/dev/sdd1 /media/a/Known ext4 rw 0 0\n\
+/dev/loop3 /snap/core/1 squashfs ro 0 0\n\
+/dev/loop4 /mnt/app squashfs ro 0 0\n\
+//nas/films /mnt/films cifs rw 0 0\n\
+/dev/mapper/ferro-system / ext4 rw 0 0\n\
+tmpfs /media/a/ram tmpfs rw 0 0\n";
+        let found = other_mounts(mounts, &[PathBuf::from("/media/a/Known")]);
+        let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["ver", "USB STICK", "films"]);
     }
 }

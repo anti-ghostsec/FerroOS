@@ -1026,6 +1026,27 @@ shot5 38e-script-full-runtime
 real xdotool windowkill "$fw" 2>/dev/null
 for t in xterm lxterminal alacritty; do killall -9 "$t" 2>/dev/null; done
 umount /tmp/fullrun 2>/dev/null
+# Again on another drive mounted under /media, as a USB stick or an opened
+# encrypted volume is: one that keeps the mark (here a tmpfs, as this VM
+# has no loop devices), so a marked script there runs too.
+rm -f /home/gatetest/script-ran
+{ mkdir -p /media/gatetest/Vol && mount -t tmpfs -o size=1m,mode=755 tmpfs /media/gatetest/Vol && chown gatetest /media/gatetest/Vol; } >>/out/script-files.log 2>&1
+as_user "mkdir -p /media/gatetest/Vol/Scripts && printf 'echo ran >\"\$HOME/script-ran\"\n' >/media/gatetest/Vol/Scripts/hello.sh && chmod 700 /media/gatetest/Vol/Scripts/hello.sh" >>/out/script-files.log 2>&1
+ls -la /media/gatetest/Vol/Scripts >>/out/script-files.log 2>&1
+as_user "$LP /usr/local/bin/ferro-files /media/gatetest/Vol/Scripts" >>/out/script-files.log 2>&1 &
+fw=""
+for _ in $(seq 100); do fw=$(real xdotool search --name 'Scripts$' 2>/dev/null | head -1); [ -n "$fw" ] && break; sleep 0.2; done
+sleep 1
+eval "$(real xdotool getwindowgeometry --shell "$fw" 2>/dev/null)"
+real xdotool windowactivate --sync "$fw" 2>/dev/null
+real xdotool mousemove $((X + dx)) $((Y + dy)) click --repeat 2 --delay 120 1 2>/dev/null
+ran=none
+for _ in $(seq 60); do [ -e /home/gatetest/script-ran ] && { ran=ran; break; }; sleep 0.5; done
+pcheck "on another drive under /media, marked: double-clicked, it runs" "$ran" ran
+shot5 38f-script-other-drive
+real xdotool windowkill "$fw" 2>/dev/null
+for t in xterm lxterminal alacritty; do killall -9 "$t" 2>/dev/null; done
+umount /media/gatetest/Vol 2>/dev/null
 as_user "rm -rf Scripts script-ran"
 
 # Help, in a window with a scroll bar.

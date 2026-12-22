@@ -161,6 +161,9 @@ echo "secret" >/tmp/B/private/diary.txt
 ln -s /tmp/B/private/diary.txt /tmp/B/files/Movies/diary
 ln -s ../../private/diary.txt /tmp/B/files/Movies/Films/up
 head -c 64000000 /dev/urandom >/tmp/B/files/Movies/Films/film.mkv
+# Read only from A, through the drive; last read long ago, as B's disk has it.
+echo "a clip" >/tmp/B/files/Movies/Films/clip.mkv
+touch -a -d 2000-01-01 /tmp/B/files/Movies/Films/clip.mkv
 on A ferro-shared share /tmp/A/files/Pictures || fail "share Pictures"
 on A ferro-shared share /tmp/A/files/Music || fail "share A's Music"
 on B ferro-shared share /tmp/B/files/Movies || fail "share Movies"
@@ -223,6 +226,8 @@ inside A dd if="$(drive A)/Movies/Films/film.mkv" bs=1M skip=20 count=1 of=/dev/
 T1=$(date +%s%N)
 check "and within a second" "$([ $(((T1 - T0) / 1000000)) -lt 1000 ] && echo yes || echo "$(((T1 - T0) / 1000000)) ms")" yes
 check "the whole film, the same" "$(inside A sh -c 'sha256sum <"$0"' "$(drive A)/Movies/Films/film.mkv")" "$(sha256sum </tmp/B/files/Movies/Films/film.mkv)"
+check "a clip read from A" "$(inside A cat "$(drive A)/Movies/Films/clip.mkv")" "a clip"
+check "B's disk has no record of when A read it" "$(stat -c %x /tmp/B/files/Movies/Films/clip.mkv | cut -c1-10)" 2000-01-01
 check "read-only: no writing" "$(inside A sh -c "echo x >'$(drive A)/Movies/new'" 2>/dev/null && echo written || echo refused)" refused
 check "read-only: no deleting" "$(inside A rm -f "$(drive A)/Movies/Films/film.mkv" 2>/dev/null; [ -f /tmp/B/files/Movies/Films/film.mkv ] && echo kept)" kept
 check "others may change it: written on B" "$(inside A sh -c "echo hello >'$(drive A)/Inbox/note.txt'" && cat /tmp/B/files/Inbox/note.txt)" hello
@@ -281,6 +286,7 @@ WROTE=$(find / -xdev -newer /tmp/marker -type f 2>/dev/null |
 check "nothing else written" "$WROTE" ""
 check "fusermount's lock file: empty" "$(stat -c %s /etc/mtab.fuselock 2>/dev/null || echo 0)" 0
 check "settings: only these" "$(ls /tmp/A/cfg | tr '\n' ' ')" "homes key name peers shares "
+check "nor where the other PCs were" "$(cat /tmp/A/cfg/peers /tmp/B/cfg/peers | grep -c 192.168)" 0
 check "no logs in the journal or elsewhere" "$(ls /var/log 2>/dev/null | grep -ci shared)" 0
 
 echo "FERRO-BUILD-OK Shared Drive test: $FAILS checks failed"

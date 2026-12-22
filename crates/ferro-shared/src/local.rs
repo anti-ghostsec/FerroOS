@@ -95,6 +95,20 @@ impl Share {
 }
 
 fn open_beneath(dirfd: RawFd, path: &str, flags: i32) -> io::Result<OwnedFd> {
+    // Read without the time it was last read being changed on this PC's
+    // disk: that would be a record of when another PC looked. (Only the
+    // file's owner may ask that: for anything else, opened as it is. And
+    // not with O_PATH, which reads nothing and takes no other flag.)
+    if flags & (libc::O_WRONLY | libc::O_RDWR | libc::O_PATH) == 0 {
+        match open_how(dirfd, path, flags | libc::O_NOATIME) {
+            Err(e) if e.raw_os_error() == Some(libc::EPERM) => {}
+            r => return r,
+        }
+    }
+    open_how(dirfd, path, flags)
+}
+
+fn open_how(dirfd: RawFd, path: &str, flags: i32) -> io::Result<OwnedFd> {
     let c = CString::new(path).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     let how = OpenHow { flags: (flags | libc::O_CLOEXEC) as u64, mode: 0, resolve: RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS };
     // SAFETY: `how` is the open_how the kernel expects, sized as passed.

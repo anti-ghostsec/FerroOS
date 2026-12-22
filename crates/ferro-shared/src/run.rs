@@ -235,24 +235,6 @@ pub fn ensure_running(wait: bool) {
     }
 }
 
-/// Saves addresses PCs were found at, so they're tried there first next time.
-fn remember_addresses(remotes: &[Arc<Remote>]) {
-    let mut cfg = Config::load();
-    let mut changed = false;
-    for p in &mut cfg.peers {
-        if let Some(r) = remotes.iter().find(|r| r.key() == p.key) {
-            let a = r.addr();
-            if a.is_some() && a != p.addr {
-                p.addr = a;
-                changed = true;
-            }
-        }
-    }
-    if changed {
-        let _ = cfg.save();
-    }
-}
-
 pub fn run() -> io::Result<()> {
     // Running already: nothing to do.
     let Some(_lock) = lock() else { return Ok(()) };
@@ -336,7 +318,7 @@ pub fn run() -> io::Result<()> {
     let mut shown: Vec<(String, String)> = Vec::new();
     while !STOP.load(Ordering::Relaxed) {
         let cfg = Config::load();
-        // Addresses saved by this loop itself (PCs found) change nothing.
+        // Addresses (from older versions, which kept them) change nothing.
         let without_addrs = |c: &Config| {
             let mut c = c.clone();
             c.peers.iter_mut().for_each(|p| p.addr = None);
@@ -374,13 +356,11 @@ pub fn run() -> io::Result<()> {
             let force = heard.swap(false, Ordering::Relaxed);
             let refresh_all = last_refresh.elapsed() > Duration::from_secs(15);
             let mut missing = Vec::new();
-            let mut found = false;
             for (i, r) in remotes.iter().enumerate() {
                 let online = r.online.load(Ordering::Relaxed);
                 let due = st.next_try.get(i).is_some_and(|t| Instant::now() >= *t);
                 if (online && refresh_all) || (!online && (due || force)) {
                     let ok = r.refresh();
-                    found |= ok && !online;
                     if let Some(t) = st.next_try.get_mut(i) {
                         *t = Instant::now() + Duration::from_secs(if ok { 0 } else { 5 });
                     }
@@ -391,9 +371,6 @@ pub fn run() -> io::Result<()> {
             }
             if refresh_all {
                 last_refresh = Instant::now();
-            }
-            if found {
-                remember_addresses(&remotes);
             }
             if !missing.is_empty() && st.last_ask.elapsed() > Duration::from_secs(10) {
                 if let Some(f) = finder.lock().unwrap().as_ref() {
