@@ -440,15 +440,73 @@ fn forget_other_copies(ssid: &str, keep: &str) {
 
 /// nmcli's words to save `ssid` with its security said outright, so
 /// NetworkManager needn't work it out from a scan (when it can't, it fails
-/// with "key-mgmt: property is missing").
-fn add_wifi_args(ssid: &str, km: &str, password: &str) -> Vec<String> {
+/// with "key-mgmt: property is missing"). Never the password: a program's
+/// words can be read by every other program while it runs.
+fn add_wifi_args(ssid: &str, km: &str, hidden: bool) -> Vec<String> {
     let mut a: Vec<String> = ["connection", "add", "type", "wifi", "ifname", "*", "con-name", ssid, "ssid", ssid].map(String::from).to_vec();
-    match km {
-        "none" => {}
-        "owe" => a.extend(["wifi-sec.key-mgmt".into(), "owe".into()]),
-        _ => a.extend(["wifi-sec.key-mgmt".into(), km.into(), "wifi-sec.psk".into(), password.into()]),
+    if km != "none" && !km.is_empty() {
+        a.extend(["wifi-sec.key-mgmt".into(), km.into()]);
+    }
+    if hidden {
+        a.extend(["802-11-wireless.hidden".into(), "yes".into()]);
     }
     a
+}
+
+/// The line that gives nmcli a network's password (its `passwd-file`).
+/// nmcli drops spaces around it and reads a backslash as the start of an
+/// escape, so those are given as escapes themselves (octal, as in C).
+fn password_line(password: &str) -> String {
+    let given: String =
+        password.chars().map(|c| if matches!(c, ' ' | '\\' | '\t') { format!("\\{:03o}", c as u32) } else { c.to_string() }).collect();
+    format!("802-11-wireless-security.psk:{given}\n")
+}
+
+/// Joins the saved network `uuid`, its password given to nmcli through a
+/// pipe only the two of them hold; NetworkManager keeps it once it's joined.
+#[cfg(target_os = "linux")]
+fn join_saved(uuid: &str, km: &str, password: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let up = ["connection", "up", "uuid", uuid];
+    if !matches!(km, "wpa-psk" | "sae") {
+        return nmcli(&up).map(|_| ());
+    }
+    if password.contains(['\n', '\r', '\0']) {
+        return Err("a Wi-Fi password can't have a line break in it".into());
+    }
+    let mut child = Command::new("nmcli")
+        .args(up)
+        .args(["passwd-file", "/proc/self/fd/0"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Error running nmcli: {e}"))?;
+    // (Taken, so the pipe closes: nmcli reads to its end.)
+    let given = child.stdin.take().map(|mut p| p.write_all(password_line(password).as_bytes()));
+    let o = child.wait_with_output().map_err(|e| format!("Error running nmcli: {e}"))?;
+    if o.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&o.stderr).trim().to_string();
+    Err(if said.is_empty() { format!("nmcli couldn't be given the password ({given:?})") } else { said })
+}
+
+/// Saves the network under a name of its own, joins it, and forgets older
+/// copies of it (an old password, or one saved without its security). If it
+/// can't be joined, only the new copy is taken away again: a wrong password
+/// isn't kept, and what was saved before stays.
+#[cfg(target_os = "linux")]
+fn save_and_join(ssid: &str, km: &str, hidden: bool, password: &str) -> Result<(), String> {
+    let out = nmcli(&add_wifi_args(ssid, km, hidden))?;
+    let uuid = added_uuid(&out).ok_or("NetworkManager didn't say what it saved.")?;
+    if let Err(e) = join_saved(&uuid, km, password) {
+        let _ = nmcli(&["connection", "delete", "uuid", &uuid]);
+        return Err(e);
+    }
+    forget_other_copies(ssid, &uuid);
+    Ok(())
 }
 
 fn connect_wifi(ssid: &str, password: &str, security: &str, st: &mut State) {
@@ -461,32 +519,10 @@ fn connect_wifi(ssid: &str, password: &str, security: &str, st: &mut State) {
     };
     #[cfg(target_os = "linux")]
     {
-        // Saved under a name of its own, joined, and taken away again if it
-        // couldn't be (a wrong password isn't kept).
-        let add = add_wifi_args(ssid, km, password);
-        let uuid = match nmcli(&add) {
-            Ok(out) => added_uuid(&out),
-            Err(e) => {
-                st.wifi_status = format!("Connection failed: {e}");
-                return;
-            }
+        st.wifi_status = match save_and_join(ssid, km, false, password) {
+            Ok(()) => format!("Connected to {ssid} successfully."),
+            Err(e) => format!("Connection failed: {e}"),
         };
-        let Some(uuid) = uuid else {
-            st.wifi_status = "Connection failed: NetworkManager didn't say what it saved.".into();
-            return;
-        };
-        match nmcli(&["connection", "up", "uuid", &uuid]) {
-            Ok(_) => {
-                // Older copies of it saved (an old password, or one saved
-                // without its security): this one replaces them.
-                forget_other_copies(ssid, &uuid);
-                st.wifi_status = format!("Connected to {ssid} successfully.");
-            }
-            Err(e) => {
-                let _ = nmcli(&["connection", "delete", "uuid", &uuid]);
-                st.wifi_status = format!("Connection failed: {e}");
-            }
-        }
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -548,33 +584,15 @@ fn wifi_profiles(text: &str) -> Vec<String> {
     found.into_iter().map(|(_, _, uuid)| uuid).collect()
 }
 
-/// nmcli's words to join the network again, or why it's left alone: only
-/// open networks and ones with a password can be set up from what's saved.
-fn reconnect_args(w: &SavedWifi) -> Result<Vec<String>, String> {
-    let mut a: Vec<String> = ["dev", "wifi", "connect", &w.ssid].map(String::from).to_vec();
+/// Why a saved network is left alone, if it is: only open networks and ones
+/// with a password can be set up from what's saved.
+fn can_set_up(w: &SavedWifi) -> Result<(), String> {
     match w.key_mgmt.as_str() {
-        "" => {}
-        "wpa-psk" | "sae" if !w.psk.is_empty() => a.extend(["password".into(), w.psk.clone()]),
-        "wpa-psk" | "sae" => return Err(format!("Couldn't read {}'s password, so it's left as it was.", w.ssid)),
-        _ => return Err(format!("{} signs in a way this can't set up again, so it's left as it was.", w.ssid)),
+        "" => Ok(()),
+        "wpa-psk" | "sae" if !w.psk.is_empty() => Ok(()),
+        "wpa-psk" | "sae" => Err(format!("Couldn't read {}'s password, so it's left as it was.", w.ssid)),
+        _ => Err(format!("{} signs in a way this can't set up again, so it's left as it was.", w.ssid)),
     }
-    if w.hidden {
-        a.extend(["hidden".into(), "yes".into()]);
-    }
-    Ok(a)
-}
-
-/// nmcli's words to save the network again without joining it, so a reset
-/// that couldn't connect (out of reach, say) doesn't lose the password.
-fn resave_args(w: &SavedWifi) -> Vec<String> {
-    let mut a: Vec<String> = ["connection", "add", "type", "wifi", "con-name", &w.ssid, "ssid", &w.ssid].map(String::from).to_vec();
-    if !w.key_mgmt.is_empty() {
-        a.extend(["wifi-sec.key-mgmt".into(), w.key_mgmt.clone(), "wifi-sec.psk".into(), w.psk.clone()]);
-    }
-    if w.hidden {
-        a.extend(["802-11-wireless.hidden".into(), "yes".into()]);
-    }
-    a
 }
 
 #[cfg(target_os = "linux")]
@@ -586,8 +604,8 @@ fn nmcli<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Result<String, String> {
     }
 }
 
-/// Forgets the Wi-Fi network in use (or the one used last), every saved copy
-/// of it, and joins it again from scratch with the saved password: what
+/// Joins the Wi-Fi network in use (or the one used last) again from scratch
+/// with the saved password, and forgets every older copy of it: what
 /// fixes a saved network that's gone bad (connected, but nothing loads).
 fn reset_wifi(st: &mut State) {
     #[cfg(target_os = "linux")]
@@ -606,37 +624,20 @@ fn reset_saved_wifi() -> String {
     let Ok(list) = nmcli(&["-t", "-f", "UUID,TYPE,TIMESTAMP,ACTIVE", "connection", "show"]) else {
         return "Couldn't read the saved networks.".into();
     };
-    let saved: Vec<(String, Option<SavedWifi>)> = wifi_profiles(&list)
-        .into_iter()
-        .map(|uuid| {
-            let w = nmcli(&["-s", "-t", "connection", "show", "uuid", &uuid]).ok().as_deref().and_then(parse_saved_wifi);
-            (uuid, w)
-        })
-        .collect();
-    let Some((_, Some(w))) = saved.first() else { return "There's no saved Wi-Fi network to reset.".into() };
-    let args = match reconnect_args(w) {
-        Ok(a) => a,
-        Err(why) => return why,
-    };
-    for (uuid, other) in &saved {
-        if other.as_ref().is_some_and(|o| o.ssid == w.ssid) {
-            if let Err(e) = nmcli(&["connection", "delete", "uuid", uuid]) {
-                return format!("Couldn't forget {}: {e}", w.ssid);
-            }
-        }
+    let saved = wifi_profiles(&list)
+        .first()
+        .and_then(|uuid| nmcli(&["-s", "-t", "connection", "show", "uuid", uuid]).ok())
+        .as_deref()
+        .and_then(parse_saved_wifi);
+    let Some(w) = saved else { return "There's no saved Wi-Fi network to reset.".into() };
+    if let Err(why) = can_set_up(&w) {
+        return why;
     }
-    // Saved again with its security said outright (`dev wifi connect`
-    // leaves NetworkManager to work it out, and fails when it can't), then
-    // joined; kept even if that fails (out of reach, say).
-    let _ = args;
-    let uuid = match nmcli(&resave_args(w)) {
-        Ok(out) => added_uuid(&out),
-        Err(e) => return format!("Reset {}, but couldn't save it again: {e}", w.ssid),
-    };
-    let Some(uuid) = uuid else { return format!("Reset {}, but NetworkManager didn't say what it saved.", w.ssid) };
-    match nmcli(&["connection", "up", "uuid", &uuid]) {
-        Ok(_) => format!("Reset {}: connected again.", w.ssid),
-        Err(e) => format!("Reset {}, but couldn't connect: {e}", w.ssid),
+    // Set up anew from nothing but its name, security and password, and
+    // every older copy forgotten once that works.
+    match save_and_join(&w.ssid, &w.key_mgmt, w.hidden, &w.psk) {
+        Ok(()) => format!("Reset {}: connected again.", w.ssid),
+        Err(e) => format!("Couldn't join {} afresh, so it's left as it was: {e}", w.ssid),
     }
 }
 
@@ -1630,35 +1631,20 @@ mod tests {
         assert_eq!(key_mgmt("WPA2/WPA3"), Ok("wpa-psk"));
         assert!(key_mgmt("WPA2 802.1X").is_err());
         assert!(key_mgmt("WEP").is_err());
+        // The password is never among nmcli's words.
         assert_eq!(
-            add_wifi_args("Home", "sae", "pw"),
-            [
-                "connection",
-                "add",
-                "type",
-                "wifi",
-                "ifname",
-                "*",
-                "con-name",
-                "Home",
-                "ssid",
-                "Home",
-                "wifi-sec.key-mgmt",
-                "sae",
-                "wifi-sec.psk",
-                "pw"
-            ]
+            add_wifi_args("Home", "sae", false),
+            ["connection", "add", "type", "wifi", "ifname", "*", "con-name", "Home", "ssid", "Home", "wifi-sec.key-mgmt", "sae"]
         );
-        assert_eq!(add_wifi_args("Cafe", "none", "ignored").len(), 10, "an open network: no password saved");
-        assert_eq!(reconnect_args(&wifi("Home", "wpa-psk", "secret", false)).unwrap(), ["dev", "wifi", "connect", "Home", "password", "secret"]);
-        assert_eq!(reconnect_args(&wifi("Cafe", "", "", true)).unwrap(), ["dev", "wifi", "connect", "Cafe", "hidden", "yes"]);
-        // No password read, or a work/school sign-in: nothing is forgotten.
-        assert!(reconnect_args(&wifi("Home", "sae", "", false)).is_err());
-        assert!(reconnect_args(&wifi("Work", "wpa-eap", "", false)).is_err());
-        assert_eq!(
-            resave_args(&wifi("Home", "sae", "secret", false)),
-            ["connection", "add", "type", "wifi", "con-name", "Home", "ssid", "Home", "wifi-sec.key-mgmt", "sae", "wifi-sec.psk", "secret"]
-        );
+        assert_eq!(add_wifi_args("Cafe", "none", false).len(), 10, "an open network: no security");
+        assert_eq!(add_wifi_args("Cafe", "", true)[10..], ["802-11-wireless.hidden", "yes"]);
+        assert_eq!(password_line("a:b"), "802-11-wireless-security.psk:a:b\n");
+        assert_eq!(password_line(" a\\b "), "802-11-wireless-security.psk:\\040a\\134b\\040\n");
+        assert!(can_set_up(&wifi("Home", "wpa-psk", "secret", false)).is_ok());
+        assert!(can_set_up(&wifi("Cafe", "", "", true)).is_ok());
+        // No password read, or a work/school sign-in: left as it was.
+        assert!(can_set_up(&wifi("Home", "sae", "", false)).is_err());
+        assert!(can_set_up(&wifi("Work", "wpa-eap", "", false)).is_err());
     }
 
     #[test]

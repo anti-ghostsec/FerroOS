@@ -6,7 +6,8 @@
 # NetworkManager settings from harden.sh. ferro-network --join joins each the
 # way the Network window's Connect does:
 # - a WPA2 network with its password, a WPA3 one, and an open one with no
-#   password asked
+#   password asked; the passwords never among a program's words, where any
+#   other program could read them
 # - a wrong password: not joined, and not kept
 # - joined twice: saved once
 
@@ -93,6 +94,11 @@ saved() { nmcli -t -f TYPE,NAME connection show | grep -c "^802-11-wireless:$1\$
 # nmcli's -t and -g put a backslash before a ':' in a name.
 active() { [ "$(nmcli -g GENERAL.CONNECTION dev show "$sta" | sed 's/\\:/:/g')" = "$1" ]; }
 
+# Every program's words while networks are joined, read as another person
+# would: looked through at the end.
+setpriv --reuid=65534 --regid=65534 --clear-groups sh -c 'while :; do cat /proc/[0-9]*/cmdline 2>/dev/null | tr "\0" " "; echo; done' >/tmp/words.log &
+watcher=$!
+
 echo "== WPA2, the right password"
 echo 'correct horse battery' | ferro-network --join "Ferro Home"
 check $? "joined Ferro Home"
@@ -114,6 +120,40 @@ echo "== WPA3"
 echo 'staple-it-down' | ferro-network --join "FerroWPA3"
 check $? "joined FerroWPA3"
 [ "$(nmcli -g 802-11-wireless-security.key-mgmt connection show FerroWPA3)" = sae ]; check $? "saved as WPA3 (sae)"
+
+echo "== a password with everything in it that could go wrong"
+kill "$(cat /tmp/$ap1.pid)"
+sleep 1
+ip addr flush dev "$ap1"
+kill "$(cat /tmp/dnsmasq-$ap1.pid)"
+odd=' a:b\\c #d "e" $f=%g '
+ap "$ap1" "Ferro Odd" 10.0.4 wpa=2 wpa_key_mgmt=WPA-PSK rsn_pairwise=CCMP "wpa_passphrase=$odd"
+n=0
+until nmcli dev wifi list --rescan yes >/dev/null 2>&1; nmcli -t -f SSID dev wifi list | grep -qx "Ferro Odd"; do
+    sleep 2
+    n=$((n + 1))
+    [ $n -lt 20 ] || break
+done
+# (The access point itself takes it, given the old way.)
+nmcli dev wifi connect "Ferro Odd" password "$odd" >/dev/null 2>&1; check $? "the access point takes that password"
+nmcli connection delete "Ferro Odd" >/dev/null 2>&1
+nmcli dev wifi list --rescan yes >/dev/null 2>&1
+printf '%s\n' "$odd" | ferro-network --join "Ferro Odd"
+check $? "joined Ferro Odd"
+f=$(grep -l '^id=Ferro Odd$' /etc/NetworkManager/system-connections/* /run/NetworkManager/system-connections/* 2>/dev/null | head -1)
+nmcli connection down "Ferro Odd" >/dev/null 2>&1
+nmcli connection up "Ferro Odd" >/dev/null 2>&1; check $? "its password was kept: joined again without it (saved in $f)"
+echo "== a wrong password for a network already saved: what was saved stays"
+echo 'not the password' | timeout 120 ferro-network --join "Ferro Odd"
+[ $? != 0 ]; check $? "not joined with a wrong password"
+[ "$(saved 'Ferro Odd')" = 1 ]; check $? "the saved copy is still there"
+nmcli connection up "Ferro Odd" >/dev/null 2>&1; check $? "and still joins"
+
+kill $watcher
+wait $watcher 2>/dev/null
+grep -aq 'nmcli connection up uuid' /tmp/words.log; check $? "the watcher saw nmcli at work"
+[ "$(grep -acE 'horse battery|not the password|staple-it-down' /tmp/words.log)" = 0 ]; check $? "no password was among a program's words"
+[ "$(grep -aF 'a:b' /tmp/words.log | grep -acv 'dev wifi connect')" = 0 ]; check $? "nor the odd one, but for the comparison"
 
 echo "== open, a ':' in its name"
 ferro-network --join "Ferro:Cafe" </dev/null

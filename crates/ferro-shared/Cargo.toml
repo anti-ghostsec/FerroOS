@@ -10,7 +10,7 @@ libc.workspace = true
 ferro-sandbox.workspace = true
 # The same rustls and ML-KEM ferro-net uses: keys agreed with X25519 and
 # ML-KEM-768 together.
-rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std"] }
 ring = "0.17"
 ml-kem = { version = "0.3", default-features = false }
 # Pairing by a code typed on the other PC (a password-authenticated key

@@ -742,15 +742,24 @@ fn wifi_heavy(args: &str, out: &mut dyn Write) -> io::Result<Option<String>> {
 }
 
 fn wifi_join_heavy(name: &str, password: &str, out: &mut dyn Write) -> io::Result<()> {
-    let mut cmd = std::process::Command::new("nmcli");
-    cmd.args(["dev", "wifi", "connect", name]);
-    if !password.is_empty() {
-        cmd.args(["password", password]);
-    }
-    match cmd.status() {
-        Ok(s) if s.success() => writeln!(out, "Connected to {name}."),
-        Ok(_) => writeln!(out, "Could not connect to {name} (wrong password or out of range)."),
-        Err(e) => writeln!(out, "nmcli: {e}"),
+    // As the Network window joins one, the password through a pipe: among a
+    // program's words, every other program could read it.
+    let joined = std::process::Command::new("ferro-network")
+        .args(["--join", name])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            if let Some(mut pipe) = c.stdin.take() {
+                // (It may ask for none, and have closed it.)
+                let _ = writeln!(pipe, "{password}");
+            }
+            c.wait_with_output()
+        });
+    match joined {
+        // (What it says names the network, and why it couldn't be joined.)
+        Ok(o) => writeln!(out, "{}", String::from_utf8_lossy(&o.stdout).trim()),
+        Err(e) => writeln!(out, "ferro-network: {e}"),
     }
 }
 

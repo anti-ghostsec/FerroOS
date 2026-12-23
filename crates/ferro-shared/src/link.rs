@@ -66,6 +66,9 @@ fn certified(pkcs8: &[u8]) -> io::Result<Arc<CertifiedKey>> {
 
 /// ring's, with X25519MLKEM768 the only way keys are agreed: both ends are
 /// ours, so there's no older PC to fall back for.
+// rustls warns that ring's own set has no post-quantum key exchange: ours is
+// put in just below.
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     let mut p = rustls::crypto::ring::default_provider();
     p.kx_groups = vec![&X25519_MLKEM768];

@@ -38,6 +38,24 @@ home=$(getent passwd "$name" | cut -d: -f6)
 uid=$(id -u "$name")
 gid=$(id -g "$name")
 
+# Everything done in their home is done as them, never as root: what's
+# there is theirs to change, and a link in place of a file (or of a folder
+# on the way to it) would lead root wherever it points.
+as_them() {
+    setpriv --reuid "$uid" --regid "$gid" --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all "$@" 6<&-
+}
+
+# Their cookie, from $1 (only root can read it): a new file put in place of
+# whatever has the name, a link included.
+give_cookie() {
+    as_them /bin/sh -c '
+        umask 077
+        new=$(mktemp "$1/.Xauthority.XXXXXX") || exit 1
+        cat >"$new" && [ -s "$new" ] && mv -fT "$new" "$1/.Xauthority" && exit 0
+        rm -f "$new"
+        exit 1' sh "$home" <"$1"
+}
+
 # The display is theirs now: they get a cookie. Through the gate (xinit
 # started the display as :5, see logon), a new one for :0: the gate lets in
 # only their programs and root's, and keeps the display's own cookie. It
@@ -72,10 +90,10 @@ if [ "$DISPLAY" = :5 ]; then
 fi
 if [ "$DISPLAY" = :5 ]; then
     xauth -q -f $D/user-auth add :0 . "$(mcookie)" || exit 1
-    install -m 600 -o "$name" -g "$(id -gn "$name")" $D/user-auth "$home/.Xauthority" || exit 1
+    give_cookie $D/user-auth || exit 1
     rm -f $D/user-auth
 else
-    install -m 600 -o "$name" -g "$(id -gn "$name")" $D/auth "$home/.Xauthority" || exit 1
+    give_cookie $D/auth || exit 1
 fi
 
 # A session at this screen and keyboard, so they (and nobody else) may use
@@ -87,9 +105,8 @@ chown "$uid:$gid" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 
 # GTK's list of recently opened files, where a program keeps one despite
-# its settings (/etc/gtk-*/settings.ini): gone at each logon. (rm takes
-# away a link put there, never what it points to.)
-rm -f "$home/.local/share/recently-used.xbel" "$home/.local/share/recently-used.xbel".*
+# its settings (/etc/gtk-*/settings.ini): gone at each logon.
+as_them /bin/sh -c 'rm -f "$1/.local/share/recently-used.xbel" "$1/.local/share/recently-used.xbel".*' sh "$home"
 
 # What the desktop prints goes nowhere: a log in their home would be a
 # record on disk of what they opened and when. The keyring's pipe is the

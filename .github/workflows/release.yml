@@ -249,7 +249,7 @@ jobs:
             FerroOS Heavy is a privacy-first, hardened Debian-based operating system featuring an authentic Windows 95 desktop experience with an ultra-lean memory footprint while supporting native 3D gaming, Steam/Proton, and GPU/CUDA workloads.
 
             ### Included Assets
-            - `ferroos-heavy.iso`: Live and installable Hybrid ISO image (BIOS & UEFI Secure Boot).
+            - `ferroos-heavy.iso`: Live and installable ISO image (DVD or USB stick). It starts on UEFI (Secure Boot too) and BIOS computers; installing needs UEFI.
             - `ferroos-heavy.iso.sha256`: SHA-256 checksum (catches a damaged download).
             - `ferroos-heavy-update.tar.gz` with its `.minisig` and `.pqsig`: what `ferro-update` fetches on an installed system, signed with both of FerroOS's release keys (it takes it only if both check out).
 

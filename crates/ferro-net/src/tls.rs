@@ -124,6 +124,9 @@ pub fn client_config(ech_configs: Option<&[u8]>, alpn: &[&[u8]]) -> Result<Arc<C
 /// recorded traffic stays secret unless both are broken, an elliptic curve
 /// by mathematics or a quantum computer and a lattice too. A server that
 /// doesn't know it answers to the X25519 share sent alongside.
+// rustls warns that ring's own set has no post-quantum key exchange: ours is
+// put in just below.
+#[allow(deprecated)]
 fn provider() -> rustls::crypto::CryptoProvider {
     let mut p = rustls::crypto::ring::default_provider();
     p.kx_groups.insert(0, &X25519_MLKEM768);
@@ -148,7 +151,7 @@ impl SupportedKxGroup for X25519MlKem768 {
     fn start(&self) -> Result<Box<dyn ActiveKeyExchange>, rustls::Error> {
         let x25519 = rustls::crypto::ring::kx_group::X25519.start()?;
         let mut seed = ml_kem::Seed::default();
-        rustls::crypto::ring::default_provider().secure_random.fill(&mut seed)?;
+        provider().secure_random.fill(&mut seed)?;
         let dk = ml_kem::DecapsulationKey::<MlKem768>::from_seed(seed);
         // The client's share: ML-KEM's encapsulation key, then X25519's.
         let mut share = dk.encapsulation_key().to_bytes().to_vec();

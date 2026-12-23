@@ -1292,6 +1292,31 @@ rm -f /tmp/mpvbus*
 rcheck "neither says anything went wrong" "$(grep -i 'not found\|exited\|refused\|killed\|no such file' /out/ferro-video.log /out/mpv-byname.log | grep -v -c 'VDPAU\|DRM\|drmGetDevices')" 0
 as_user 'rm -rf Videos Documents/t.wav'
 
+echo "== the display's cookie, given to the person as them"
+# As logon-session does it (its own functions, as root): a link a program
+# left where the cookie goes must not lead root into the system's folders.
+sed -n '/^as_them() {/,/^}/p; /^give_cookie() {/,/^}/p; /^as_them .*recently-used/p' /in/heavy/logon-session >/tmp/cookie.sh
+cookie_as_logon() { (name=gatetest; uid=$(id -u gatetest); gid=$(id -g gatetest); home=$(getent passwd gatetest | cut -d: -f6); . /tmp/cookie.sh; give_cookie /tmp/cookie.src) 2>/out/cookie.log; }
+CH=$(getent passwd gatetest | cut -d: -f6)
+cp -a $CH/.Xauthority /tmp/cookie.kept 2>/dev/null
+(umask 077; echo the-cookie >/tmp/cookie.src)
+rm -rf /tmp/rootdir $CH/.Xauthority; mkdir -m 755 /tmp/rootdir; echo kept >/tmp/rootdir/file; echo kept >/tmp/rootdir/recently-used.xbel
+cookie_as_logon; st=$?
+rcheck "the cookie is theirs, and nobody else's to read" "$st $(stat -c '%U %a' $CH/.Xauthority) $(cat $CH/.Xauthority)" "0 gatetest 600 the-cookie"
+rm -f $CH/.Xauthority; as_user 'ln -s /tmp/rootdir .Xauthority'
+cookie_as_logon; st=$?
+rcheck "a link to a folder of root's: replaced, nothing put in the folder" "$st $(ls /tmp/rootdir | tr '\n' ' ')$(stat -c '%F %U' $CH/.Xauthority)" "0 file recently-used.xbel regular file gatetest"
+rm -f $CH/.Xauthority; as_user 'ln -s /tmp/rootdir/file .Xauthority'
+cookie_as_logon; st=$?
+rcheck "a link to a file of root's: replaced, the file as it was" "$st $(cat /tmp/rootdir/file) $(stat -c '%U' /tmp/rootdir/file) $(cat $CH/.Xauthority)" "0 kept root the-cookie"
+mv $CH/.local/share /tmp/share.kept 2>/dev/null
+as_user 'mkdir -p .local; ln -s /tmp/rootdir .local/share'
+cookie_as_logon
+rcheck "the recent files' list isn't removed through a link either" "$(cat /tmp/rootdir/recently-used.xbel)" kept
+rm -f $CH/.local/share; mv /tmp/share.kept $CH/.local/share 2>/dev/null
+rcheck "and no half-made cookie is left" "$(ls -A $CH | grep -c '^\.Xauthority\.')" 0
+rm -rf $CH/.Xauthority /tmp/rootdir /tmp/cookie.src /tmp/cookie.sh; mv /tmp/cookie.kept $CH/.Xauthority 2>/dev/null
+
 echo "== the password keyring, unlocked by the logon password"
 # As logon-session does it: a pipe only this script holds, the password
 # from the logon screen into it, the desktop reading it.
