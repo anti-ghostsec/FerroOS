@@ -735,6 +735,7 @@ pub fn wm_test() {
             "harden.sh",
             "ferro-update",
             "ferro-heavy",
+            "logon-session",
             "ferro-installer",
             "ferro-uninstall",
             "ferro-switch-hardware",

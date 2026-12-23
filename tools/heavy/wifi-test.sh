@@ -1,7 +1,7 @@
 #!/bin/sh
 # The Wi-Fi test VM's job, run by `cargo xtask wifi-test` inside the minimal
 # Debian that tools/vm/init.sh installs. Simulated Wi-Fi cards
-# (mac80211_hwsim): three are access points (hostapd, with dnsmasq handing
+# (mac80211_hwsim): four are access points (hostapd, with dnsmasq handing
 # out addresses), one is NetworkManager's, set up with FerroOS's own
 # NetworkManager settings from harden.sh. ferro-network --join joins each the
 # way the Network window's Connect does:
@@ -32,13 +32,13 @@ grep -q 'wifi.cloned-mac-address=random' /etc/NetworkManager/conf.d/60-ferro-hea
 for m in ccm gcm cmac aes_generic; do modprobe "$m" 2>/dev/null; done
 mkdir -p /run/udev
 /usr/lib/systemd/systemd-udevd --daemon >/tmp/udevd.log 2>&1 || fail "systemd-udevd"
-modprobe mac80211_hwsim radios=4 || fail "modprobe mac80211_hwsim"
+modprobe mac80211_hwsim radios=5 || fail "modprobe mac80211_hwsim"
 udevadm trigger --action=add >/dev/null 2>&1
 n=0
-while [ "$(ls /sys/class/ieee80211 | wc -l)" -lt 4 ] && [ $n -lt 30 ]; do sleep 1; n=$((n + 1)); done
+while [ "$(ls /sys/class/ieee80211 | wc -l)" -lt 5 ] && [ $n -lt 30 ]; do sleep 1; n=$((n + 1)); done
 set -- $(ls /sys/class/net | grep -E '^wl' | sort)
-[ $# -ge 4 ] || fail "four Wi-Fi cards: $*"
-ap1=$1 ap2=$2 ap3=$3 sta=$4
+[ $# -ge 5 ] || fail "five Wi-Fi cards: $*"
+ap1=$1 ap2=$2 ap3=$3 ap4=$4 sta=$5
 # NetworkManager takes a card once udev has noted it (as at boot).
 n=0
 until [ -e "/run/udev/data/n$(cat /sys/class/net/$sta/ifindex)" ]; do
@@ -47,10 +47,10 @@ until [ -e "/run/udev/data/n$(cat /sys/class/net/$sta/ifindex)" ]; do
     n=$((n + 1))
     [ $n -lt 30 ] || { ls /run/udev/data | head; fail "udev didn't note $sta"; }
 done
-echo "access points $ap1 $ap2 $ap3, NetworkManager's $sta"
+echo "access points $ap1 $ap2 $ap3 $ap4, NetworkManager's $sta"
 
 # The access points: not NetworkManager's.
-printf '[keyfile]\nunmanaged-devices=interface-name:%s;interface-name:%s;interface-name:%s\n' "$ap1" "$ap2" "$ap3" \
+printf '[keyfile]\nunmanaged-devices=interface-name:%s;interface-name:%s;interface-name:%s;interface-name:%s\n' "$ap1" "$ap2" "$ap3" "$ap4" \
     >/etc/NetworkManager/conf.d/90-test.conf
 ap() { # interface, ssid, address, then hostapd's security lines
     i=$1 ssid=$2 addr=$3
@@ -64,6 +64,9 @@ ap() { # interface, ssid, address, then hostapd's security lines
 ap "$ap1" "Ferro Home" 10.0.1 wpa=2 wpa_key_mgmt=WPA-PSK rsn_pairwise=CCMP 'wpa_passphrase=correct horse battery'
 ap "$ap2" "Ferro:Cafe" 10.0.2
 ap "$ap3" "FerroWPA3" 10.0.3 wpa=2 wpa_key_mgmt=SAE rsn_pairwise=CCMP ieee80211w=1 sae_password=staple-it-down
+odd=' a:b\\c #d "e" $f=%g '
+ap "$ap4" "Ferro Odd" 10.0.4 wpa=2 wpa_key_mgmt=WPA-PSK rsn_pairwise=CCMP \
+    "wpa_psk=$(wpa_passphrase "Ferro Odd" "$odd" | sed -n 's/^[[:space:]]*psk=//p')"
 
 mkdir -p /run/dbus
 dbus-daemon --system --fork || fail "dbus"
@@ -122,12 +125,6 @@ check $? "joined FerroWPA3"
 [ "$(nmcli -g 802-11-wireless-security.key-mgmt connection show FerroWPA3)" = sae ]; check $? "saved as WPA3 (sae)"
 
 echo "== a password with everything in it that could go wrong"
-kill "$(cat /tmp/$ap1.pid)"
-sleep 1
-ip addr flush dev "$ap1"
-kill "$(cat /tmp/dnsmasq-$ap1.pid)"
-odd=' a:b\\c #d "e" $f=%g '
-ap "$ap1" "Ferro Odd" 10.0.4 wpa=2 wpa_key_mgmt=WPA-PSK rsn_pairwise=CCMP "wpa_passphrase=$odd"
 n=0
 until nmcli dev wifi list --rescan yes >/dev/null 2>&1; nmcli -t -f SSID dev wifi list | grep -qx "Ferro Odd"; do
     sleep 2
@@ -135,7 +132,9 @@ until nmcli dev wifi list --rescan yes >/dev/null 2>&1; nmcli -t -f SSID dev wif
     [ $n -lt 20 ] || break
 done
 # (The access point itself takes it, given the old way.)
-nmcli dev wifi connect "Ferro Odd" password "$odd" >/dev/null 2>&1; check $? "the access point takes that password"
+nmcli dev wifi connect "Ferro Odd" password "$odd" >/dev/null 2>&1; r=$?
+check $r "the access point takes that password"
+[ $r = 0 ] || { iw dev "$ap4" info; tail -15 /tmp/$ap4.log; grep -v '^$' /tmp/nm.log | tail -25; }
 nmcli connection delete "Ferro Odd" >/dev/null 2>&1
 nmcli dev wifi list --rescan yes >/dev/null 2>&1
 printf '%s\n' "$odd" | ferro-network --join "Ferro Odd"
