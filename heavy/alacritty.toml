@@ -31,6 +31,13 @@ normal = { family = "DejaVu Sans Mono" }
 background = "#000000"
 foreground = "#33ff33"
 
+# Folders and the prompt's path are blue: light enough to read on black.
+[colors.normal]
+blue = "#5fa8ff"
+
+[colors.bright]
+blue = "#8cc4ff"
+
 [colors.cursor]
 text = "#000000"
 cursor = "#33ff33"

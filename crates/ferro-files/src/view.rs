@@ -171,6 +171,9 @@ pub const SORT_COLS: [(Col, &str); 4] = [(Col::Name, "Name"), (Col::Modified, "D
 const COLS: [(Col, &str, i32); 4] =
     [(Col::Name, "Name", 0), (Col::Modified, "Date modified", 150), (Col::Type, "Type", 130), (Col::Size, "Size", 90)];
 
+/// How much narrower Type and Size may get before every column shrinks.
+const GIVE: (i32, i32) = (60, 20);
+
 pub fn details() -> bool {
     icon_size() == DETAILS
 }
@@ -182,10 +185,18 @@ fn col_spans(w: i32) -> [(Col, &'static str, i32, i32); 4] {
     let rest: i32 = COLS.iter().map(|c| c.2).sum();
     // Narrow: the other columns give way, so all four still show.
     let name_w = (c.w - rest).max(c.w * 2 / 5);
-    let squeeze = |width: i32| if c.w - rest >= name_w { width } else { (width * (c.w - name_w) / rest).max(40) };
+    let short = (rest - (c.w - name_w)).max(0);
+    let widths = |col: Col, width: i32| match col {
+        // A little short: Type gives way first, then Size, so the dates
+        // stay whole.
+        Col::Type if short <= GIVE.0 + GIVE.1 => width - short.min(GIVE.0),
+        Col::Size if short <= GIVE.0 + GIVE.1 => width - (short - GIVE.0).max(0),
+        _ if short <= GIVE.0 + GIVE.1 => width,
+        _ => (width * (c.w - name_w) / rest).max(40),
+    };
     let mut x = c.x;
     COLS.map(|(col, name, width)| {
-        let width = if width == 0 { name_w } else { squeeze(width) };
+        let width = if width == 0 { name_w } else { widths(col, width) };
         let span = (col, name, x, width);
         x += width;
         span
@@ -746,7 +757,9 @@ pub fn draw(
             let size = if e.is_dir { String::new() } else { crate::ops::human_size(e.size) };
             let cells = [e.name.clone(), when(e.modified), kind_name(e), size];
             for (k, (col, _, x, cw)) in spans.iter().enumerate() {
-                let room = ((cw - 10) / GLYPH_W).max(0) as usize;
+                // The name starts after its icon.
+                let taken = if *col == Col::Name { 28 } else { 10 };
+                let room = ((cw - taken) / GLYPH_W).max(0) as usize;
                 let text = ellipsize(&cells[k], room);
                 if *col == Col::Name && renaming.is_some_and(|(idx, _)| idx == i) {
                     continue;
@@ -1014,6 +1027,14 @@ mod tests {
         // Narrow, every column still shows.
         let spans = col_spans(400);
         assert!(spans[3].2 + spans[3].3 <= cell(400, 0, 0).right() + 1);
+        // Narrower than all of them need, the date still shows whole.
+        for w in 500..900 {
+            let (spans, c) = (col_spans(w), cell(w, 0, 0));
+            assert!(spans[3].2 + spans[3].3 <= c.right() + 1, "{w}: inside the window");
+            if c.w >= 490 {
+                assert!((spans[1].3 - 10) / GLYPH_W >= 16, "{w}: room for a date and time");
+            }
+        }
         assert_eq!(kind_name(&e[0]), "File folder");
         assert_eq!(kind_name(&Entry { real: "a.jpg".into(), is_dir: false, ..e[1].clone() }), "JPG File");
         set_icon_size(1);

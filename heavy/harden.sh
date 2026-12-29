@@ -483,10 +483,12 @@ fi
 
 # ---- No history on disk: what's typed in the Command Prompt is kept for
 # that window only (Up still brings it back), never written to a file (no
-# ~/.bash_history); the same for less and Python's prompt.
+# ~/.bash_history); the same for less, and Python's, Node's and SQLite's
+# prompts.
 cat >/etc/profile.d/60-ferro-history.sh <<'EOF'
 unset HISTFILE
 export LESSHISTFILE=- PYTHON_HISTORY=/dev/null
+export NODE_REPL_HISTORY= SQLITE_HISTORY=/dev/null
 EOF
 # Shells that aren't login shells read only bash.bashrc.
 grep -q 'FerroOS: no history' /etc/bash.bashrc 2>/dev/null || printf '\n# FerroOS: no history written to disk (profile.d/60-ferro-history.sh).\nunset HISTFILE\n' >>/etc/bash.bashrc
@@ -498,6 +500,8 @@ cat >/etc/fish/conf.d/60-ferro.fish <<'EOF'
 set -g fish_history ""
 set -gx LESSHISTFILE -
 set -gx PYTHON_HISTORY /dev/null
+set -gx NODE_REPL_HISTORY ""
+set -gx SQLITE_HISTORY /dev/null
 EOF
 chmod 644 /etc/fish/conf.d/60-ferro.fish
 
@@ -843,12 +847,13 @@ case "$TARGET" in
             exec wisp "$TARGET"
         fi
         ;;
-    *)
-        if [ -x /usr/bin/xdg-open ]; then
-            exec /usr/bin/xdg-open "$@"
-        fi
-        ;;
 esac
+# Files, and links while Wisp isn't installed: another browser may be.
+if [ -x /usr/bin/xdg-open ]; then
+    exec /usr/bin/xdg-open "$@"
+fi
+echo "xdg-open: nothing here opens $TARGET" >&2
+exit 3
 EOF
 chmod 755 /usr/local/bin/xdg-open
 

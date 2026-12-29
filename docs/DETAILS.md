@@ -85,7 +85,7 @@ FerroOS Heavy delivers a responsive, nostalgic Windows 95 user interface designe
   - Only trusted shortcuts run: owned by you or root, not writable by others, marked executable (or in the system's application folders), and not on a removable drive. Any other `.desktop` file opens as text, so a shortcut from a USB stick or a download can't start a program.
 
 ### Taskbar, Window Management & Context Menus
-- **Windows 11-Sized Elevated Taskbar (40px)**: Modern, spacious 40px taskbar height matching Windows 11 proportions while retaining authentic Windows 95 3D beveled aesthetics, with task buttons left-aligned after the Start button and pinned icons.
+- **Windows 11-Sized Elevated Taskbar (40px)**: Modern, spacious 40px taskbar height matching Windows 11 proportions while retaining authentic Windows 95 3D beveled aesthetics, with task buttons left-aligned after the Start button and pinned icons. Each button shows its program's icon where FerroOS has one.
 - **Enlarged Window Caption & Grabbing Area (28px)**: Window title bar height elevated to 28px (`TITLE_H`) with enlarged 22x20px caption buttons (`X`, `O`, `_`), providing a generous grabbing zone matching Windows 11 ergonomics for effortless dragging and positioning.
 - **Hardware-Cached Root Pixmap & Flicker-Free Desktop**: Desktop wallpaper and icons are rendered to a hardware-accelerated root `Pixmap` (`_XROOTPMAP_ID` and `ESETROOT_PMAP_ID`) with multi-rectangle X11 expose handling. Moving windows or opening applications never causes desktop icons or wallpaper tiles to vanish or flicker.
 - **Unpinned Clean Default & Flexible Pinning**: Starts with a clean, distraction-free taskbar (zero forced pins); users can pin any app from the Start menu or desktop context menus.

@@ -755,6 +755,10 @@ if [ -d /etc/fish ] && [ ! -f /etc/fish/conf.d/60-ferro.fish ]; then
     printf '%s\n' '# FerroOS: no history written to disk (as for bash: profile.d/60-ferro-history.sh).' 'set -g fish_history ""' 'set -gx LESSHISTFILE -' 'set -gx PYTHON_HISTORY /dev/null' >/etc/fish/conf.d/60-ferro.fish
     chmod 644 /etc/fish/conf.d/60-ferro.fish
 fi
+# Node's and SQLite's prompts came later.
+if [ -f /etc/fish/conf.d/60-ferro.fish ] && ! grep -q NODE_REPL_HISTORY /etc/fish/conf.d/60-ferro.fish; then
+    printf '%s\n' 'set -gx NODE_REPL_HISTORY ""' 'set -gx SQLITE_HISTORY /dev/null' >>/etc/fish/conf.d/60-ferro.fish
+fi
 # The password keyring (Secret Service) came with the images after
 # v1.0.132; the logon unlocks it from the next log on (desktop-session).
 if ! command -v gnome-keyring-daemon >/dev/null 2>&1 || ! command -v secret-tool >/dev/null 2>&1; then
@@ -1128,6 +1132,8 @@ if [ ! -f /etc/profile.d/60-ferro-history.sh ]; then
     printf 'unset HISTFILE\nexport LESSHISTFILE=- PYTHON_HISTORY=/dev/null\n' >/etc/profile.d/60-ferro-history.sh
     chmod 644 /etc/profile.d/60-ferro-history.sh
 fi
+# Node's and SQLite's prompts came later still.
+grep -q NODE_REPL_HISTORY /etc/profile.d/60-ferro-history.sh || printf 'export NODE_REPL_HISTORY= SQLITE_HISTORY=/dev/null\n' >>/etc/profile.d/60-ferro-history.sh
 grep -q 'FerroOS: no history' /etc/bash.bashrc 2>/dev/null || printf '\n# FerroOS: no history written to disk (profile.d/60-ferro-history.sh).\nunset HISTFILE\n' >>/etc/bash.bashrc
 # Came later (see harden.sh): /ProgramData/ferro holds the kill switches, which programs may reach the
 # network, and Tor's bridges: the administrators' (sudo group) alone may

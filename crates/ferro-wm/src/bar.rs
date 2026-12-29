@@ -9,7 +9,10 @@ use std::path::PathBuf;
 pub const HEIGHT: i32 = 40;
 const START: Rect = Rect::new(4, 4, 62, HEIGHT - 8);
 const TASKS_X: i32 = 70;
-const TASK_W: i32 = 160;
+/// A task button's width while there's room; many share what there is.
+const TASK_W: i32 = 220;
+/// Narrower than this, a task button keeps its title and drops the icon.
+const TASK_ICON_MIN: i32 = 70;
 pub const CLOCK_W: i32 = 215;
 pub const TRAY_ICON_W: i32 = 18;
 /// Other programs' tray icons (Sunshine, Steam...): each a slot this wide,
@@ -66,6 +69,8 @@ const DESK_W: i32 = 18;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task<'a> {
     pub title: &'a str,
+    /// Its program's icon, for the programs that have one here.
+    pub icon: Option<Icon>,
     /// The window with the keyboard: its button looks pushed in.
     pub active: bool,
     /// When demanding attention / urgent, flashes between normal and orange.
@@ -109,6 +114,23 @@ pub fn pinned_icon(exec: &str) -> Icon {
         icons::TASKMGR
     } else {
         icons::COMPUTER
+    }
+}
+
+/// A task button's icon, by its window's class; none for a program there's
+/// no icon for (its title says which it is).
+pub fn task_icon(class: &str) -> Option<Icon> {
+    let class = class.to_ascii_lowercase();
+    match class.as_str() {
+        "ferro-files" => Some(icons::FOLDER),
+        "ferro-network" => Some(icons::NETWORK),
+        "ferro-taskmgr" => Some(icons::TASKMGR),
+        "ferro-drives" => Some(icons::DRIVE),
+        "ferro-settings" | "ferro-info" | "ferro-programs" => Some(icons::COMPUTER),
+        "alacritty" | "lxterminal" | "xterm" => Some(icons::TERMINAL),
+        "folio" | "leaflet" => Some(icons::FILE),
+        _ if class.ends_with("wisp") => Some(icons::BROWSER),
+        _ => None,
     }
 }
 
@@ -270,6 +292,11 @@ fn task_rect(w: i32, count: usize, i: usize, pinned_count: usize, apps: Apps, de
     Rect::new(tx + i as i32 * tw, 4, tw - 3, HEIGHT - 8)
 }
 
+/// Where text starts to sit in the middle of `left..right`.
+fn centred(left: i32, right: i32, text: &str) -> i32 {
+    left + ((right - left - text_width(text)) / 2).max(1)
+}
+
 /// `apps`: how many other programs' tray icons there are; `desks`: the desktops.
 pub fn hit(w: i32, count: usize, pinned_count: usize, apps: Apps, desks: Desks, x: i32, y: i32) -> BarPart {
     if START.contains(x, y) {
@@ -339,22 +366,29 @@ pub fn draw(
 
     for (i, t) in tasks.iter().enumerate() {
         let r = task_rect(w, tasks.len(), i, pinned.len(), apps, desks);
-        if t.flashing && !t.active {
-            s.button(r, true);
-            s.fill(r.inset(2), 0x0080FF); // Windows 95 orange/amber flash
-            let room = ((r.w - 10) / GLYPH_W).max(0) as usize;
-            let text = ellipsize(t.title, room);
-            s.text_bold(r.x + 6, r.y + (r.h - GLYPH_H) / 2 + 1, &text, color::WHITE);
+        // The text stays where it is while the button flashes; pushed in,
+        // it moves with the button.
+        let flash = t.flashing && !t.active;
+        s.button(r, t.active);
+        if flash {
+            s.fill(r.inset(2), 0x0080FF);
+        }
+        let nudge = i32::from(t.active);
+        let mut x = r.x + 6;
+        if let Some(icon) = t.icon.filter(|_| r.w >= TASK_ICON_MIN) {
+            s.sprite(x + nudge, r.y + (r.h - 16) / 2 + nudge, icon, 1);
+            x += 16 + 5;
+        }
+        // Bold is a pixel wider, and pushed in a pixel along.
+        let room = ((r.right() - 6 - x) / GLYPH_W).max(0) as usize;
+        let text = ellipsize(t.title, room);
+        let y = r.y + (r.h - GLYPH_H) / 2 + nudge;
+        if flash {
+            s.text_bold(x, y, &text, color::WHITE);
+        } else if t.active {
+            s.text_bold(x + nudge, y, &text, color::BLACK);
         } else {
-            s.button(r, t.active);
-            let room = ((r.w - 10) / GLYPH_W).max(0) as usize;
-            let text = ellipsize(t.title, room);
-            let nudge = i32::from(t.active);
-            if t.active {
-                s.text_bold(r.x + 5 + nudge, r.y + (r.h - GLYPH_H) / 2 + nudge, &text, color::BLACK);
-            } else {
-                s.text(r.x + 5, r.y + (r.h - GLYPH_H) / 2, &text, color::BLACK);
-            }
+            s.text(x, y, &text, color::BLACK);
         }
     }
     // The desktops: the one shown pushed in, one with a window asking for
@@ -417,18 +451,14 @@ pub fn draw(
                 s.sprite(ix, c.y + (c.h - 16) / 2, icon, 1);
             }
         } else {
-            s.text(mem_x, c.y + (c.h - GLYPH_H) / 2, mem, color::BLACK);
+            s.text(centred(sep1_x + 2, c.x + 118, mem), c.y + (c.h - GLYPH_H) / 2, mem, color::BLACK);
         }
 
         let sep2_x = c.x + 118;
         s.vline(sep2_x, c.y + 4, c.h - 8, color::SHADOW);
         s.vline(sep2_x + 1, c.y + 4, c.h - 8, color::WHITE);
 
-        let clk_w = text_width(clk);
-        let clk_room = c.right() - sep2_x - 4;
-        let clk_offset = ((clk_room - clk_w) / 2).max(4);
-        let draw_x = sep2_x + clk_offset;
-        s.text(draw_x, c.y + (c.h - GLYPH_H) / 2, clk, color::BLACK);
+        s.text(centred(sep2_x + 2, c.right() - 2, clk), c.y + (c.h - GLYPH_H) / 2, clk, color::BLACK);
     } else {
         let text_x = sep1_x + 6;
         let text_w = c.w - (sep1_x - c.x) - 8;
@@ -438,10 +468,10 @@ pub fn draw(
     }
 
     if let Some((tip, tx)) = tooltip {
-        let tw = text_width(tip);
-        let tip_w = tw + 8;
+        let tip = ellipsize(tip, ((w - 16) / GLYPH_W).max(0) as usize);
+        let tip_w = text_width(&tip) + 8;
         let tip_h = GLYPH_H + 6;
-        let tip_x = (tx - tip_w / 2).clamp(2, w - tip_w - 4);
+        let tip_x = (tx - tip_w / 2).min(w - tip_w - 4).max(2);
         let tip_y = 2;
         let r = Rect::new(tip_x, tip_y, tip_w, tip_h);
         s.fill(r, 0xFFFFE1);
@@ -449,7 +479,7 @@ pub fn draw(
         s.hline(r.x, r.bottom() - 1, r.w, color::BLACK);
         s.vline(r.x, r.y, r.h, color::BLACK);
         s.vline(r.right() - 1, r.y, r.h, color::BLACK);
-        s.text(r.x + 4, r.y + 3, tip, color::BLACK);
+        s.text(r.x + 4, r.y + 3, &tip, color::BLACK);
     }
 }
 
@@ -739,6 +769,38 @@ mod tests {
         // Pinned app hit test
         assert_eq!(hit(1024, 2, 2, Apps::default(), Desks::default(), pinned_rect(0).x + 2, 20), BarPart::Pinned(0));
         assert_eq!(hit(1024, 2, 2, Apps::default(), Desks::default(), pinned_rect(1).x + 2, 20), BarPart::Pinned(1));
+    }
+
+    /// Where a button's title is drawn: the first column with ink of colour `c`.
+    fn ink(s: &Surface, r: Rect, c: u32) -> Option<i32> {
+        let at = |x: i32| (r.y + 2..r.bottom() - 2).any(|y| s.pixels()[y as usize * s.width + x as usize] == c);
+        let mut cols = (r.x + 2..r.right() - 2).filter(|&x| at(x));
+        cols.next()
+    }
+
+    #[test]
+    fn titles_stay_put_and_inside_their_buttons() {
+        let w = 1024;
+        let bar = |tasks: &[Task], tip: Option<(&str, i32)>| {
+            let mut s = Surface::new(w as usize, HEIGHT as usize);
+            draw(&mut s, w, tasks, &[], Apps::default(), Desks::default(), false, "512 MB  12:05 PM", None, (false, false, false), tip);
+            s
+        };
+        let title = "A title much longer than any button in the taskbar has room for";
+        let task = |active, flashing| Task { title, icon: None, active, flashing };
+        let r = task_rect(w, 1, 0, 0, Apps::default(), Desks::default());
+        let plain = ink(&bar(&[task(false, false)], None), r, color::BLACK).unwrap();
+        let flash = ink(&bar(&[task(false, true)], None), r, color::WHITE).unwrap();
+        assert_eq!(plain, flash, "flashing doesn't move the title");
+        for (active, count) in [(false, 1), (true, 1), (true, 9), (true, 30)] {
+            let tasks: Vec<Task> = (0..count).map(|_| Task { icon: Some(icons::FOLDER), ..task(active, false) }).collect();
+            let r = task_rect(w, count, 0, 0, Apps::default(), Desks::default());
+            let s = bar(&tasks, None);
+            let gap = r.right() as usize;
+            assert!((4..HEIGHT as usize - 4).all(|y| s.pixels()[y * w as usize + gap] == color::FACE), "{count} buttons: nothing past the edge");
+        }
+        // A tooltip wider than the screen is cut, not a crash.
+        bar(&[], Some((&"x".repeat(400), 1000)));
     }
 
     #[test]

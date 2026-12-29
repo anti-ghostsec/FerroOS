@@ -1294,7 +1294,7 @@ impl Wm {
             .filter_map(|f| self.windows.get(f))
             .map(|m| {
                 let title = names.iter().find(|(f, _)| *f == m.frame).map_or(m.title.as_str(), |(_, t)| t.as_str());
-                Task { title, active: self.active == Some(m.frame), flashing: m.urgent && is_flash_phase }
+                Task { title, icon: bar::task_icon(&m.class), active: self.active == Some(m.frame), flashing: m.urgent && is_flash_phase }
             })
             .collect();
         let tooltip = self.tray_tooltip.as_ref().map(|(tip, r)| (tip.as_str(), r.x + r.w / 2));
