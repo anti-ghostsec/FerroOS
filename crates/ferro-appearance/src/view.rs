@@ -4,7 +4,7 @@
 //! - Tabbed interface: [Background], [Screen Saver] and [Graphics].
 //! - Monitor preview showing the current background wallpaper/color or screensaver.
 //! - Wallpaper selector with next/previous buttons and logon screen option.
-//! - Screensaver selector with Flying Stars, Matrix Rain, Blank, or Custom scripts.
+//! - Screensaver selector with Flying Stars, Matrix Rain, Digital Rain, Blank, or Custom scripts.
 //! - Timeout adjustment and password protection toggle.
 //! - Color palette presets (Teal, Dark Slate, Obsidian, Navy, Plum, Forest).
 //! - Dark UI Mode toggle.
@@ -53,7 +53,7 @@ pub struct WallpaperItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScreensaverItem {
     pub name: String,
-    pub mode: String, // "stars", "matrix", "blank", "custom"
+    pub mode: String, // "stars", "matrix", "rain", "blank", "custom"
     pub exec: Option<String>,
 }
 
@@ -168,6 +168,7 @@ impl Default for State {
                 ScreensaverItem { name: "(None)".into(), mode: "none".into(), exec: None },
                 ScreensaverItem { name: "Flying Stars".into(), mode: "stars".into(), exec: None },
                 ScreensaverItem { name: "Phosphor Matrix".into(), mode: "matrix".into(), exec: None },
+                ScreensaverItem { name: "Digital Rain".into(), mode: "rain".into(), exec: None },
                 ScreensaverItem { name: "Blank Screen".into(), mode: "blank".into(), exec: None },
             ],
             selected_screensaver: 1, // default to Flying Stars
@@ -598,6 +599,14 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
             s.text(MONITOR_SCREEN.x + 40, MONITOR_SCREEN.y + 25, "1 0 1", 0x00FF33);
             s.text(MONITOR_SCREEN.x + 70, MONITOR_SCREEN.y + 45, "0 1 0", 0x00AA22);
             s.text(MONITOR_SCREEN.x + 100, MONITOR_SCREEN.y + 65, "1 1 0", 0x005511);
+        } else if ss_item.is_some_and(|s| s.mode == "rain") {
+            // Falls of short strokes, each from dark down to nearly white.
+            for (x, y, len) in [(18, 8, 5), (40, 30, 7), (62, 14, 4), (84, 38, 6), (106, 6, 8), (128, 26, 5)] {
+                for i in 0..len {
+                    let col = if i == len - 1 { 0xE8FFEE } else { (0x30 + 0xB0 * i as u32 / len as u32) << 8 };
+                    s.fill(Rect::new(MONITOR_SCREEN.x + x, MONITOR_SCREEN.y + y + i * 7, 4, 5), col);
+                }
+            }
         } else {
             let cx = MONITOR_SCREEN.x + (MONITOR_SCREEN.w - (ss_name.len() as i32 * GLYPH_W)) / 2;
             s.text(cx, MONITOR_SCREEN.y + 40, ss_name, color::SHADOW);

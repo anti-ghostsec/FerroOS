@@ -976,6 +976,7 @@ fn run() -> Res<()> {
     // Only one window manager can ask for this: it fails if another runs.
     let mask = EventMask::SUBSTRUCTURE_REDIRECT
         | EventMask::SUBSTRUCTURE_NOTIFY
+        | EventMask::STRUCTURE_NOTIFY
         | EventMask::PROPERTY_CHANGE
         | EventMask::BUTTON_PRESS
         | EventMask::BUTTON_RELEASE
@@ -1004,7 +1005,7 @@ fn run() -> Res<()> {
         libc::sigaddset(&mut set, libc::SIGUSR1);
         libc::sigprocmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
     }
-    let (screen_w, screen_h) = (i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels));
+    let (screen_w, screen_h) = ferro_ui::screen_size(&conn, root)?;
     let bar_win = conn.generate_id()?;
     conn.create_window(
         screen.root_depth,
@@ -1179,6 +1180,8 @@ fn run() -> Res<()> {
     wm.conn.flush()?;
     // The screen saver (and the lock) when the computer's been left.
     idle::start();
+    // Screens plugged in from now on.
+    ferro_ui::screens::start();
     loop {
         let event = wm.conn.wait_for_event()?;
         let mut events = Vec::with_capacity(16);
@@ -3373,6 +3376,51 @@ impl Wm {
         Ok(())
     }
 
+    /// The screen's size changed (another monitor, or another resolution):
+    /// the desktop and the taskbar to its new edges, and every window with
+    /// them, so none is left where there's no screen any more.
+    fn resize_screen(&mut self, w: i32, h: i32) -> Res<()> {
+        if (w, h) == (self.screen_w, self.screen_h) || w < 1 || h <= bar::HEIGHT {
+            return Ok(());
+        }
+        self.close_menu()?;
+        (self.screen_w, self.screen_h) = (w, h);
+        let work_h = self.work_h();
+        let to = |y: i32, h: i32| ConfigureWindowAux::new().x(0).y(y).width(w as u32).height(h as u32);
+        self.conn.configure_window(self.bar, &to(work_h, bar::HEIGHT))?;
+        self.conn.configure_window(self.desktop_win, &to(0, work_h))?;
+        self.desktop_bg = Surface::new(w as usize, h as usize);
+        self.desktop_surface = Surface::new(w as usize, h as usize);
+        self.update_desktop_bg();
+        let old = std::mem::replace(&mut self.root_pixmap, self.conn.generate_id()?);
+        self.conn.create_pixmap(self.depth, self.root_pixmap, self.root, w as u16, h as u16)?;
+        self.publish_desktops()?;
+        self.paint_desktop()?;
+        self.conn.free_pixmap(old)?;
+        for f in self.windows.keys().copied().collect::<Vec<_>>() {
+            let Some(m) = self.windows.get_mut(&f) else { continue };
+            m.restore = m.restore.map(|(rx, ry, rw, rh)| fit_rect(rx, ry, rw, rh, w, work_h));
+            let to = if m.fullscreen {
+                (0, 0, w, h)
+            } else if m.maximized {
+                (0, 0, w, work_h)
+            } else {
+                let (x, y, fw, fh) = fit_rect(m.x, m.y, m.w, m.h, w, work_h);
+                // One that can't be sized is only moved.
+                if m.fixed {
+                    (x, y, m.w, m.h)
+                } else {
+                    (x, y, fw, fh)
+                }
+            };
+            if to != (m.x, m.y, m.w, m.h) {
+                self.place(f, to.0, to.1, to.2, to.3)?;
+            }
+        }
+        self.bar_stale = true;
+        Ok(())
+    }
+
     /// Alt+Tab: the desktop's windows, most recently used first (minimized ones too),
     /// in a box in the middle of the screen, the next one picked. Tab again
     /// moves on; letting Alt go goes to it.
@@ -3754,6 +3802,9 @@ impl Wm {
     }
 
     fn handle(&mut self, event: Event) -> Res<()> {
+        if let Some((w, h)) = ferro_ui::screen_resized(&event, self.root) {
+            return self.resize_screen(w, h);
+        }
         match event {
             Event::MapRequest(e) => match self.by_client(e.window) {
                 Some(f) => self.restore(f)?,

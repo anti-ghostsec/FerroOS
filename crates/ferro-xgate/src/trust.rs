@@ -55,7 +55,11 @@ const BUILT_IN: [(&str, bool, Args); 7] = [
     // The lock screen, and the password box it ends in: they take the
     // keyboard and the mouse over whatever program was in use (see the
     // policy's `may_take_input`). Locking is all they can be asked to do.
-    ("/usr/local/bin/ferro-screensaver", true, Args::Only(&[&["--lock"], &["--stars", "--lock"], &["--matrix", "--lock"], &["--blank", "--lock"]])),
+    (
+        "/usr/local/bin/ferro-screensaver",
+        true,
+        Args::Only(&[&["--lock"], &["--stars", "--lock"], &["--matrix", "--lock"], &["--rain", "--lock"], &["--blank", "--lock"]]),
+    ),
     ("/usr/local/bin/ferro-logon", true, Args::Lock),
 ];
 /// The lock screen's own account. The gate starts the lock screen and its
@@ -267,6 +271,7 @@ mod tests {
         assert_eq!(listed("/usr/local/bin/ferro-flyout", &args(&["other", "1"]), none), Err("not how that program is started"));
         // The lock: only to lock, and only with FerroOS's own checker.
         assert_ne!(listed("/usr/local/bin/ferro-screensaver", &args(&["--matrix", "--lock"]), none), Err("not how that program is started"));
+        assert_ne!(listed("/usr/local/bin/ferro-screensaver", &args(&["--rain", "--lock"]), none), Err("not how that program is started"));
         assert_eq!(listed("/usr/local/bin/ferro-screensaver", &args(&["--stars"]), none), Err("not how that program is started"));
         assert_eq!(listed("/usr/local/bin/ferro-screensaver", &args(&["--preview", "1", "2"]), none), Err("not how that program is started"));
         let lock = |c: &str, n: &str| listed("/usr/local/bin/ferro-logon", &args(&[c, n]), none);

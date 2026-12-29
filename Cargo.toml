@@ -96,6 +96,9 @@ strip = true
 # a comic's page took seconds otherwise.
 [profile.release.package.ferro-viewer]
 opt-level = 3
+# And the screensaver's rain, drawn whole thirty times a second.
+[profile.release.package.ferro-screensaver]
+opt-level = 3
 [profile.release.package.image]
 opt-level = 3
 [profile.release.package.zune-jpeg]

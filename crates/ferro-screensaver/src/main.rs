@@ -1,11 +1,13 @@
-//! ferro-screensaver: Retro Windows 95 Screensavers (Starfield, Matrix, Blank).
+//! ferro-screensaver: Retro Windows 95 Screensavers (Starfield, Matrix, Digital Rain, Blank).
 
 mod matrix;
+mod rain;
 mod stars;
 
 use ferro_gfx::Surface;
 use ferro_ui::Res;
 use matrix::MatrixRain;
+use rain::Rain;
 use stars::Starfield;
 use std::process::Command;
 use std::thread::sleep;
@@ -19,6 +21,7 @@ use x11rb::wrapper::ConnectionExt as _;
 enum Mode {
     Stars,
     Matrix,
+    Rain,
     Blank,
 }
 
@@ -66,6 +69,7 @@ fn main() {
     while i < args.len() {
         match args[i].as_str() {
             "--matrix" | "matrix" => mode = Mode::Matrix,
+            "--rain" | "rain" => mode = Mode::Rain,
             "--blank" | "blank" => mode = Mode::Blank,
             "--stars" | "stars" => mode = Mode::Stars,
             "--lock" => lock = true,
@@ -92,7 +96,7 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
     let (conn, screen_num) = x11rb::connect(None)?;
     let screen = &conn.setup().roots[screen_num];
 
-    let (w, h) = preview.unwrap_or((screen.width_in_pixels as i32, screen.height_in_pixels as i32));
+    let (mut w, mut h) = preview.unwrap_or((screen.width_in_pixels as i32, screen.height_in_pixels as i32));
 
     let win = conn.generate_id()?;
     let gc = conn.generate_id()?;
@@ -127,8 +131,12 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
 
     let mut starfield = Starfield::default();
     let mut matrix_rain = MatrixRain::new(w);
+    // Another rain each time.
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
+    let mut rain = (mode == Mode::Rain).then(|| Rain::new(w, h, seed));
 
     let mut surface = Surface::new(w as usize, h as usize);
+    let mut size = if preview.is_none() { ferro_ui::screen_size(&conn, screen.root)? } else { (w, h) };
     // The panic key (Ctrl+Alt+End) works over the lock too: it holds the
     // keyboard, so the desktop never sees it.
     let keys = if locking { ferro_ui::Keymap::load(&conn).ok() } else { None };
@@ -142,6 +150,9 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
                 // Asked to close: only when not locking the screen.
                 Event::ClientMessage(_) if !locking => return Ok(()),
                 Event::VisibilityNotify(e) if locking && e.state != Visibility::UNOBSCURED => ferro_ui::raise(&conn, win)?,
+                ref e if preview.is_none() && ferro_ui::screen_resized(e, screen.root).is_some() => {
+                    size = ferro_ui::screen_resized(e, screen.root).unwrap_or(size);
+                }
                 ref e if preview.is_none() && ferro_ui::another_window_moved(e, win) => ferro_ui::raise(&conn, win)?,
                 Event::KeyPress(ref e) if u16::from(e.state) & 0x0c == 0x0c && keys.as_ref().is_some_and(|k| k.typed(e) == ferro_ui::Key::End) => {
                     panic_off();
@@ -167,6 +178,15 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
             }
         }
 
+        // Another monitor, or another resolution: over all of it again.
+        if size != (w, h) {
+            (w, h) = size;
+            conn.configure_window(win, &ConfigureWindowAux::new().x(0).y(0).width(w as u32).height(h as u32))?;
+            surface = Surface::new(w as usize, h as usize);
+            matrix_rain = MatrixRain::new(w);
+            rain = rain.map(|_| Rain::new(w, h, seed));
+        }
+
         // Render frame
         match mode {
             Mode::Stars => {
@@ -176,6 +196,12 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
             Mode::Matrix => {
                 matrix_rain.tick(h);
                 matrix_rain.draw(&mut surface, w, h);
+            }
+            Mode::Rain => {
+                if let Some(rain) = &mut rain {
+                    rain.tick();
+                    rain.draw(&mut surface);
+                }
             }
             Mode::Blank => {
                 surface.fill(ferro_gfx::Rect::new(0, 0, w, h), ferro_gfx::color::BLACK);

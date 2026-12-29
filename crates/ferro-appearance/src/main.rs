@@ -1,7 +1,7 @@
 //! ferro-appearance: FerroOS Heavy's Display Properties.
 //!
 //! Lets users customize the desktop background color, wallpaper image,
-//! screensaver (Stars, Matrix, Blank, Custom scripts), logon screen wallpaper,
+//! screensaver (Stars, Matrix, Digital Rain, Blank, Custom scripts), logon screen wallpaper,
 //! and dark mode theme, and which graphics card draws what (ferro-gpu). Can be
 //! run as a native X11 dialog or via CLI flags.
 
@@ -85,6 +85,7 @@ pub fn scan_screensavers() -> Vec<ScreensaverItem> {
         ScreensaverItem { name: "(None)".into(), mode: "none".into(), exec: None },
         ScreensaverItem { name: "Flying Stars".into(), mode: "stars".into(), exec: None },
         ScreensaverItem { name: "Phosphor Matrix".into(), mode: "matrix".into(), exec: None },
+        ScreensaverItem { name: "Digital Rain".into(), mode: "rain".into(), exec: None },
         ScreensaverItem { name: "Blank Screen".into(), mode: "blank".into(), exec: None },
     ];
 
@@ -454,6 +455,9 @@ fn preview_current_screensaver(state: &State) {
             "stars" => {
                 let _ = Command::new("ferro-screensaver").arg("--stars").spawn();
             }
+            "rain" => {
+                let _ = Command::new("ferro-screensaver").arg("--rain").spawn();
+            }
             "matrix" => {
                 let _ = Command::new("ferro-screensaver").arg("--matrix").spawn();
             }
@@ -484,7 +488,7 @@ fn main() {
                     println!("  --set-color <hex>         Set desktop background color (e.g. 0x008080)");
                     println!("  --set-wallpaper <path>    Set desktop wallpaper image (.bmp/.ppm)");
                     println!("  --set-logon-wallpaper <p> Set logon screen wallpaper image");
-                    println!("  --set-screensaver <mode>  Set screensaver ('stars', 'matrix', 'blank', 'none')");
+                    println!("  --set-screensaver <mode>  Set screensaver ('stars', 'matrix', 'rain', 'blank', 'none')");
                     println!("  --set-theme <name>        Set theme ('classic' or 'dark')");
                     println!("  --status                  Show current appearance settings");
                     return;

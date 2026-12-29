@@ -109,6 +109,15 @@ impl Screen {
         );
         ferro_ui::show(&self.conn, self.win, self.gc, self.depth, &s, w, h)
     }
+
+    /// Covers the screen again after its size changed (another monitor).
+    fn resize(&mut self, (w, h): (i32, i32)) -> Res<()> {
+        if (w, h) != (self.w, self.h) {
+            (self.w, self.h) = (w, h);
+            self.conn.configure_window(self.win, &ConfigureWindowAux::new().x(0).y(0).width(w as u32).height(h as u32))?;
+        }
+        Ok(())
+    }
 }
 
 fn main() {
@@ -259,12 +268,23 @@ fn run(checker: &str, name_file: &str, keyring: Option<std::fs::File>) -> Res<()
         wallpaper,
         conn,
     };
+    let now = ferro_ui::screen_size(&s.conn, screen.root)?;
+    s.resize(now)?;
     s.paint()?;
+    // At the logon screen (root) there's no desktop yet to turn on a screen
+    // plugged in now; under the lock, the window manager does.
+    // SAFETY: geteuid only reads this process's user.
+    if unsafe { libc::geteuid() } == 0 {
+        ferro_ui::screens::start();
+    }
     loop {
         let mut submit = false;
         match s.conn.wait_for_event()? {
             Event::Expose(e) if e.count == 0 => s.paint()?,
             Event::VisibilityNotify(e) if e.state != Visibility::UNOBSCURED => ferro_ui::raise(&s.conn, s.win)?,
+            ref e if ferro_ui::screen_resized(e, screen.root).is_some() => {
+                s.resize(ferro_ui::screen_resized(e, screen.root).unwrap_or((s.w, s.h)))?;
+            }
             ref e if ferro_ui::another_window_moved(e, s.win) => ferro_ui::raise(&s.conn, s.win)?,
             Event::ButtonPress(e) if e.detail == 1 => match view::hit(s.w, s.h, i32::from(e.event_x), i32::from(e.event_y)) {
                 Hit::Field(f) => s.focus = f,

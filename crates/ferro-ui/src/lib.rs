@@ -5,6 +5,7 @@
 
 pub mod admin;
 pub mod edit;
+pub mod screens;
 pub mod xdnd;
 pub use edit::{Edit, TextEdit};
 
@@ -194,10 +195,32 @@ pub fn release_input(conn: &RustConnection) -> Res<()> {
 /// ([`another_window_moved`]). VisibilityNotify alone can't be relied on:
 /// with a compositor (picom) X reports every window as never covered, and
 /// a program that opened while the screen was locked showed over the lock.
+/// And of the screen's own size changing ([`screen_resized`]).
 pub fn watch_stacking(conn: &RustConnection, root: u32) -> Res<()> {
-    conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY))?;
+    let mask = EventMask::SUBSTRUCTURE_NOTIFY | EventMask::STRUCTURE_NOTIFY;
+    conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(mask))?;
     conn.flush()?;
     Ok(())
+}
+
+/// The screen's new size, if `event` (from [`watch_stacking`]) says it
+/// changed. Only the display's own word: one sent by a program could have
+/// the lock screen uncover the desktop. To be asked before
+/// [`another_window_moved`], which it also is.
+pub fn screen_resized(event: &x11rb::protocol::Event, root: u32) -> Option<(i32, i32)> {
+    match event {
+        x11rb::protocol::Event::ConfigureNotify(e) if e.window == root && e.response_type & 0x80 == 0 => {
+            Some((i32::from(e.width), i32::from(e.height)))
+        }
+        _ => None,
+    }
+}
+
+/// The screen's size now. (The one a connection starts with is from then: it
+/// may have changed before [`watch_stacking`] was there to tell.)
+pub fn screen_size(conn: &RustConnection, root: u32) -> Res<(i32, i32)> {
+    let g = conn.get_geometry(root)?.reply()?;
+    Ok((i32::from(g.width), i32::from(g.height)))
 }
 
 /// Whether `event` (from [`watch_stacking`]) is another window shown, or

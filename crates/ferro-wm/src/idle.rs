@@ -21,7 +21,7 @@ const EVERY: Duration = Duration::from_secs(10);
 /// What Display Properties chose.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Choice {
-    /// stars, matrix, blank (a custom one runs as blank); None: no saver.
+    /// stars, matrix, rain, blank (a custom one runs as blank); None: no saver.
     pub saver: Option<&'static str>,
     pub minutes: u64,
     pub lock: bool,
@@ -36,6 +36,7 @@ pub fn choice(text: &str) -> Choice {
     let saver = match get("screensaver").as_deref().map(str::to_ascii_lowercase).as_deref() {
         Some("stars") | None => Some("stars"),
         Some("matrix") => Some("matrix"),
+        Some("rain") => Some("rain"),
         Some("blank") | Some("custom") => Some("blank"),
         _ => None,
     };
@@ -144,6 +145,7 @@ mod tests {
         let cmd = command(&c).unwrap();
         assert!(cmd.contains("ferro-screensaver --blank --lock ||") && cmd.contains("until ") && cmd.contains("ferro-usb-lock lock"), "{cmd}");
         assert!(cmd.contains("ferro-quiet on") && cmd.contains("ferro-quiet off \"$quiet\""), "no sound while locked: {cmd}");
+        assert_eq!(choice("screensaver = rain\n").saver, Some("rain"));
         assert_eq!(choice("screensaver = matrix\nscreensaver_timeout = 999").minutes, 60);
     }
 

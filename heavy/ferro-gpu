@@ -203,10 +203,20 @@ closed_rules() {
 # smooth drawing (picom) on top of it can stop the screen updating at all.
 # By the driver's own firmware folder, as Debian 12 and 13 put it in
 # different packages (Intel's moved to firmware-intel-graphics).
+#
+# An NVIDIA card counts only if it's the one that draws the desktop: beside
+# an Intel or AMD one it doesn't, so the processor isn't drawing either and
+# smooth drawing can stay. Those before the GTX 900s need no firmware, and
+# the folder can be there with only the small Tegra chips' in it, so it's
+# looked for by a desktop chip's.
 firmware() {
     for a in $(cards); do
         drv=$(driver "$a")
         case "$drv" in
+            nouveau)
+                [ "$(cat "/sys/bus/pci/devices/$a/boot_vga" 2>/dev/null)" = 1 ] || continue
+                [ $(($(cat "/sys/bus/pci/devices/$a/device" 2>/dev/null || echo 0))) -ge $((0x13c0)) ] || continue
+                drv=nvidia/gm200 pkg=firmware-nvidia-graphics ;;
             i915 | xe) pkg=firmware-intel-graphics ;;
             amdgpu | radeon) pkg=firmware-amd-graphics ;;
             none)

@@ -92,6 +92,9 @@ pub struct InlineRename {
     pub last_click: u32,
 }
 
+/// Where an icon is.
+type Place = (i32, i32);
+
 pub struct DesktopManager {
     pub items: Vec<DesktopItem>,
     pub selected: Option<usize>,
@@ -103,6 +106,9 @@ pub struct DesktopManager {
     pub rubberband: Option<Rect>,
     pub renaming: Option<InlineRename>,
     pub thumbnails: HashMap<String, ferro_gfx::DecodedImage>,
+    /// Icons there's no room for where they were put, on a screen smaller
+    /// than then: their own place, and the one they have meanwhile.
+    brought_in: HashMap<String, (Place, Place)>,
     /// Thumbnails being made aside (pictures and videos), and what's been
     /// asked for, so a refresh doesn't ask again.
     thumbs_rx: Option<std::sync::mpsc::Receiver<(String, ferro_gfx::DecodedImage)>>,
@@ -282,6 +288,7 @@ impl DesktopManager {
             rubberband: None,
             renaming: None,
             thumbnails: HashMap::new(),
+            brought_in: HashMap::new(),
             thumbs_rx: None,
             thumbs_asked: HashSet::new(),
             pending_place: Vec::new(),
@@ -390,7 +397,12 @@ impl DesktopManager {
         lines.push(format!("auto_arrange = {}", self.auto_arrange));
         lines.push(format!("align_to_grid = {}", self.align_to_grid));
         for item in &self.items {
-            lines.push(format!("{} = {},{}", item.id.to_lowercase(), item.x, item.y));
+            let id = item.id.to_lowercase();
+            let (x, y) = match self.brought_in.get(&id) {
+                Some(&(own, meanwhile)) if meanwhile == (item.x, item.y) => own,
+                _ => (item.x, item.y),
+            };
+            lines.push(format!("{id} = {x},{y}"));
         }
         for h in &self.hidden {
             lines.push(format!("{}.hidden = true", h.to_lowercase()));
@@ -399,11 +411,17 @@ impl DesktopManager {
     }
 
     /// Scans the Desktop directory and rebuilds the items list.
-    pub fn refresh(&mut self, _screen_w: i32, screen_h: i32) {
+    pub fn refresh(&mut self, screen_w: i32, screen_h: i32) {
         let config = Self::load_positions();
         let mut positions = config.positions;
         for item in &self.items {
             positions.entry(item.id.to_lowercase()).or_insert((item.x, item.y));
+        }
+        // From their own places again: the screen may be bigger by now.
+        for (id, (own, meanwhile)) in self.brought_in.drain() {
+            if let Some(p) = positions.get_mut(&id).filter(|p| **p == meanwhile) {
+                *p = own;
+            }
         }
         self.hidden = config.hidden;
         self.auto_arrange = config.auto_arrange;
@@ -571,10 +589,36 @@ impl DesktopManager {
         if self.auto_arrange {
             self.realign_grid(screen_h);
         }
+        self.bring_in(screen_w, screen_h);
         if let Some(sel) = self.selected {
             if sel >= self.items.len() {
                 self.selected = None;
             }
+        }
+    }
+
+    /// Icons kept where a bigger screen had room come to the nearest free
+    /// place on this one. Their own places aren't forgotten: on the bigger
+    /// screen they're back there (but for those moved meanwhile).
+    fn bring_in(&mut self, screen_w: i32, screen_h: i32) {
+        for i in 0..self.items.len() {
+            let (x, y) = (self.items[i].x, self.items[i].y);
+            if x + ICON_W / 2 <= screen_w && y + ICON_H / 2 <= screen_h - crate::bar::HEIGHT {
+                continue;
+            }
+            let last_col = ((screen_w - GRID_X - ICON_W) / GRID_STEP_X).max(0);
+            let last_row = ((screen_h - crate::bar::HEIGHT - GRID_Y) / GRID_STEP_Y - 1).max(0);
+            let near = (x.min(GRID_X + last_col * GRID_STEP_X), y.min(GRID_Y + last_row * GRID_STEP_Y));
+            let free = |cell: &(i32, i32)| {
+                let r = Rect::new(cell.0, cell.1, ICON_W, ICON_H);
+                !self.items.iter().enumerate().any(|(j, it)| j != i && it.rect().overlaps(&r))
+            };
+            let far = |cell: &(i32, i32)| (cell.0 - near.0).pow(2) + (cell.1 - near.1).pow(2);
+            let cells = (0..=last_col).flat_map(|c| (0..=last_row).map(move |r| (GRID_X + c * GRID_STEP_X, GRID_Y + r * GRID_STEP_Y)));
+            // (With no room left at all, on top of another: still in reach.)
+            let to = cells.filter(free).min_by_key(far).unwrap_or(near);
+            (self.items[i].x, self.items[i].y) = to;
+            self.brought_in.insert(self.items[i].id.to_lowercase(), ((x, y), to));
         }
     }
 
@@ -1354,5 +1398,23 @@ mod tests {
         dm.finish_move_item(0, 768);
         assert_eq!(dm.items[0].x, 250);
         assert_eq!(dm.items[0].y, 350);
+    }
+
+    #[test]
+    fn a_smaller_screen_keeps_every_icon_in_reach() {
+        let icon = |id: &str, x, y| DesktopItem { id: id.into(), label: id.into(), kind: ItemKind::Files, x, y, icon: icons::FILE };
+        let items = vec![icon("Near", 20, 20), icon("Low", 20, 932), icon("Far", 1700, 932)];
+        let mut dm = DesktopManager { items, ..Default::default() };
+        dm.bring_in(1920, 1080);
+        assert!(dm.brought_in.is_empty(), "there's room for all");
+        dm.bring_in(1024, 768);
+        for (i, a) in dm.items.iter().enumerate() {
+            assert!(a.x + ICON_W <= 1024 && a.y + ICON_H <= 768 - crate::bar::HEIGHT, "{} at {},{}", a.id, a.x, a.y);
+            assert!(dm.items[..i].iter().all(|b| !b.rect().overlaps(&a.rect())), "{} on another", a.id);
+        }
+        assert_eq!((dm.items[0].x, dm.items[0].y), (20, 20));
+        assert_eq!(dm.brought_in["far"].0, (1700, 932), "its own place is kept");
+        // Hardly a screen at all: nothing to go wrong.
+        dm.bring_in(50, 45);
     }
 }
