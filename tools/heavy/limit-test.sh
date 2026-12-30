@@ -54,6 +54,29 @@ echo "== the reserve"
 h=$(cat $G/user.slice/memory.high); m=$(cat $G/user.slice/memory.max)
 t=$(awk '$1 == "MemTotal:" { print $2 * 1024 }' /proc/meminfo)
 check "programs leave some memory" "$([ "$h" -lt "$m" ] && [ "$m" -lt "$t" ] && echo yes)" yes
+# After a day's use, most of what the programs' share holds is files kept in
+# case they're read again: the numbers of a 32 GB PC up for a week.
+mkdir -p /tmp/day
+echo 23049109504 >/tmp/day/memory.current
+printf 'anon 2609909760\nfile 17298395136\nshmem 2271768576\ninactive_file 8686559232\nactive_file 6340132864\nslab_reclaimable 2980834456\n' >/tmp/day/memory.stat
+printf 'MemTotal: 32034144 kB\nMemFree: 5487544 kB\nMemAvailable: 23140156 kB\n' >/tmp/day/meminfo
+check "and still do after a day's use" "$(FERRO_USER_SLICE=/tmp/day FERRO_MEMINFO=/tmp/day/meminfo /usr/local/lib/ferro-heavy/ferro-reserve --print)" "$(((23049109504 - 8686559232 - 6340132864 - 2980834456) / 1024 * 1024 + (23140156 - 786432) * 1024)) $(((23049109504 - 8686559232 - 6340132864 - 2980834456) / 1024 * 1024 + (23140156 - 393216) * 1024))"
+# An update, with the desktop started before it had a share of its own.
+systemctl set-property --runtime user.slice MemoryHigh=infinity MemoryMax=infinity
+mv /etc/systemd/system/ferro-logon.service.d /tmp/logon.d; systemctl daemon-reload; systemctl restart ferro-logon.service
+check "an older desktop runs among the services" "$(sed 's/^0:://' /proc/$(systemctl show -p MainPID --value ferro-logon.service)/cgroup)" /system.slice/ferro-logon.service
+mv /tmp/logon.d /etc/systemd/system/ferro-logon.service.d; systemctl daemon-reload
+/usr/local/lib/ferro-heavy/ferro-reserve --running
+check "updated: programs are held back at once" "$([ "$(cat $G/user.slice/memory.max)" -lt "$t" ] && echo yes)" yes
+check "and its memory is kept where it runs" "$(cat $G/system.slice/memory.min) $(cat $G/system.slice/ferro-logon.service/memory.min)" "268435456 268435456"
+systemctl set-property --runtime user.slice MemoryHigh=$((t / 2)) MemoryMax=$((t / 2 + (64 << 20)))
+/usr/local/lib/ferro-heavy/ferro-reserve --running
+check "a limit already there stays" "$(cat $G/user.slice/memory.high)" "$((t / 2 / 4096 * 4096))"
+/usr/local/lib/ferro-heavy/ferro-reserve
+systemctl set-property --runtime system.slice MemoryMin=0 CPUWeight=100
+systemctl restart ferro-logon.service
+s=$(systemctl show -p MainPID --value ferro-logon.service)
+check "restarted: in its own share" "$(sed 's/^0:://' /proc/$(systemctl show -p MainPID --value ferro-logon.service)/cgroup)" /ferrodesktop.slice/ferro-logon.service
 
 echo "== priority"
 systemd-run -q --slice=user-1000.slice --unit=app --uid=1000 /bin/sh -c 'sleep 600 & while :; do :; done'
@@ -94,6 +117,7 @@ systemd-run -q --slice=user-1000.slice --unit=wm --uid=1000 /usr/local/bin/ferro
 as cores 0 1; check "the desktop on one of its own" "$(cat $G/ferrodesktop.slice/cpuset.cpus.effective) $(mask $x) $(mask $s)" "1 1 1"
 check "and programs and services not" "$(mask $a) $(mask $k) $(cat $G/system.slice/cpuset.cpus.effective)" "0 0 0"
 check "no such core" "$(as cores 0 $n)" "ferro-limit: there's no such core"
+long=$(seq -s , 0 2 1600); check "a big computer's long list is read, not refused as one" "$(as cores "$long" all)" "ferro-limit: there's no such core"
 check "nothing but a list" "$(as cores '0;id' all | head -n1 | cut -c1-20)" "$(as nonsense | head -n1 | cut -c1-20)"
 as cores all all; check "all again, and nothing kept" "$(cat $G/user.slice/cpuset.cpus.effective) $(mask $a) $(mask $x) $(ls /var/lib/ferro/cores /var/lib/ferro/desktop-cores 2>/dev/null)" "0-$((n - 1)) 0-$((n - 1)) 0-$((n - 1)) "
 

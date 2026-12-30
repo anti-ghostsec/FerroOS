@@ -226,12 +226,16 @@ impl Window {
         if self.state.tab >= 2 {
             let cores = limits::real_cores();
             self.state.two_each = cores.iter().any(|c| c.len() > 1);
-            self.state.computer = limits::computer(&cores);
-            self.state.limits = self.state.selected.and_then(|pid| limits::of(pid, &cores));
+            self.state.computer = limits::computer(cores);
+            self.state.limits = self.state.selected.and_then(|pid| limits::of(pid, cores));
         }
     }
 
     fn set_limit(&mut self, change: limits::Change) {
+        if let limits::Change::Open(page) = change {
+            self.state.page = page;
+            return;
+        }
         if let limits::Change::Choose(programs, desktop) = change {
             self.state.chosen = Some((programs, desktop));
             return;
@@ -287,8 +291,12 @@ impl Window {
     fn click(&mut self, e: &ButtonPressEvent) {
         let (w, h) = (self.w, self.h);
         let st = &mut self.state;
+        // A click anywhere else leaves the page number as it was.
+        st.page_text = None;
         match e.detail {
             // The wheel.
+            4 if st.tab >= 2 => st.page = st.page.saturating_sub(1),
+            5 if st.tab >= 2 => st.page = (st.page + 1).min(st.pages()),
             4 => st.scroll_by(-3, w, h),
             5 => st.scroll_by(3, w, h),
             1 => {
@@ -328,6 +336,7 @@ impl Window {
                         st.tab = i;
                         st.context_menu = None;
                         st.chosen = None;
+                        st.page = 0;
                         self.read_limits();
                     }
                     Hit::Header(col) => st.sort_by(col),
@@ -340,6 +349,7 @@ impl Window {
                             self.set_limit(change);
                         }
                     }
+                    Hit::PageField => st.page_text = Some(String::new()),
                     Hit::BudgetOk => self.submit_budget(),
                     Hit::BudgetCancel => st.close_budget_dialog(),
                     Hit::End => self.end_selected(),
@@ -354,6 +364,12 @@ impl Window {
                         st.scroll_by(if down { page } else { -page }, w, h);
                     }
                     _ => {}
+                }
+            }
+            // On a button for many cores: those, one by one.
+            3 if st.tab >= 2 => {
+                if let Some(page) = view::page_at(w, h, st, i32::from(e.event_x), i32::from(e.event_y)) {
+                    st.page = page;
                 }
             }
             3 => {
@@ -402,11 +418,15 @@ impl Window {
             }
             return true;
         }
+        if self.state.page_key(key) {
+            return true;
+        }
         match key {
             Key::Escape => return false,
             Key::Next => {
                 self.state.tab = (self.state.tab + 1) % 4;
                 self.state.chosen = None;
+                self.state.page = 0;
                 self.read_limits();
             }
             Key::Up => self.state.step(false, w, h),

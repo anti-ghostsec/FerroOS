@@ -93,7 +93,7 @@ set_speed() {
     [ -n "$found" ]
 }
 
-expand() { echo "$1" | tr , '\n' | awk -F- 'NF { for (i = $1 + 0; i <= $NF + 0 && i < 1024; i++) printf "%d ", i }'; } # "0-2,5" as "0 1 2 5"
+expand() { echo "$1" | tr , '\n' | awk -F- 'NF { for (i = $1 + 0; i <= $NF + 0 && i < 8192; i++) printf "%d ", i }'; } # "0-2,5" as "0 1 2 5"
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 without() { for c in $1; do has "$2" "$c" || printf '%s ' "$c"; done; }
 total_of() { cat "$KEEP"/*.scope 2>/dev/null | awk -v f="$1" '{ n += $f } END { printf "%.0f", n }'; }
@@ -210,7 +210,7 @@ case "$what" in
         for list in "$1" "$2"; do
             [ "$list" != all ] || continue
             case "$list" in '' | *[!0-9,-]*) usage ;; esac
-            [ ${#list} -le 400 ] && [ -n "$(expand "$list")" ] || usage
+            [ ${#list} -le 40000 ] && [ -n "$(expand "$list")" ] || usage
             [ -z "$(without "$(expand "$list")" "$all")" ] || { say "there's no such core"; exit 1; }
         done
         had=$(desktop_cores)

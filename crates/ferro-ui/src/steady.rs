@@ -17,9 +17,13 @@
 const PROGRAMS: &str = "/var/lib/ferro/cores";
 const DESKTOP: &str = "/var/lib/ferro/desktop-cores";
 
-/// The cores a program about to start goes on, if the desktop has its own.
+/// As many as Debian's kernel takes (libc's own cpu_set_t ends at 1024).
+const MOST: usize = 8192;
+
+/// The cores a program about to start goes on, a bit for each, if the
+/// desktop has its own.
 #[derive(Clone, Copy, Default)]
-pub struct Place(Option<libc::cpu_set_t>);
+pub struct Place(Option<[u64; MOST / 64]>);
 
 /// "0-3,8" as those numbers.
 fn cores_in(list: &str) -> Vec<usize> {
@@ -27,7 +31,7 @@ fn cores_in(list: &str) -> Vec<usize> {
         .split(',')
         .filter_map(|part| {
             let (a, b) = part.split_once('-').unwrap_or((part, part));
-            Some(a.parse().ok()?..=b.parse::<usize>().ok()?.min(libc::CPU_SETSIZE as usize - 1))
+            Some(a.parse().ok()?..=b.parse::<usize>().ok()?.min(MOST - 1))
         })
         .flatten()
         .collect()
@@ -38,27 +42,24 @@ fn cores_in(list: &str) -> Vec<usize> {
 /// holds everyone to theirs by itself.
 pub fn place(desktop: bool) -> Place {
     let Ok(own) = std::fs::read_to_string(DESKTOP) else { return Place(None) };
-    let list = if desktop { own } else { std::fs::read_to_string(PROGRAMS).unwrap_or_else(|_| "0-1023".into()) };
+    let list = if desktop { own } else { std::fs::read_to_string(PROGRAMS).unwrap_or_else(|_| format!("0-{}", MOST - 1)) };
     let cores = cores_in(&list);
     if cores.is_empty() {
         return Place(None);
     }
-    // SAFETY: an all-zero cpu_set_t is an empty set; cores_in stays within it.
-    unsafe {
-        let mut set: libc::cpu_set_t = std::mem::zeroed();
-        for c in cores {
-            libc::CPU_SET(c, &mut set);
-        }
-        Place(Some(set))
+    let mut set = [0; MOST / 64];
+    for c in cores.into_iter().filter(|&c| c < MOST) {
+        set[c / 64] |= 1 << (c % 64);
     }
+    Place(Some(set))
 }
 
 impl Place {
     /// Between fork and exec: goes there, and what it starts with it.
     pub fn take(&self) {
         if let Some(set) = &self.0 {
-            // SAFETY: a system call on a set of the size given.
-            unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), set) };
+            // SAFETY: a system call that reads as many bytes as said.
+            unsafe { libc::sched_setaffinity(0, std::mem::size_of_val(set), set.as_ptr().cast()) };
         }
     }
 }
@@ -100,7 +101,7 @@ mod tests {
     fn reads_which_cores() {
         assert_eq!(super::cores_in("0-2,7\n"), [0, 1, 2, 7]);
         assert_eq!(super::cores_in("x,3"), [3]);
-        assert_eq!(super::cores_in("0-99999").len(), 1024, "no more than fit");
+        assert_eq!(super::cores_in("0-99999").len(), super::MOST, "no more than fit");
         assert!(super::cores_in("").is_empty());
     }
 }

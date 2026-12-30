@@ -8,7 +8,7 @@
 
 use crate::limits::{Change, Computer, Limits, KEEP_CORES, KEEP_MB, LOADS, PRIORITIES, SHARES, SPEEDS};
 use ferro_gfx::{color, ellipsize, text_width, Bevel, Rect, Scrollbar, Surface, SCROLLBAR_W};
-use ferro_ui::{button, default_button};
+use ferro_ui::{button, default_button, Key};
 use std::collections::VecDeque;
 
 pub const W: i32 = 500;
@@ -91,6 +91,11 @@ pub struct State {
     pub computer: Computer,
     /// The cores ticked for programs and the desktop, before Apply.
     pub chosen: Option<(Vec<bool>, Vec<bool>)>,
+    /// With more cores than buttons: 0 shows them all, many to a button,
+    /// and each page after it some of them, one by one.
+    pub page: usize,
+    /// The page number being typed.
+    pub page_text: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,6 +184,8 @@ impl Default for State {
             two_each: false,
             computer: Computer::default(),
             chosen: None,
+            page: 0,
+            page_text: None,
         }
     }
 }
@@ -371,6 +378,52 @@ impl State {
     }
 }
 
+impl State {
+    /// How many cores the tab shown is about.
+    fn cores(&self) -> usize {
+        if self.tab == 3 {
+            self.computer.programs.len()
+        } else {
+            self.limits.as_ref().map_or(0, |l| l.cores.len())
+        }
+    }
+
+    /// The last page of the cores: 0 where they all fit.
+    pub fn pages(&self) -> usize {
+        match self.cores() {
+            n if n <= MOST_SINGLE => 0,
+            n => n.div_ceil(PAGE),
+        }
+    }
+
+    /// A key for the page number; whether it was one. A digit starts it,
+    /// Enter goes there (past the last: to the last), Escape leaves it.
+    pub fn page_key(&mut self, key: Key) -> bool {
+        if self.tab < 2 || self.pages() == 0 {
+            self.page_text = None;
+            return false;
+        }
+        match (key, &mut self.page_text) {
+            (Key::Char(c), text) if c.is_ascii_digit() => {
+                let text = text.get_or_insert_with(String::new);
+                if text.len() < 4 {
+                    text.push(c);
+                }
+            }
+            (_, None) => return false,
+            (Key::Backspace, Some(text)) => _ = text.pop(),
+            (Key::Enter, Some(text)) => {
+                self.page = text.parse().unwrap_or(self.page).min(self.pages());
+                self.page_text = None;
+            }
+            (Key::Escape, _) => self.page_text = None,
+            // Another key does nothing: E would end the program.
+            _ => {}
+        }
+        true
+    }
+}
+
 fn push(history: &mut VecDeque<f32>, v: f32) {
     if history.len() == HISTORY_LEN {
         history.pop_front();
@@ -389,6 +442,8 @@ pub enum Hit {
     ToggleTree,
     BudgetOk,
     BudgetCancel,
+    /// The page number, to type another.
+    PageField,
     /// In Limits: something to set for the selected program, or for all.
     Change(usize),
     ContextMenuAction(ProcessAction),
@@ -490,6 +545,9 @@ pub fn hit(w: i32, h: i32, st: &State, x: i32, y: i32) -> Hit {
         return Hit::Tab(i);
     }
     if st.tab >= 2 {
+        if pager(l.panel.inset(10), st).is_some_and(|p| p.field.contains(x, y)) {
+            return Hit::PageField;
+        }
         return limit_buttons(l.panel.inset(10), st).iter().position(|b| b.enabled && b.rect.contains(x, y)).map_or(Hit::Nothing, Hit::Change);
     }
     if st.tab != 0 {
@@ -538,6 +596,17 @@ pub fn group_digits(n: u64) -> String {
     out
 }
 
+/// Memory in a few characters: "812M", "30.6G", "6144G", "12.0T".
+fn short(kb: u64) -> String {
+    let (m, g) = (mb(kb), kb as f64 / 1_048_576.0);
+    match g {
+        _ if m < 10_000 => format!("{m}M"),
+        g if g < 99.95 => format!("{g:.1}G"),
+        g if g < 10_000.0 => format!("{g:.0}G"),
+        g => format!("{:.1}T", g / 1024.0),
+    }
+}
+
 fn mb(kb: u64) -> u64 {
     (kb + 512) / 1024
 }
@@ -577,7 +646,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, st: &State) {
 
     // The status bar: three sunken fields.
     let cpu = st.cpu.map_or("--".into(), |c| format!("{c:.0}%"));
-    let mem = st.mem.map_or("n/a".into(), |(u, t)| format!("{}M / {}M", mb(u), mb(t)));
+    let mem = st.mem.map_or("n/a".into(), |(u, t)| format!("{} / {}", short(u), short(t)));
     let first = if st.message.is_empty() { format!("Processes: {}", st.rows.len()) } else { st.message.to_string() };
     // A message gets the room of two fields.
     let widths = if st.message.is_empty() { [1, 1, 1] } else { [2, 0, 1] };
@@ -705,6 +774,10 @@ struct LimitButton {
     rect: Rect,
     label: String,
     on: bool,
+    /// Of the cores it stands for, how many are on, if not all or none.
+    some: Option<f32>,
+    /// The first of the cores it stands for, if more than one.
+    many: Option<usize>,
     enabled: bool,
     change: Change,
 }
@@ -713,6 +786,121 @@ struct LimitButton {
 fn limited(st: &State) -> Option<(&str, u32)> {
     let row = st.rows.iter().find(|r| Some(r.pid) == st.selected && r.pid > 1)?;
     Some((&row.name, row.pid))
+}
+
+/// As many cores as get a button each at once, and how many a page has when
+/// there are more.
+const MOST_SINGLE: usize = 64;
+const PAGE: usize = 32;
+
+/// Buttons for the cores, in `area` (four rows): one for each, or on a
+/// computer with more than fit, one for every four, eight... on page 0 and
+/// one for each on the others. For each button: where it is, its label, and
+/// its cores (first, how many).
+fn core_grid(area: Rect, n: usize, page: usize) -> Vec<(Rect, String, usize, usize)> {
+    let first = page.saturating_sub(1) * PAGE;
+    let (first, len) = if page == 0 || n <= MOST_SINGLE || first >= n { (0, n) } else { (first, PAGE.min(n - first)) };
+    // 16 to a row while the numbers fit, else 8.
+    let wide = len > MOST_SINGLE || first + len > 100;
+    let columns = if wide { 8 } else { 16 };
+    let mut each = 1;
+    while len.div_ceil(each) > columns * 4 {
+        each *= 2;
+    }
+    let cw = area.w / columns as i32;
+    let starts = || (first..first + len).step_by(each);
+    let range = |c: usize| match each.min(first + len - c) {
+        1 => c.to_string(),
+        many => format!("{c}-{}", c + many - 1),
+    };
+    let fit = starts().all(|c| text_width(&range(c)) <= cw - 6);
+    starts()
+        .enumerate()
+        .map(|(i, c)| {
+            let rect = Rect::new(area.x + (i % columns) as i32 * cw, area.y + (i / columns) as i32 * 21, cw - 2, 20);
+            (rect, if fit { range(c) } else { format!("{c}+") }, c, each.min(first + len - c))
+        })
+        .collect()
+}
+
+/// The cores' buttons, given what each asks for.
+fn core_buttons(area: Rect, st: &State, set: &[bool], enabled: bool, change: impl Fn(Vec<bool>) -> Change) -> Vec<LimitButton> {
+    let mut buttons: Vec<LimitButton> = core_grid(area, set.len(), st.page)
+        .into_iter()
+        .map(|(rect, label, first, n)| {
+            let on = set[first..first + n].iter().filter(|&&c| c).count();
+            let mut new = set.to_vec();
+            new[first..first + n].fill(on < n);
+            let some = (on > 0 && on < n).then_some(on as f32 / n as f32);
+            LimitButton { rect, label, on: on == n && enabled, some, many: (n > 1).then_some(first), enabled, change: change(new) }
+        })
+        .collect();
+    if st.page > 0 && set.len() > MOST_SINGLE {
+        let rect = Rect::new(area.x - 74, area.y + 42, 70, 20);
+        buttons.push(LimitButton { rect, label: "Back".into(), on: false, some: None, many: None, enabled: true, change: Change::Open(0) });
+    }
+    buttons
+}
+
+/// The line under the cores: Page [<] [ 11 ] [>] of 32.
+struct Pager {
+    at: Rect,
+    back: Rect,
+    field: Rect,
+    on: Rect,
+}
+
+/// Where that line is, on a computer with more cores than fit.
+fn pager(p: Rect, st: &State) -> Option<Pager> {
+    if st.pages() == 0 {
+        return None;
+    }
+    let (x, y) = if st.tab == 3 {
+        let cores = computer_boxes(p).0;
+        (cores.x + 8, cores.bottom() - 27)
+    } else {
+        let program = program_box(p);
+        (program.x + 80, program.y + 216)
+    };
+    let part = |from: i32, w: i32| Rect::new(x + from, y, w, 20);
+    Some(Pager { at: part(0, 380), back: part(38, 20), field: part(60, 40), on: part(102, 20) })
+}
+
+fn page_buttons(p: Rect, st: &State) -> Vec<LimitButton> {
+    let Some(at) = pager(p, st) else { return Vec::new() };
+    let one = |rect, label: &str, enabled, page| LimitButton {
+        rect,
+        label: label.into(),
+        on: false,
+        some: None,
+        many: None,
+        enabled,
+        change: Change::Open(page),
+    };
+    vec![one(at.back, "<", st.page > 0, st.page.saturating_sub(1)), one(at.on, ">", st.page < st.pages(), st.page + 1)]
+}
+
+fn draw_pager(s: &mut Surface, st: &State, p: Rect) {
+    use color::BLACK;
+    let Some(at) = pager(p, st) else { return };
+    let y = at.at.y + 6;
+    s.text(at.at.x, y, "Page", BLACK);
+    s.fill(at.field, color::WHITE);
+    s.bevel(at.field, Bevel::Sunken);
+    let text = st.page_text.clone().unwrap_or_else(|| st.page.to_string());
+    s.text(at.field.x + 4, y, &text, BLACK);
+    if st.page_text.is_some() {
+        s.vline(at.field.x + 4 + text_width(&text), at.field.y + 4, 12, BLACK);
+    }
+    s.text(at.at.x + 128, y, &format!("of {}", st.pages()), BLACK);
+    let hint = if st.page == 0 { "Or right-click a button" } else { "0 shows all the cores" };
+    s.text(at.at.x + 184, y, hint, BLACK);
+}
+
+/// The page to open for a right-click there: the one with that button's cores.
+pub fn page_at(w: i32, h: i32, st: &State, x: i32, y: i32) -> Option<usize> {
+    let button = limit_buttons(layout(w, h, st).panel.inset(10), st).into_iter().find(|b| b.rect.contains(x, y))?;
+    Some(button.many? / PAGE + 1)
 }
 
 /// The one program's part of the Limits tab.
@@ -726,39 +914,67 @@ fn limit_buttons(p: Rect, st: &State) -> Vec<LimitButton> {
     }
     let program = program_box(p);
     let (x, right) = (program.x + 80, program.right() - 8);
-    let mut buttons = Vec::new();
+    let mut buttons = page_buttons(p, st);
     let now = st.limits.clone().unwrap_or_default();
     let enabled = st.limits.is_some() && limited(st).is_some();
     let pid = limited(st).map_or(0, |(_, pid)| pid);
     let fifth = (right - x) / 5;
     for (k, (_, label)) in PRIORITIES.iter().enumerate() {
         let rect = Rect::new(x + k as i32 * fifth, program.y + 28, fifth - 4, 22);
-        buttons.push(LimitButton { rect, label: (*label).into(), on: enabled && now.priority == k, enabled, change: Change::Priority(pid, k) });
+        buttons.push(LimitButton {
+            rect,
+            label: (*label).into(),
+            on: enabled && now.priority == k,
+            some: None,
+            many: None,
+            enabled,
+            change: Change::Priority(pid, k),
+        });
     }
     for (k, (share, label)) in SHARES.iter().enumerate() {
         let rect = Rect::new(x + k as i32 * fifth, program.y + 53, fifth - 4, 22);
-        buttons.push(LimitButton { rect, label: (*label).into(), on: enabled && now.share == *share, enabled, change: Change::Share(pid, *share) });
+        buttons.push(LimitButton {
+            rect,
+            label: (*label).into(),
+            on: enabled && now.share == *share,
+            some: None,
+            many: None,
+            enabled,
+            change: Change::Share(pid, *share),
+        });
     }
     // Kept for it alone: no more than half of what there is.
     for (k, (mb, label)) in KEEP_MB.iter().enumerate() {
         let rect = Rect::new(x + k as i32 * fifth, program.y + 78, fifth - 4, 22);
         let enabled = enabled && u64::from(*mb) * 2048 <= st.mem.map_or(0, |(_, total)| total);
-        buttons.push(LimitButton { rect, label: (*label).into(), on: enabled && now.kept_mb == *mb, enabled, change: Change::KeepMemory(pid, *mb) });
+        buttons.push(LimitButton {
+            rect,
+            label: (*label).into(),
+            on: enabled && now.kept_mb == *mb,
+            some: None,
+            many: None,
+            enabled,
+            change: Change::KeepMemory(pid, *mb),
+        });
     }
     for (k, (n, label)) in KEEP_CORES.iter().enumerate() {
         let rect = Rect::new(x + k as i32 * fifth, program.y + 103, fifth - 4, 22);
         let enabled = enabled && *n as usize * 2 <= st.computer.programs.iter().filter(|&&c| c).count();
-        buttons.push(LimitButton { rect, label: (*label).into(), on: enabled && now.kept_cores == *n, enabled, change: Change::KeepCores(pid, *n) });
+        buttons.push(LimitButton {
+            rect,
+            label: (*label).into(),
+            on: enabled && now.kept_cores == *n,
+            some: None,
+            many: None,
+            enabled,
+            change: Change::KeepCores(pid, *n),
+        });
     }
-    // A button for each core, 16 to a row.
-    let (cw, top) = ((right - x) / 16, program.y + 129);
-    for (c, &on) in now.cores.iter().enumerate() {
-        let rect = Rect::new(x + (c as i32 % 16) * cw, top + (c as i32 / 16) * 21, cw - 2, 20);
-        let mut cores = now.cores.clone();
-        cores[c] = !on;
+    let top = program.y + 129;
+    for mut b in core_buttons(Rect::new(x, top, right - x, 84), st, &now.cores, enabled, |cores| Change::Cores(pid, cores)) {
         // The last one stays: a program with no core can't run.
-        let last = on && now.cores.iter().filter(|&&o| o).count() == 1;
-        buttons.push(LimitButton { rect, label: c.to_string(), on: on && enabled, enabled: enabled && !last, change: Change::Cores(pid, cores) });
+        b.enabled &= !matches!(&b.change, Change::Cores(_, cores) if !cores.contains(&true));
+        buttons.push(b);
     }
     let every = Rect::new(program.x + 8, top + 21, 40, 20);
     let limited_cores = now.cores.contains(&false);
@@ -766,11 +982,13 @@ fn limit_buttons(p: Rect, st: &State) -> Vec<LimitButton> {
         rect: every,
         label: "All".into(),
         on: false,
+        some: None,
+        many: None,
         enabled: enabled && limited_cores,
         change: Change::Cores(pid, vec![true; now.cores.len()]),
     });
     let unfreeze = Rect::new(program.x + 8, program.bottom() - 32, 84, 24);
-    buttons.push(LimitButton { rect: unfreeze, label: "Unfreeze".into(), on: false, enabled, change: Change::Unfreeze(pid) });
+    buttons.push(LimitButton { rect: unfreeze, label: "Unfreeze".into(), on: false, some: None, many: None, enabled, change: Change::Unfreeze(pid) });
     buttons
 }
 
@@ -785,20 +1003,22 @@ fn computer_buttons(p: Rect, st: &State) -> Vec<LimitButton> {
     let (x, right) = (cores.x + 80, cores.right() - 8);
     let now = &st.computer;
     let (programs, desktop) = st.chosen.clone().unwrap_or((now.programs.clone(), now.desktop.clone()));
-    let mut buttons = Vec::new();
-    let cw = (right - x) / 16;
+    let mut buttons = page_buttons(p, st);
     for (which, set) in [&programs, &desktop].into_iter().enumerate() {
         let top = cores.y + 16 + which as i32 * 90;
         let with = |new: Vec<bool>| if which == 0 { Change::Choose(new, desktop.clone()) } else { Change::Choose(programs.clone(), new) };
-        for (c, &on) in set.iter().enumerate() {
-            let mut new = set.clone();
-            new[c] = !on;
-            let rect = Rect::new(x + (c as i32 % 16) * cw, top + (c as i32 / 16) * 21, cw - 2, 20);
-            buttons.push(LimitButton { rect, label: c.to_string(), on, enabled: true, change: with(new) });
-        }
+        buttons.extend(core_buttons(Rect::new(x, top, right - x, 84), st, set, true, with));
         for (k, (label, on)) in [("All", true), ("None", false)].into_iter().enumerate() {
             let rect = Rect::new(cores.x + 6 + k as i32 * 32, top + 21, 30 + k as i32 * 8, 20);
-            buttons.push(LimitButton { rect, label: label.into(), on: false, enabled: set.contains(&!on), change: with(vec![on; set.len()]) });
+            buttons.push(LimitButton {
+                rect,
+                label: label.into(),
+                on: false,
+                some: None,
+                many: None,
+                enabled: set.contains(&!on),
+                change: with(vec![on; set.len()]),
+            });
         }
     }
     let changed = programs != now.programs || desktop != now.desktop;
@@ -806,6 +1026,8 @@ fn computer_buttons(p: Rect, st: &State) -> Vec<LimitButton> {
         rect: Rect::new(right - 76, cores.bottom() - 28, 72, 22),
         label: "Apply".into(),
         on: false,
+        some: None,
+        many: None,
         // Neither can do without any.
         enabled: changed && programs.contains(&true) && desktop.contains(&true),
         change: Change::Computer(programs, desktop),
@@ -813,11 +1035,27 @@ fn computer_buttons(p: Rect, st: &State) -> Vec<LimitButton> {
     let fifth = (right - x) / 5;
     for (k, (load, label)) in LOADS.iter().enumerate() {
         let rect = Rect::new(x + k as i32 * fifth, rest.y + 14, fifth - 4, 22);
-        buttons.push(LimitButton { rect, label: (*label).into(), on: now.load == *load, enabled: true, change: Change::Load(*load) });
+        buttons.push(LimitButton {
+            rect,
+            label: (*label).into(),
+            on: now.load == *load,
+            some: None,
+            many: None,
+            enabled: true,
+            change: Change::Load(*load),
+        });
     }
     for (k, (_, label)) in SPEEDS.iter().enumerate() {
         let rect = Rect::new(x + k as i32 * fifth, rest.y + 40, fifth - 4, 22);
-        buttons.push(LimitButton { rect, label: (*label).into(), on: now.speed == Some(k), enabled: now.speed.is_some(), change: Change::Speed(k) });
+        buttons.push(LimitButton {
+            rect,
+            label: (*label).into(),
+            on: now.speed == Some(k),
+            some: None,
+            many: None,
+            enabled: now.speed.is_some(),
+            change: Change::Speed(k),
+        });
     }
     buttons
 }
@@ -828,7 +1066,14 @@ pub fn change(w: i32, h: i32, st: &State, i: usize) -> Option<Change> {
 }
 
 fn draw_limit_buttons(s: &mut Surface, st: &State, p: Rect) {
+    draw_pager(s, st, p);
     for b in limit_buttons(p, st) {
+        if let Some(part) = b.some {
+            // Some of its cores: a bar as long as how many.
+            button(s, b.rect, &b.label, b.enabled);
+            s.fill(Rect::new(b.rect.x + 3, b.rect.bottom() - 5, (((b.rect.w - 6) as f32 * part) as i32).max(1), 2), color::NAVY);
+            continue;
+        }
         if b.on {
             s.button(b.rect, true);
             s.text_bold(b.rect.x + (b.rect.w - text_width(&b.label)) / 2, b.rect.y + b.rect.h / 2 - 3, &b.label, color::BLACK);
@@ -862,7 +1107,7 @@ fn draw_computer(s: &mut Surface, st: &State, p: Rect) {
     s.group_box(cores, "Which cores (kept after a restart)");
     s.text(cores.x + 8, cores.y + 22, "Programs", BLACK);
     s.text(cores.x + 8, cores.y + 112, "Desktop", BLACK);
-    if st.two_each {
+    if st.two_each && st.pages() == 0 {
         s.text(cores.x + 8, cores.bottom() - 21, "Real cores, each with both its threads.", BLACK);
     }
     s.group_box(rest, "How much (kept after a restart)");
@@ -883,7 +1128,7 @@ fn draw_performance(s: &mut Surface, st: &State, p: Rect) {
         let (frac, label) = if k == 0 {
             (cpu, cpu.map(|c| format!("{:.0} %", c * 100.0)))
         } else {
-            (st.mem.map(|(u, t)| u as f32 / t.max(1) as f32), st.mem.map(|(u, _)| format!("{} MB", mb(u))))
+            (st.mem.map(|(u, t)| u as f32 / t.max(1) as f32), st.mem.map(|(u, _)| short(u)))
         };
         draw_meter(s, meter_box.inset(10), frac.unwrap_or(0.0), label.as_deref().unwrap_or("n/a"));
         let (points, line) = if k == 0 { (&st.cpu_history, LIT) } else { (&st.mem_history, MEM_LINE) };
@@ -1083,6 +1328,10 @@ mod tests {
         }
         assert_eq!(group_digits(912_345), "912,345");
         assert_eq!(group_digits(7), "7");
+        assert_eq!([812 << 10, 32_034_144, 6 << 30, 12 << 30].map(short), ["812M", "30.6G", "6144G", "12.0T"]);
+        for kb in [9_999 << 10, 10_000 << 10, 99 << 20, 104_857_599, 9_999 << 20, 90 << 30] {
+            assert!(short(kb).len() <= 5, "{} fits twice in the status bar", short(kb));
+        }
     }
 
     #[test]
@@ -1168,7 +1417,7 @@ mod tests {
         assert_eq!(press(&st, "High"), None);
         // Nothing overlaps, with as many cores as fit.
         st.selected = Some(812);
-        for (tab, n) in [1, 16, 32, 64].into_iter().flat_map(|n| [(2, n), (3, n)]) {
+        for (tab, n) in [1, 16, 32, 64, 65, 128, 192, 1000, 1024, 4096, 8192].into_iter().flat_map(|n| [(2, n), (3, n)]) {
             st.tab = tab;
             st.computer = Computer { programs: vec![true; n], desktop: vec![true; n], ..Default::default() };
             st.limits = Some(Limits { priority: 2, share: None, cores: vec![true; n], ..Default::default() });
@@ -1176,7 +1425,81 @@ mod tests {
             for (i, a) in l.iter().enumerate() {
                 assert!(l[i + 1..].iter().all(|b| !a.rect.overlaps(&b.rect)), "{n} cores: {}", a.label);
                 assert!(a.rect.right() <= W - 8 && a.rect.bottom() < H - 24);
+                assert!(text_width(&a.label) <= a.rect.w - 2, "{n} cores: {} is too long", a.label);
             }
+        }
+    }
+
+    #[test]
+    fn a_thousand_cores() {
+        let mut st = state();
+        st.tab = 3;
+        let n = 1024;
+        st.computer = Computer { programs: vec![true; n], desktop: vec![true; n], ..Default::default() };
+        let press = |st: &State, label: &str| {
+            let r = limit_buttons(layout(W, H, st).panel.inset(10), st).into_iter().find(|b| b.label == label).unwrap().rect;
+            let Hit::Change(i) = hit(W, H, st, r.x + 3, r.y + 3) else { panic!("{label}") };
+            (change(W, H, st, i).unwrap(), page_at(W, H, st, r.x + 3, r.y + 3))
+        };
+        // Every core has a button, once.
+        let shown = |n: usize, page: usize| core_grid(Rect::new(0, 0, 388, 84), n, page).iter().flat_map(|b| b.2..b.2 + b.3).collect::<Vec<_>>();
+        for n in [65, 100, 1024, 8192] {
+            st.computer.programs = vec![true; n];
+            assert_eq!(shown(n, 0), (0..n).collect::<Vec<_>>());
+            assert_eq!((1..=st.pages()).flat_map(|p| shown(n, p)).collect::<Vec<_>>(), (0..n).collect::<Vec<_>>());
+        }
+        st.computer.programs = vec![true; n];
+        // The page number: typed, stepped, and back to 0.
+        let typed = |st: &mut State, keys: &str| {
+            keys.chars().for_each(|c| assert!(st.page_key(Key::Char(c))));
+            st.page_key(Key::Enter);
+            st.page
+        };
+        assert_eq!(st.pages(), 32);
+        assert_eq!(typed(&mut st, "11"), 11);
+        assert_eq!(press(&st, "<").0, Change::Open(10));
+        assert_eq!(press(&st, ">").0, Change::Open(12));
+        assert_eq!(typed(&mut st, "999"), 32, "past the last");
+        let field = pager(layout(W, H, &st).panel.inset(10), &st).unwrap().field;
+        assert_eq!(hit(W, H, &st, field.x + 2, field.y + 2), Hit::PageField);
+        st.page_text = Some(String::new());
+        assert!(st.page_key(Key::Char('e')), "doesn't end the program");
+        assert!(st.page_key(Key::Escape) && st.page == 32 && !st.page_key(Key::Escape));
+        assert_eq!(typed(&mut st, "0"), 0);
+        // 32 at once off, then one of them on again by itself.
+        let (Change::Choose(p, d), Some(page)) = press(&st, "992+") else { panic!() };
+        assert_eq!((p.iter().filter(|&&c| c).count(), page), (992, 32));
+        (st.chosen, st.page) = (Some((p, d)), page);
+        let (Change::Choose(p, d), None) = press(&st, "1023") else { panic!() };
+        assert!(p[1023] && !p[1022]);
+        st.chosen = Some((p, d));
+        assert_eq!(press(&st, "Back").0, Change::Open(0));
+        st.page = 0;
+        // Some of them on: a click puts them all on.
+        let (Change::Choose(p, _), _) = press(&st, "992+") else { panic!() };
+        assert!(!p.contains(&false));
+    }
+
+    /// Pictures of a huge computer: FERRO_PICTURES=folder cargo test pictures
+    #[test]
+    fn pictures() {
+        let Some(dir) = std::env::var_os("FERRO_PICTURES").map(std::path::PathBuf::from) else { return };
+        let mut st = state();
+        let n = 1024;
+        st.two_each = true;
+        st.selected = Some(812);
+        st.mem = Some((3 << 30, 6 << 30));
+        st.cpu = Some(37.0);
+        let programs: Vec<bool> = (0..n).map(|c| c < 992 && !(300..330).contains(&c)).collect();
+        st.computer = Computer { desktop: programs.iter().map(|c| !c).collect(), programs, load: Some(90), speed: Some(0) };
+        st.limits = Some(Limits { priority: 2, share: None, cores: (0..n).map(|c| c < 520).collect(), ..Default::default() });
+        for (name, tab, page) in [("whole-pc", 3, 0), ("one-page", 3, 11), ("one-program", 2, 0)] {
+            (st.tab, st.page) = (tab, page);
+            let mut s = Surface::new(W as usize, H as usize);
+            draw(&mut s, W, H, &st);
+            let mut ppm = format!("P6 {W} {H} 255\n").into_bytes();
+            ppm.extend(s.pixels().iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
+            std::fs::write(dir.join(format!("{name}.ppm")), ppm).unwrap();
         }
     }
 
