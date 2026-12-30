@@ -64,7 +64,7 @@ fn field(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.split_whitespace().next()?.parse().ok())
 }
 
-/// Whether the mouse and the Task Manager have their own share of memory
+/// Whether the desktop (mouse, taskbar, Task Manager) has its own share of memory
 /// (heavy/ferro-reserve): `high` is what programs are held to, `desktop` what
 /// the desktop's share holds (none: it isn't running in it yet).
 fn reserve(high: &str, desktop: &str, total_kb: u64) -> (&'static str, bool) {
@@ -156,7 +156,7 @@ fn rows(screen: (i32, i32)) -> Vec<Row> {
         row("FerroOS", version()),
         Row { name: "Restart", said: if waits { "Needed: updated since the computer started" } else { "Not needed" }.into(), look: waits },
         row("On for", how_long(up)),
-        Row { name: "Mouse reserve", said: kept.into(), look },
+        Row { name: "System reserve", said: kept.into(), look },
         row("Debian", read("/etc/debian_version")),
         row("Kernel", read("/proc/sys/kernel/osrelease")),
         row("Computer", model(&dmi("sys_vendor"), &dmi("product_name"), &dmi("product_version"), &dmi("board_vendor"), &dmi("board_name"))),
