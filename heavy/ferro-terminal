@@ -59,11 +59,15 @@ if [ "${1:-}" = "-e" ]; then
     if [ $# = 2 ] && [ "${1##*/}" = ferro-heavy ] && [ "$2" = menu ] && [ -n "${DISPLAY:-}" ] && [ -x /usr/local/bin/ferro-programs ]; then
         exec /usr/local/bin/ferro-programs
     fi
-    title=$(basename "$1")
+    # A script's own name, not that of the shell that runs it.
+    title=${1##*/}
+    case "$title" in sh | bash | dash | fish) [ -f "${2:-}" ] && title=${2##*/} ;; esac
+    # (Nothing in a file's name is a command to the terminal.)
+    title=$(printf '%s' "$title" | tr -d '[:cntrl:]')
     if [ -n "$hold" ]; then
         # The program and its arguments stay arguments ("$@"), never part
         # of the script, so a file name can't become a command.
-        set -- "$SH" -c '"$@"; s=$?; echo; printf "%s has finished (exit code %s). Press any key to close this window." "${1##*/}" "$s"; stty -icanon -echo min 1 2>/dev/null; dd bs=1 count=1 >/dev/null 2>&1' ferro-terminal "$@"
+        set -- "$SH" -c '"$@"; s=$?; echo; printf "%s has finished (exit code %s). Press any key to close this window." "$0" "$s"; stty -icanon -echo min 1 2>/dev/null; dd bs=1 count=1 >/dev/null 2>&1' "$title" "$@"
     fi
     cols=90 lines=28
 else
@@ -96,7 +100,7 @@ if command -v alacritty >/dev/null 2>&1; then
         # Alacritty keeps a log file while it's open (removed as it closes)
         # in the temporary folder: the session's own, in RAM, readable by
         # this account alone.
-        FERRO_TERMINAL_TMPDIR=${TMPDIR:-} TMPDIR=$dir FERRO_TERMINAL_STARTED=$mark alacritty ${config:+--config-file "$config"} --title "$title" \
+        FERRO_TERMINAL_TMPDIR=${TMPDIR:-} TMPDIR=$dir FERRO_TERMINAL_STARTED=$mark alacritty ${config:+--config-file "$config"} --title="$title" \
             --working-directory "$PWD" -o "window.dimensions.columns=$cols" -o "window.dimensions.lines=$lines" -e "$@" 2>/dev/null
         # The window came up and has closed: done, whatever ran in it
         # returned (a `cmd || lxterminal` shortcut mustn't open a second).
@@ -115,4 +119,4 @@ if command -v lxterminal >/dev/null 2>&1; then
     done
     exec lxterminal -t "$title" --geometry=${cols}x$lines --working-directory="$PWD" -e "$line"
 fi
-exec x-terminal-emulator -e "$@"
+exec x-terminal-emulator -T "$title" -e "$@"

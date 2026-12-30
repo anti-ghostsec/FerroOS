@@ -91,13 +91,20 @@ const GLYPH_RESTORE: [&str; 9] =
     ["..#######", "..#######", "..#.....#", "#######.#", "#######.#", "#.....###", "#.....#..", "#.....#..", "#######.."];
 const GLYPH_MIN: [&str; 2] = ["######", "######"];
 
-fn caption_button(s: &mut Surface, r: Rect, glyph: &[&str], pressed: bool, low: bool) {
+fn caption_button(s: &mut Surface, r: Rect, glyph: &[&str], pressed: bool, low: bool, off: bool) {
     s.button(r, pressed);
     let gw = glyph[0].len() as i32;
     let gh = glyph.len() as i32;
     let nudge = i32::from(pressed);
     let y = if low { r.bottom() - 4 - gh } else { r.y + (r.h - gh) / 2 };
-    s.sprite_mono(r.x + (r.w - gw) / 2 + nudge, y + nudge, glyph, color::BLACK);
+    let x = r.x + (r.w - gw) / 2;
+    if off {
+        // Etched in, as a disabled button's label.
+        s.sprite_mono(x + 1, y + 1, glyph, color::WHITE);
+        s.sprite_mono(x, y, glyph, color::SHADOW);
+        return;
+    }
+    s.sprite_mono(x + nudge, y + nudge, glyph, color::BLACK);
 }
 
 /// What the frame is showing.
@@ -107,6 +114,8 @@ pub struct Look<'a> {
     /// The window with the keyboard: navy title bar, others grey.
     pub active: bool,
     pub maximized: bool,
+    /// Its size can't change: Maximize is greyed out.
+    pub fixed: bool,
     /// The caption button being held down, if any.
     pub pressed: Option<Part>,
     pub dark_mode: bool,
@@ -159,9 +168,10 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, look: &Look) {
     };
     s.text(t.x + 6, t.y + (TITLE_H - GLYPH_H) / 2, &text, title_fg);
     let held = |p: Part| look.pressed == Some(p);
-    caption_button(s, button_rect(w, 0), &GLYPH_CLOSE, held(Part::Close), false);
-    caption_button(s, button_rect(w, 1), if look.maximized { &GLYPH_RESTORE } else { &GLYPH_MAX }, held(Part::Maximize), false);
-    caption_button(s, button_rect(w, 2), &GLYPH_MIN, held(Part::Minimize), true);
+    caption_button(s, button_rect(w, 0), &GLYPH_CLOSE, held(Part::Close), false, false);
+    let max: &[&str] = if look.maximized { &GLYPH_RESTORE } else { &GLYPH_MAX };
+    caption_button(s, button_rect(w, 1), max, held(Part::Maximize) && !look.fixed, false, look.fixed);
+    caption_button(s, button_rect(w, 2), &GLYPH_MIN, held(Part::Minimize), true, false);
 }
 
 #[cfg(test)]

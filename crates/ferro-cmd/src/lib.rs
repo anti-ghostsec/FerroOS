@@ -776,6 +776,18 @@ fn power(out: &mut dyn Write) -> io::Result<()> {
             let kind = fs::read_to_string(path.join("type")).unwrap_or_default().trim().to_owned();
             let status = fs::read_to_string(path.join("status")).unwrap_or_default().trim().to_owned();
             if kind == "Battery" {
+                // A wireless mouse's or keyboard's isn't what the PC runs on.
+                if fs::read_to_string(path.join("scope")).is_ok_and(|s| s.trim() == "Device") {
+                    let cap = fs::read_to_string(path.join("capacity")).unwrap_or_default().trim().to_owned();
+                    let model = fs::read_to_string(path.join("model_name")).unwrap_or_default().trim().to_owned();
+                    let what = if model.is_empty() { &name } else { &model };
+                    if cap.is_empty() {
+                        writeln!(out, "  Device {what}: battery level not known")?;
+                    } else {
+                        writeln!(out, "  Device {what}: {cap}%")?;
+                    }
+                    continue;
+                }
                 found = true;
                 let cap = fs::read_to_string(path.join("capacity")).unwrap_or_default().trim().to_owned();
                 let status_str = if status.is_empty() { "Unknown" } else { &status };

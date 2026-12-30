@@ -122,13 +122,14 @@ pub fn pinned_icon(exec: &str) -> Icon {
 pub fn task_icon(class: &str) -> Option<Icon> {
     let class = class.to_ascii_lowercase();
     match class.as_str() {
-        "ferro-files" => Some(icons::FOLDER),
+        "ferro-files" | "ferro-archive" => Some(icons::FOLDER),
         "ferro-network" => Some(icons::NETWORK),
         "ferro-taskmgr" => Some(icons::TASKMGR),
         "ferro-drives" => Some(icons::DRIVE),
         "ferro-settings" | "ferro-info" | "ferro-programs" => Some(icons::COMPUTER),
         "alacritty" | "lxterminal" | "xterm" => Some(icons::TERMINAL),
-        "folio" | "leaflet" => Some(icons::FILE),
+        "folio" | "leaflet" | "ferro-viewer" => Some(icons::FILE),
+        "mpv" => Some(icons::SPEAKER),
         _ if class.ends_with("wisp") => Some(icons::BROWSER),
         _ => None,
     }
@@ -348,7 +349,6 @@ pub fn draw(
     tray: &str,
     switches: Option<&ferro_sandbox::store::Switches>,
     in_use: (bool, bool, bool),
-    tooltip: Option<(&str, i32)>,
 ) {
     s.fill(Rect::new(0, 0, w, HEIGHT), color::FACE);
     s.hline(0, 0, w, color::FACE);
@@ -466,21 +466,18 @@ pub fn draw(
         let draw_x = (text_x + offset).min(c.right() - text_width(tray) - 4);
         s.text(draw_x, c.y + (c.h - GLYPH_H) / 2, tray, color::BLACK);
     }
+}
 
-    if let Some((tip, tx)) = tooltip {
-        let tip = ellipsize(tip, ((w - 16) / GLYPH_W).max(0) as usize);
-        let tip_w = text_width(&tip) + 8;
-        let tip_h = GLYPH_H + 6;
-        let tip_x = (tx - tip_w / 2).min(w - tip_w - 4).max(2);
-        let tip_y = 2;
-        let r = Rect::new(tip_x, tip_y, tip_w, tip_h);
-        s.fill(r, 0xFFFFE1);
-        s.hline(r.x, r.y, r.w, color::BLACK);
-        s.hline(r.x, r.bottom() - 1, r.w, color::BLACK);
-        s.vline(r.x, r.y, r.h, color::BLACK);
-        s.vline(r.right() - 1, r.y, r.h, color::BLACK);
-        s.text(r.x + 4, r.y + 3, &tip, color::BLACK);
-    }
+/// What the pointer is on, in a box of its own (it goes over the taskbar).
+/// One wider than the screen is cut.
+pub fn tip(text: &str, w: i32) -> Surface<'static> {
+    let text = ellipsize(text, ((w - 16) / GLYPH_W).max(0) as usize);
+    let r = Rect::new(0, 0, text_width(&text) + 8, GLYPH_H + 8);
+    let mut s = Surface::new(r.w as usize, r.h as usize);
+    s.fill(r, color::BLACK);
+    s.fill(r.inset(1), 0xFFFFE1);
+    s.text(4, 4, &text, color::BLACK);
+    s
 }
 
 // ---- Start menu & Context menus ---------------------------------------------
@@ -781,26 +778,26 @@ mod tests {
     #[test]
     fn titles_stay_put_and_inside_their_buttons() {
         let w = 1024;
-        let bar = |tasks: &[Task], tip: Option<(&str, i32)>| {
+        let bar = |tasks: &[Task]| {
             let mut s = Surface::new(w as usize, HEIGHT as usize);
-            draw(&mut s, w, tasks, &[], Apps::default(), Desks::default(), false, "512 MB  12:05 PM", None, (false, false, false), tip);
+            draw(&mut s, w, tasks, &[], Apps::default(), Desks::default(), false, "512 MB  12:05 PM", None, (false, false, false));
             s
         };
         let title = "A title much longer than any button in the taskbar has room for";
         let task = |active, flashing| Task { title, icon: None, active, flashing };
         let r = task_rect(w, 1, 0, 0, Apps::default(), Desks::default());
-        let plain = ink(&bar(&[task(false, false)], None), r, color::BLACK).unwrap();
-        let flash = ink(&bar(&[task(false, true)], None), r, color::WHITE).unwrap();
+        let plain = ink(&bar(&[task(false, false)]), r, color::BLACK).unwrap();
+        let flash = ink(&bar(&[task(false, true)]), r, color::WHITE).unwrap();
         assert_eq!(plain, flash, "flashing doesn't move the title");
         for (active, count) in [(false, 1), (true, 1), (true, 9), (true, 30)] {
             let tasks: Vec<Task> = (0..count).map(|_| Task { icon: Some(icons::FOLDER), ..task(active, false) }).collect();
             let r = task_rect(w, count, 0, 0, Apps::default(), Desks::default());
-            let s = bar(&tasks, None);
+            let s = bar(&tasks);
             let gap = r.right() as usize;
             assert!((4..HEIGHT as usize - 4).all(|y| s.pixels()[y * w as usize + gap] == color::FACE), "{count} buttons: nothing past the edge");
         }
         // A tooltip wider than the screen is cut, not a crash.
-        bar(&[], Some((&"x".repeat(400), 1000)));
+        assert!(tip(&"x".repeat(400), 1000).width <= 1000);
     }
 
     #[test]

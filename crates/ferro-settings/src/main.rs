@@ -35,7 +35,7 @@ struct Tile {
 
 const TILES: [Tile; 16] = [
     Tile { name: "Network & Privacy", about: ["Wi-Fi, VPN, Tor", "Camera, Microphone"], icon: icons::NETWORK, command: "ferro-network" },
-    Tile { name: "Appearance & Display", about: ["Wallpaper, Colours", "Screen"], icon: icons::COMPUTER, command: "ferro-appearance" },
+    Tile { name: "Appearance & Display", about: ["Wallpaper, Colors", "Screen"], icon: icons::COMPUTER, command: "ferro-appearance" },
     Tile { name: "Sound", about: ["Volume", "Speakers, Headphones"], icon: icons::SPEAKER, command: "ferro-volume" },
     Tile { name: "Sound Enhancer", about: ["Volume boost, Bass", "Equalizer"], icon: icons::SPEAKER, command: "ferro-enhancer" },
     Tile { name: "Date & Time", about: ["Clock", "Time zone"], icon: icons::CLOCK, command: "ferro-datetime" },

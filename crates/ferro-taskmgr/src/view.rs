@@ -1112,7 +1112,7 @@ fn draw_computer(s: &mut Surface, st: &State, p: Rect) {
     }
     s.group_box(rest, "How much (kept after a restart)");
     s.text(rest.x + 8, rest.y + 21, "Max load", BLACK);
-    s.text(rest.x + 8, rest.y + 47, "Top speed", BLACK);
+    s.text(rest.x + 8, rest.y + 47, "Speed", BLACK);
     draw_limit_buttons(s, st, p);
 }
 

@@ -445,7 +445,11 @@ fn draw_menu(s: &mut Surface, m: &ContextMenu) {
         }
         s.text(r.x + 20, ty, label, fg);
         if matches!(action, MenuAction::Submenu(_)) {
-            s.text(r.right() - 16, ty, ">", fg);
+            s.sprite_mono(r.right() - 14, iy + (MENU_ITEM_H - 7) / 2, ferro_gfx::icons::GLYPH_SUBMENU, fg);
+        }
+        // A line over what starts another group.
+        if i > 0 && matches!(action, MenuAction::Cut | MenuAction::Rename | MenuAction::Properties | MenuAction::PlaceProperties) {
+            s.etched_hline(r.x + 4, iy - 1, r.w - 8);
         }
     }
 }
@@ -870,13 +874,8 @@ pub fn draw(
     s.bevel(p3, Bevel::Field);
 
     let sel_count = selected_set.map(|s| s.len()).unwrap_or(if selected.is_some() { 1 } else { 0 });
-    let p1_text = if sel_count == 0 {
-        format!("{} object(s)", entries.len())
-    } else if sel_count == 1 {
-        "1 object(s) selected".to_string()
-    } else {
-        format!("{sel_count} object(s) selected")
-    };
+    let p1_text =
+        if sel_count == 0 { format!("{} item{}", entries.len(), if entries.len() == 1 { "" } else { "s" }) } else { format!("{sel_count} selected") };
     let room1 = ((p1.w - 8) / GLYPH_W).max(1) as usize;
     s.text(p1.x + 4, p1.y + (p1.h - GLYPH_H) / 2, &ellipsize(&p1_text, room1), color::BLACK);
 

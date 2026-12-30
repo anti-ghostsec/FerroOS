@@ -64,7 +64,8 @@ fn refresh() -> Res<()> {
     let atom = conn.intern_atom(false, b"_FERRO_REFRESH")?.reply()?.atom;
     let msg = ClientMessageEvent::new(32, root, atom, [0u32; 5]);
     conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT, msg)?;
-    conn.flush()?;
+    // Read by the display server before this connection is gone.
+    conn.get_input_focus()?.reply()?;
     Ok(())
 }
 

@@ -65,7 +65,7 @@ fn draw_info(s: &mut Surface, panel: &ferro_info::Panel, applied: bool) {
 const FRAME_RECT: Rect = Rect::new(10, 29, W - 20, H - 70);
 
 const NAME_BOX: Rect = Rect::new(70, 46, W - 95, 22);
-const CHANGE_BTN: Rect = Rect::new(W - 90, 110, 68, 22);
+const CHANGE_BTN: Rect = Rect::new(W - 104, 108, 84, 22);
 
 const CHECK_RO: Rect = Rect::new(95, 345, 13, 13);
 const CHECK_RO_LABEL: Rect = Rect::new(95, 340, 95, 22);
@@ -147,11 +147,11 @@ fn format_time(sec: i64) -> String {
     {
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         unsafe { libc::localtime_r(&sec, &mut tm) };
-        let months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         let m = months.get(tm.tm_mon as usize).copied().unwrap_or("");
         let h12 = if tm.tm_hour % 12 == 0 { 12 } else { tm.tm_hour % 12 };
         let ampm = if tm.tm_hour < 12 { "AM" } else { "PM" };
-        format!("{}, {} {}, {:02}:{:02}:{:02} {}", m, tm.tm_mday, 1900 + tm.tm_year, h12, tm.tm_min, tm.tm_sec, ampm)
+        format!("{} {}, {}, {}:{:02}:{:02} {}", m, tm.tm_mday, 1900 + tm.tm_year, h12, tm.tm_min, tm.tm_sec, ampm)
     }
     #[cfg(not(unix))]
     {
@@ -748,7 +748,8 @@ fn run_note(path: &Path, marked: bool) -> String {
 fn tell_desktop(conn: &RustConnection, root: Window, ferro_refresh: Atom) {
     let msg = ClientMessageEvent::new(32, root, ferro_refresh, [0, 0, 0, 0, 0]);
     let _ = conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, msg);
-    let _ = conn.flush();
+    // Read by the display server before OK closes this program.
+    let _ = conn.get_input_focus().map(|c| c.reply());
 }
 
 /// Which boxes were clicked on a sheet for several items: only those are
@@ -931,10 +932,10 @@ fn draw(s: &mut Surface, v: &ViewState) {
         let is_selected = selected_row == Some(row) || select_all_details;
         let tw = text_width(val);
         if is_selected && !val.is_empty() {
-            s.fill(Rect::new(103, y - 2, tw + 4, GLYPH_H + 4), color::NAVY);
-            s.text(105, y, val, color::WHITE);
+            s.fill(Rect::new(118, y - 2, tw + 4, GLYPH_H + 4), color::NAVY);
+            s.text(120, y, val, color::WHITE);
         } else {
-            s.text(105, y, val, color::BLACK);
+            s.text(120, y, val, color::BLACK);
         }
     };
 
@@ -944,7 +945,7 @@ fn draw(s: &mut Surface, v: &ViewState) {
 
     // Opens with
     s.text(26, 114, "Opens with:", color::SHADOW);
-    let opens_display = ferro_gfx::ellipsize(&props.opens_with, ((W - 200) / GLYPH_W).max(1) as usize);
+    let opens_display = ferro_gfx::ellipsize(&props.opens_with, ((CHANGE_BTN.x - 126) / GLYPH_W).max(1) as usize);
     render_val(s, RowId::OpensWith, 114, &opens_display);
 
     if !props.any_dir {
@@ -964,7 +965,7 @@ fn draw(s: &mut Surface, v: &ViewState) {
     render_val(s, RowId::Size, 170, &human_size(props.size_bytes));
 
     // Size on disk
-    s.text(26, 192, "Size on disk:", color::SHADOW);
+    s.text(26, 192, "On disk:", color::SHADOW);
     render_val(s, RowId::SizeOnDisk, 192, &human_size(props.size_blocks.max(props.size_bytes)));
 
     // If folder, Contains
@@ -1183,11 +1184,11 @@ fn draw_drive(s: &mut Surface, drive: &DriveProps, label: &str, cursor: usize, s
 
     // Type
     s.text(26, 94, "Type:", color::SHADOW);
-    s.text(105, 94, "Local Disk", color::BLACK);
+    s.text(120, 94, "Local Disk", color::BLACK);
 
     // File System
-    s.text(26, 114, "File system:", color::SHADOW);
-    s.text(105, 114, &drive.fs_type, color::BLACK);
+    s.text(26, 114, "Format:", color::SHADOW);
+    s.text(120, 114, &drive.fs_type, color::BLACK);
 
     draw_separator(s, 136);
 

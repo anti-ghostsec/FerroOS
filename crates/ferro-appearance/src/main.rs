@@ -444,7 +444,10 @@ fn notify_wm(conn: &RustConnection, root: Window, state: &State) -> Res<()> {
     let atom = conn.intern_atom(false, b"_FERRO_APPEARANCE")?.reply()?.atom;
     let data = [state.selected_color, u32::from(state.dark_mode)];
     conn.change_property32(PropMode::REPLACE, root, atom, AtomEnum::CARDINAL, &data)?;
-    conn.flush()?;
+    // An answer waited for, so the display server has read it: from the
+    // command line this program is gone the next moment, and what it said
+    // could go with it.
+    conn.get_input_focus()?.reply()?;
     Ok(())
 }
 

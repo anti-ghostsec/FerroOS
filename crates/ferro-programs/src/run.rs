@@ -77,7 +77,11 @@ fn draw(s: &mut Surface, st: &State) {
         (_, Some(p)) => p / 100.0,
         _ => 0.0,
     };
-    win::progress_bar(s, BAR, fraction);
+    // While it only waits for an answer an empty one looks like a box to
+    // type in.
+    if st.ask.is_none() || fraction > 0.0 {
+        win::progress_bar(s, BAR, fraction);
+    }
 
     s.text(16, LOG.y - 14, "Details:", color::BLACK);
     win::list_box(s, LOG);

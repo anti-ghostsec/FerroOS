@@ -12,7 +12,7 @@
 //!   programs (Wine on the second card, say), through ferro-gpu.
 //! - OK, Cancel, Apply buttons.
 
-use ferro_gfx::{color, Bevel, DecodedImage, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, text_width, Bevel, DecodedImage, Rect, Surface, GLYPH_H, GLYPH_W};
 use ferro_ui::{button, default_button};
 
 pub const W: i32 = 380;
@@ -193,10 +193,11 @@ impl State {
 }
 
 // Geometry constants
-pub const TAB_BG_RECT: Rect = Rect::new(20, 6, 95, 20);
-pub const TAB_SS_RECT: Rect = Rect::new(118, 6, 100, 20);
-pub const TAB_GPU_RECT: Rect = Rect::new(226, 6, 80, 20);
-pub const TAB_WIN_RECT: Rect = Rect::new(309, 6, 66, 20);
+pub const TAB_BG_RECT: Rect = Rect::new(12, 6, 94, 20);
+pub const TAB_SS_RECT: Rect = Rect::new(106, 6, 110, 20);
+pub const TAB_GPU_RECT: Rect = Rect::new(216, 6, 80, 20);
+pub const TAB_WIN_RECT: Rect = Rect::new(296, 6, 72, 20);
+const TABS: [(Rect, &str); 4] = [(TAB_BG_RECT, "Background"), (TAB_SS_RECT, "Screen Saver"), (TAB_GPU_RECT, "Graphics"), (TAB_WIN_RECT, "Windows")];
 
 // Windows Tab Geometry
 const TITLE_ROW_Y: i32 = 172;
@@ -465,22 +466,18 @@ pub fn hit(x: i32, y: i32, state: &State) -> Hit {
 pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
     s.fill(Rect::new(0, 0, w, h), color::FACE);
 
-    // Tab Bar
-    s.fill(TAB_BG_RECT, color::FACE);
-    s.bevel(TAB_BG_RECT, if state.tab == 0 { Bevel::Raised } else { Bevel::Sunken });
-    s.text(TAB_BG_RECT.x + 10, TAB_BG_RECT.y + 4, "Background", color::BLACK);
-
-    s.fill(TAB_SS_RECT, color::FACE);
-    s.bevel(TAB_SS_RECT, if state.tab == 1 { Bevel::Raised } else { Bevel::Sunken });
-    s.text(TAB_SS_RECT.x + 8, TAB_SS_RECT.y + 4, "Screen Saver", color::BLACK);
-
-    s.fill(TAB_GPU_RECT, color::FACE);
-    s.bevel(TAB_GPU_RECT, if state.tab == 2 { Bevel::Raised } else { Bevel::Sunken });
-    s.text(TAB_GPU_RECT.x + 8, TAB_GPU_RECT.y + 4, "Graphics", color::BLACK);
-
-    s.fill(TAB_WIN_RECT, color::FACE);
-    s.bevel(TAB_WIN_RECT, if state.tab == 3 { Bevel::Raised } else { Bevel::Sunken });
-    s.text(TAB_WIN_RECT.x + 5, TAB_WIN_RECT.y + 4, "Windows", color::BLACK);
+    // Tab Bar: as in the other windows, the one in front a little taller,
+    // and open to the page under it.
+    s.hline(8, TAB_BG_RECT.bottom(), w - 16, color::WHITE);
+    for (k, (tab, label)) in TABS.iter().enumerate() {
+        let r = if state.tab == k { Rect::new(tab.x - 2, tab.y - 2, tab.w + 4, tab.h + 3) } else { *tab };
+        s.fill(r, color::FACE);
+        s.hline(r.x + 1, r.y, r.w - 2, color::WHITE);
+        s.vline(r.x, r.y + 1, r.h - 1, color::WHITE);
+        s.vline(r.right() - 1, r.y + 1, r.h - 1, color::BLACK);
+        s.vline(r.right() - 2, r.y + 1, r.h - 1, color::SHADOW);
+        s.text(r.x + (r.w - text_width(label)) / 2, tab.y + 6, label, color::BLACK);
+    }
 
     if state.tab == 2 {
         draw_graphics(s, state);
@@ -566,7 +563,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         if state.dark_mode {
             s.text_bold(box_rect.x + 3, box_rect.y + 3, "x", color::BLACK);
         }
-        s.text(DARK_CHECK.x + 20, DARK_CHECK.y + (DARK_CHECK.h - GLYPH_H) / 2, "Dark Mode UI (Charcoal)", color::BLACK);
+        s.text(DARK_CHECK.x + 20, DARK_CHECK.y + (DARK_CHECK.h - GLYPH_H) / 2, "Dark mode", color::BLACK);
         let box_rect = Rect::new(COMPOSITOR_CHECK.x, COMPOSITOR_CHECK.y + 3, 14, 14);
         s.fill(box_rect, color::WHITE);
         s.bevel(box_rect, Bevel::Sunken);

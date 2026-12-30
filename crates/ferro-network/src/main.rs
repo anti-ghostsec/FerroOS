@@ -1052,7 +1052,8 @@ fn save_state(st: &mut State, conn: Option<&RustConnection>, root: Option<Window
                     u32::from(st.tor_enabled),
                 ];
                 let _ = c.change_property32(PropMode::REPLACE, r, rep.atom, AtomEnum::CARDINAL, &data);
-                let _ = c.flush();
+                // Read by the display server before this connection is gone.
+                let _ = c.get_input_focus().map(|a| a.reply());
             }
         }
     }

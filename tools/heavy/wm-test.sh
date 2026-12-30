@@ -153,17 +153,17 @@ xdotool key Escape
 sleep 1
 
 echo "== a folder added to the side, renamed there"
-# Pictures' menu: Open, Add to archive..., Send To, Add to the side.
+# Pictures' menu: Open, Open in New Window, Add to archive..., Send To, Add to the side.
 xdotool mousemove 359 140 click 3
 sleep 1
 shot 13e-folder-menu-add-to-side
-xdotool mousemove 400 213 click 1
+xdotool mousemove 400 233 click 1
 sleep 1
 shot 13f-added-to-side
 # Documents too: third on the side, under Pictures.
 xdotool mousemove 271 140 click 3
 sleep 1
-xdotool mousemove 312 213 click 1
+xdotool mousemove 312 233 click 1
 sleep 1
 # Its menu on the side: Open, Open in New Window, Move Up, Rename..., Remove, Properties.
 xdotool mousemove 120 177 click 3
@@ -245,6 +245,26 @@ sleep 2
 xterm -geometry 60x12 -T "Command Prompt" -bg "#000000" -fg "#33FF33" -cr "#33FF33" -fa "DejaVu Sans Mono" -fs 10 -e sh -c 'echo "Dark mode active. Desktop: #182026"; sleep 900' &
 sleep 2
 shot 18-dark-mode-desktop
+
+echo "== a wallpaper from a 4K picture: shown, and what the desktop keeps of it"
+# dot X Y: the colour of that point of the screen.
+dot() { xwd -root -silent | xwdtopnm 2>/dev/null | pnmcut -left "$1" -top "$2" -width 1 -height 1 | tail -c 3 | od -An -tx1 | tr -d ' \n'; }
+wm_kb() { awk '/^RssAnon/ { print $2 }' "/proc/$(pids ferro-wm | head -1)/status"; }
+{
+    [ "$(dot 700 500)" = 182026 ] && echo "PASS the dark desktop's colour" || echo "FAIL the dark desktop's colour: $(dot 700 500)"
+    plain=$(wm_kb)
+    ppmmake '#a04020' 3840 2160 | pnmtopng >/tmp/big.png
+    /tmp/ferro-appearance --set-wallpaper /tmp/big.png
+    sleep 5
+    [ "$(dot 700 500)" = a04020 ] && echo "PASS the wallpaper shows" || echo "FAIL the wallpaper shows: $(dot 700 500)"
+    kept=$(wm_kb)
+    echo "ferro-wm's own memory: $plain kB with a plain colour, $kept kB with the wallpaper"
+    # One picture of this 1024x768 screen is 3,072 kB; the 4K one is 32,400.
+    [ $((kept - plain)) -lt 8000 ] && echo "PASS only the screen's size is kept" || echo "FAIL only the screen's size is kept: $((kept - plain)) kB more"
+    /tmp/ferro-appearance --set-wallpaper "" --set-color 0x182026
+    sleep 2
+    [ "$(dot 700 500)" = 182026 ] && echo "PASS back to the colour" || echo "FAIL back to the colour: $(dot 700 500)"
+} >/out/desktop.txt 2>&1
 
 echo "== desktops (workspaces): the keys, the taskbar's buttons, and pagers (wmctrl)"
 # Each check says PASS or FAIL in workspaces.txt.
@@ -1464,4 +1484,4 @@ rm -rf $K /tmp/kr.* /etc/X11/xinit/xinitrc
 
 tar -cf /dev/vda -C /out . || fail "write result"
 sync
-echo "FERRO-BUILD-OK $(ls /out/*.png | wc -l) screenshots, $(grep -c '^FAIL' /out/workspaces.txt) desktop checks failed, $(grep -c '^FAIL' /out/dialogs.txt) dialog checks failed, $(grep -c '^FAIL' /out/xgate.txt) gate checks failed, $(grep -c '^FAIL' /out/root.txt) root script checks failed, $(grep -c '^FAIL' /out/programs.txt) program window checks failed"
+echo "FERRO-BUILD-OK $(ls /out/*.png | wc -l) screenshots, $(cat /out/workspaces.txt /out/desktop.txt | grep -c '^FAIL') desktop checks failed, $(grep -c '^FAIL' /out/dialogs.txt) dialog checks failed, $(grep -c '^FAIL' /out/xgate.txt) gate checks failed, $(grep -c '^FAIL' /out/root.txt) root script checks failed, $(grep -c '^FAIL' /out/programs.txt) program window checks failed"

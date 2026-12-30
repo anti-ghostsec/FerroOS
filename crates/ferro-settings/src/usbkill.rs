@@ -96,7 +96,7 @@ fn controls(n: usize) -> Vec<(Rect, Ctl)> {
         v.push((Rect::new(r.right() - 160, r.y + 1, 80, 18), Ctl::Allow(i)));
         v.push((Rect::new(r.right() - 76, r.y + 1, 72, 18), Ctl::Tether(i)));
     }
-    v.push((Rect::new(W - 160, 398, 140, 24), Ctl::Edit));
+    v.push((Rect::new(W - 180, 398, 160, 24), Ctl::Edit));
     v.push((Rect::new(W - 210, H - 36, 90, 26), Ctl::Ok));
     v.push((Rect::new(W - 110, H - 36, 90, 26), Ctl::Cancel));
     v
@@ -162,8 +162,8 @@ fn draw(s: &mut Surface, p: &Page) {
     } else {
         ("USB Kill is off", color::RED)
     };
-    s.text_bold(14, 12, head, c);
-    s.text(14, 26, "Powers off when USB, Thunderbolt, FireWire or PCI devices change.", color::BLACK);
+    s.text_bold(14, 9, head, c);
+    s.text(14, 23, "Powers off when USB, Thunderbolt, FireWire or PCI devices change.", color::BLACK);
     let ctl = controls(p.list.len());
     let at = |c: Ctl| ctl.iter().find(|(_, k)| *k == c).map(|(r, _)| *r).unwrap_or_default();
     s.group_box(Rect::new(10, 44, W - 20, 152), "Rules");

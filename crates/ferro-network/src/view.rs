@@ -203,7 +203,7 @@ pub struct Layout {
 
 pub fn layout(w: i32, h: i32, st: &State) -> Layout {
     let (w, h) = (w.max(W), h.max(H));
-    let tabs = [Rect::new(8, 6, 105, 22), Rect::new(115, 6, 115, 22), Rect::new(232, 6, 95, 22), Rect::new(329, 6, 145, 22)];
+    let tabs = [Rect::new(8, 6, 124, 22), Rect::new(132, 6, 124, 22), Rect::new(256, 6, 86, 22), Rect::new(342, 6, 150, 22)];
     let panel = Rect::new(4, 26, w - 8, h - 66);
 
     let ok_btn = Rect::new(w - 245, h - 32, 75, 24);

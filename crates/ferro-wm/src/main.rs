@@ -305,12 +305,10 @@ struct Wm {
     last_desktop_click: Option<(std::time::Instant, usize)>,
     /// Desktop appearance and theme settings.
     appearance: Appearance,
-    /// Cached decoded wallpaper image.
-    cached_wallpaper: Option<ferro_gfx::DecodedImage>,
-    /// Pre-rendered desktop background (wallpaper or solid color).
-    desktop_bg: Surface<'static>,
-    /// Full desktop buffer with background and items drawn.
-    desktop_surface: Surface<'static>,
+    /// The wallpaper at the screen's size; none for a plain colour. The only
+    /// picture of the desktop kept: the file's own can be many times bigger,
+    /// and the display server has the finished desktop.
+    desktop_bg: Option<Surface<'static>>,
     /// Dedicated desktop window beneath all client windows for fast hardware-composited desktop.
     desktop_win: Window,
     /// Root window background pixmap for flicker-free desktop and hardware caching.
@@ -341,7 +339,8 @@ struct Wm {
     /// recently used first) and the one picked.
     switcher: Option<(Window, Vec<Window>, usize)>,
     flash_tick: u32,
-    tray_tooltip: Option<(String, Rect)>,
+    /// What the pointer is on in the taskbar, where, and the box saying so.
+    tray_tooltip: Option<(String, Rect, Window)>,
     /// The Recycle Bin's place as last published, and how many it holds.
     bin_published: Option<Rect>,
     /// The folder icons last published (`_FERRO_DESKTOP_FOLDERS`).
@@ -1012,12 +1011,19 @@ fn main() {
     }
 }
 
+/// The wallpaper chosen, as big as the screen.
+fn wallpaper(a: &Appearance, w: i32, h: i32) -> Option<Surface<'static>> {
+    let img = ferro_gfx::DecodedImage::load_from_file(a.wallpaper.as_ref()?)?;
+    let mut s = Surface::new(w as usize, h as usize);
+    s.draw_image_scaled(Rect::new(0, 0, w, h), &img);
+    Some(s)
+}
+
 fn run() -> Res<()> {
     let (conn, screen_num) = x11rb::connect(None)?;
     let screen = conn.setup().roots[screen_num].clone();
     let root = screen.root;
     let appearance = Appearance::load();
-    let cached_wallpaper = appearance.wallpaper.as_ref().and_then(ferro_gfx::DecodedImage::load_from_file);
     // Only one window manager can ask for this: it fails if another runs.
     let mask = EventMask::SUBSTRUCTURE_REDIRECT
         | EventMask::SUBSTRUCTURE_NOTIFY
@@ -1086,13 +1092,7 @@ fn run() -> Res<()> {
     let desktop_mgr = desktop::DesktopManager::new(screen_w, screen_h);
     let window_store = WindowStore::load();
 
-    let mut desktop_bg = Surface::new(screen_w as usize, screen_h as usize);
-    if let Some(ref img) = cached_wallpaper {
-        desktop_bg.draw_image_scaled(Rect::new(0, 0, screen_w, screen_h), img);
-    } else {
-        desktop_bg.fill(Rect::new(0, 0, screen_w, screen_h), appearance.desktop_color);
-    }
-    let desktop_surface = Surface::new(screen_w as usize, screen_h as usize);
+    let desktop_bg = wallpaper(&appearance, screen_w, screen_h);
     let root_pixmap = conn.generate_id()?;
     conn.create_pixmap(screen.root_depth, root_pixmap, root, screen_w as u16, screen_h as u16)?;
 
@@ -1151,9 +1151,7 @@ fn run() -> Res<()> {
         held: Vec::new(),
         cursors,
         appearance,
-        cached_wallpaper,
         desktop_bg,
-        desktop_surface,
         desktop_win,
         root_pixmap,
         show_desktop_minimized: None,
@@ -1342,7 +1340,6 @@ impl Wm {
                 Task { title, icon: bar::task_icon(&m.class), active: self.active == Some(m.frame), flashing: m.urgent && is_flash_phase }
             })
             .collect();
-        let tooltip = self.tray_tooltip.as_ref().map(|(tip, r)| (tip.as_str(), r.x + r.w / 2));
         let mut s = Surface::new(self.screen_w as usize, bar::HEIGHT as usize);
         let in_use = (self.in_use.0.is_some(), self.in_use.1.is_some(), self.screen_seen_by.is_some());
         bar::draw(
@@ -1356,9 +1353,46 @@ impl Wm {
             &self.last_tray_text,
             Some(&self.store.switches),
             in_use,
-            tooltip,
         );
         self.blit(self.bar, &s, self.screen_w, (0, 0, self.screen_w, bar::HEIGHT))
+    }
+
+    /// Says what the pointer is on in the taskbar, just over it; none: away.
+    fn show_tip(&mut self, tip: Option<(String, Rect)>) -> Res<()> {
+        let now = self.tray_tooltip.as_ref();
+        if now.map(|(t, r, _)| (t, r)) == tip.as_ref().map(|(t, r)| (t, r)) {
+            return Ok(());
+        }
+        if let Some((_, _, old)) = self.tray_tooltip.take() {
+            self.conn.destroy_window(old)?;
+        }
+        let Some((text, at)) = tip else { return Ok(()) };
+        let s = bar::tip(&text, self.screen_w);
+        let (w, h) = (s.width as i32, s.height as i32);
+        let x = (at.x + at.w / 2 - w / 2).min(self.screen_w - w - 4).max(2);
+        // The picture is the window's background: the display server draws
+        // it, however often it's uncovered.
+        let pic = self.conn.generate_id()?;
+        self.conn.create_pixmap(self.depth, pic, self.root, w as u16, h as u16)?;
+        self.blit(pic, &s, w, (0, 0, w, h))?;
+        let win = self.conn.generate_id()?;
+        self.conn.create_window(
+            self.depth,
+            win,
+            self.root,
+            x as i16,
+            (self.work_h() - h - 2) as i16,
+            w as u16,
+            h as u16,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            self.visual,
+            &CreateWindowAux::new().override_redirect(1).background_pixmap(pic),
+        )?;
+        self.conn.free_pixmap(pic)?;
+        self.conn.map_window(win)?;
+        self.tray_tooltip = Some((text, at, win));
+        Ok(())
     }
 
     /// Every half second (and straight after a delete): the Recycle Bin's count, whoever put
@@ -1407,29 +1441,34 @@ impl Wm {
         Ok(())
     }
 
-    fn update_desktop_bg(&mut self) {
-        if let Some(ref img) = self.cached_wallpaper {
-            self.desktop_bg.draw_image_scaled(Rect::new(0, 0, self.screen_w, self.screen_h), img);
-        } else {
-            self.desktop_bg.fill(Rect::new(0, 0, self.screen_w, self.screen_h), self.appearance.desktop_color);
-        }
+    fn reload_wallpaper(&mut self) {
+        // The old one first, so both are never held.
+        self.desktop_bg = None;
+        self.desktop_bg = wallpaper(&self.appearance, self.screen_w, self.screen_h);
     }
 
-    fn reload_wallpaper(&mut self) {
-        self.cached_wallpaper = self.appearance.wallpaper.as_ref().and_then(ferro_gfx::DecodedImage::load_from_file);
-        self.update_desktop_bg();
+    /// A picture to draw the desktop's `r` on, with its background there. As
+    /// big as the screen, but only what's drawn on takes memory, for as long
+    /// as it's being drawn.
+    fn desktop_canvas(&self, r: Rect) -> Surface<'static> {
+        let mut s = Surface::new(self.screen_w as usize, self.screen_h as usize);
+        match &self.desktop_bg {
+            Some(bg) => s.copy_from(bg, r),
+            None => s.fill(r, self.appearance.desktop_color),
+        }
+        s
     }
 
     fn paint_full_desktop(&mut self) -> Res<()> {
         let (w, h) = (self.screen_w, self.screen_h);
-        self.desktop_surface.copy_from(&self.desktop_bg, Rect::new(0, 0, w, h));
+        let mut canvas = self.desktop_canvas(Rect::new(0, 0, w, h));
         for (i, item) in self.desktop.items.iter().enumerate() {
             let selected = self.desktop.is_selected(i);
             let ren = self.desktop.renaming.as_ref().filter(|r| r.item_idx == i);
             let thumb = self.desktop.thumbnails.get(&item.id);
-            desktop::draw_item(&mut self.desktop_surface, item, selected, false, ren, thumb);
+            desktop::draw_item(&mut canvas, item, selected, false, ren, thumb);
         }
-        self.blit(self.root_pixmap, &self.desktop_surface, w, (0, 0, w, h))?;
+        self.blit(self.root_pixmap, &canvas, w, (0, 0, w, h))?;
         let _ = self.conn.change_window_attributes(self.root, &ChangeWindowAttributesAux::new().background_pixmap(self.root_pixmap));
         let _ = self.conn.change_property32(PropMode::REPLACE, self.root, self.atoms.xrootpmap_id, AtomEnum::PIXMAP, &[self.root_pixmap]);
         let _ = self.conn.change_property32(PropMode::REPLACE, self.root, self.atoms.esetroot_pmap_id, AtomEnum::PIXMAP, &[self.root_pixmap]);
@@ -1440,14 +1479,14 @@ impl Wm {
                     let selected = self.desktop.is_selected(h_idx);
                     let ren = self.desktop.renaming.as_ref().filter(|r| r.item_idx == h_idx);
                     let thumb = self.desktop.thumbnails.get(&item.id);
-                    desktop::draw_item(&mut self.desktop_surface, item, selected, true, ren, thumb);
+                    desktop::draw_item(&mut canvas, item, selected, true, ren, thumb);
                 }
             }
         }
         if let Some(rb) = self.desktop.rubberband {
-            desktop::focus_rect(&mut self.desktop_surface, rb);
+            desktop::focus_rect(&mut canvas, rb);
         }
-        self.blit(self.desktop_win, &self.desktop_surface, w, (0, 0, w, self.work_h()))?;
+        self.blit(self.desktop_win, &canvas, w, (0, 0, w, self.work_h()))?;
         Ok(())
     }
 
@@ -1457,22 +1496,22 @@ impl Wm {
         if r.w <= 0 || r.h <= 0 {
             return Ok(());
         }
-        self.desktop_surface.copy_from(&self.desktop_bg, r);
+        let mut canvas = self.desktop_canvas(r);
         for (i, item) in self.desktop.items.iter().enumerate() {
             if item.visual_rect().intersect(&r).w > 0 && item.visual_rect().intersect(&r).h > 0 {
                 let selected = self.desktop.is_selected(i);
                 let hovered = self.drag.is_none() && self.desktop.hovered == Some(i);
                 let ren = self.desktop.renaming.as_ref().filter(|r| r.item_idx == i);
                 let thumb = self.desktop.thumbnails.get(&item.id);
-                desktop::draw_item(&mut self.desktop_surface, item, selected, hovered, ren, thumb);
+                desktop::draw_item(&mut canvas, item, selected, hovered, ren, thumb);
             }
         }
         if let Some(rb) = self.desktop.rubberband {
             if rb.intersect(&r).w > 0 && rb.intersect(&r).h > 0 {
-                desktop::focus_rect(&mut self.desktop_surface, rb);
+                desktop::focus_rect(&mut canvas, rb);
             }
         }
-        self.blit_at(self.desktop_win, &self.desktop_surface, w, (r.x, r.y), (r.x, r.y), (r.w, r.h))?;
+        self.blit_at(self.desktop_win, &canvas, w, (r.x, r.y), (r.x, r.y), (r.w, r.h))?;
         Ok(())
     }
 
@@ -2673,7 +2712,7 @@ impl Wm {
             BarPart::TrayIcon(_) => {}
             BarPart::TrayMore => {
                 // The tip said what the click was going to do: it's done.
-                self.tray_tooltip = None;
+                self.show_tip(None)?;
                 self.tray_more()?;
             }
             BarPart::TrayClock => {
@@ -3412,6 +3451,7 @@ impl Wm {
                 title: &m.title,
                 active: self.active == Some(frame_win),
                 maximized: m.maximized,
+                fixed: m.fixed,
                 pressed,
                 dark_mode: self.appearance.dark_mode,
                 title_color: self.appearance.title_color,
@@ -3497,9 +3537,7 @@ impl Wm {
         let to = |y: i32, h: i32| ConfigureWindowAux::new().x(0).y(y).width(w as u32).height(h as u32);
         self.conn.configure_window(self.bar, &to(work_h, bar::HEIGHT))?;
         self.conn.configure_window(self.desktop_win, &to(0, work_h))?;
-        self.desktop_bg = Surface::new(w as usize, h as usize);
-        self.desktop_surface = Surface::new(w as usize, h as usize);
-        self.update_desktop_bg();
+        self.reload_wallpaper();
         let old = std::mem::replace(&mut self.root_pixmap, self.conn.generate_id()?);
         self.conn.create_pixmap(self.depth, self.root_pixmap, self.root, w as u16, h as u16)?;
         self.publish_desktops()?;
@@ -3968,9 +4006,8 @@ impl Wm {
                         self.conn.change_window_attributes(e.event, &ChangeWindowAttributesAux::new().cursor(self.cursors.0[0]))?;
                     }
                 }
-                if e.event == self.bar && self.tray_tooltip.is_some() {
-                    self.tray_tooltip = None;
-                    self.bar_stale = true;
+                if e.event == self.bar {
+                    self.show_tip(None)?;
                 }
                 // Off the desktop (onto a window, or the taskbar): no icon is
                 // under the pointer any more.
@@ -5021,13 +5058,9 @@ impl Wm {
                         }
                         _ => None,
                     };
-                    if new_tip != self.tray_tooltip {
-                        self.tray_tooltip = new_tip;
-                        self.paint_bar()?;
-                    }
-                } else if self.tray_tooltip.is_some() {
-                    self.tray_tooltip = None;
-                    self.paint_bar()?;
+                    self.show_tip(new_tip)?;
+                } else {
+                    self.show_tip(None)?;
                 }
 
                 // Only over the desktop itself: near a window's edge the
