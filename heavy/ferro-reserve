@@ -1,0 +1,48 @@
+#!/bin/sh
+# ferro-reserve: a little memory the person's programs can't fill, run by
+# logon (as root) before each logon screen.
+#
+# There's no swap, so a program that takes all the memory leaves the kernel
+# nothing to work with, and everything stops, the mouse pointer included.
+# So the person's programs together (user.slice) may use what's free now
+# but for the reserve: a 16th of memory, from 192 to 768 MB. Past that they
+# are slowed down each time they ask for more, and nothing else is: there's
+# time to open the Task Manager (Ctrl+Shift+Esc) and end the one to blame.
+# If nobody does, and they get through half of the reserve too, the kernel
+# ends the largest, as it would have with all of the memory gone.
+#
+# The desktop's own (ferro-logon.service: the display server, the gate, the
+# Task Manager) is outside that, in ferrodesktop.slice, with its own memory.
+#
+#   ferro-reserve             sets it, until the computer is switched off
+#   ferro-reserve --print     only says what it would be: "HIGH MAX", in bytes
+
+set -u
+
+value() { awk -v n="$1:" '$1 == n { print $2; exit }' "${FERRO_MEMINFO:-/proc/meminfo}"; }
+total=$(value MemTotal)
+free=$(value MemAvailable)
+used=$(cat "${FERRO_USER_SLICE:-/sys/fs/cgroup/user.slice}/memory.current" 2>/dev/null || echo 0)
+case "$total$free$used" in '' | *[!0-9]*) exit 1 ;; esac
+[ -n "$total" ] && [ -n "$free" ] || exit 1
+
+reserve=$((total / 16))
+[ $reserve -lt 196608 ] && reserve=196608
+[ $reserve -gt 786432 ] && reserve=786432
+high=$((used / 1024 + free - reserve))
+max=$((high + reserve / 2))
+# Too little to share out (or next to nothing free as it's worked out):
+# better no limit than one the programs couldn't run in.
+if [ $high -lt $((total / 2)) ]; then
+    high=infinity
+    max=infinity
+else
+    high=$((high * 1024))
+    max=$((max * 1024))
+fi
+
+if [ "${1:-}" = --print ]; then
+    echo "$high $max"
+    exit 0
+fi
+exec systemctl set-property --runtime user.slice MemoryHigh=$high MemoryMax=$max

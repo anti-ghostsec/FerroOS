@@ -1,0 +1,12 @@
+# The desktop's own share: the display server, the gate, the logon and lock
+# screens and the Task Manager (ferro-logon.service runs in it). Its memory
+# isn't taken back for other programs, and when everything wants the
+# processor it goes well ahead of them (100 is ordinary). It's a guarantee,
+# not a cost: what it doesn't use, others have.
+[Unit]
+Description=FerroOS Heavy's desktop
+Before=slices.target
+
+[Slice]
+CPUWeight=1000
+MemoryMin=256M

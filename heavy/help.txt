@@ -219,6 +219,14 @@ PRIVACY AND SAFETY
   once it's unplugged and plugged in again after unlocking.
   The Task Manager ends your own programs at once; another account's or
   the system's asks for your password first.
+  Its Limits tab sets a program's priority, CPU load and cores,
+  and keeps memory or cores just for it.  Its Whole PC tab chooses the
+  cores programs use and the desktop's, the most load, and the
+  processor's top speed: that helps where the power supply is weak.  If
+  memory is full and a program stands still, right-click it there and
+  choose Unfreeze, save your work, then close it.
+  Temporary files (/tmp) are in memory: as they fill it, those nothing
+  has used for a day or less are removed.  Keep nothing there.
   A program that wants to see the screen (a screenshot, a screen share)
   asks first, naming itself: close or hide anything private, then choose
   Allow once, Allow until it quits, or Don't allow.  Print Screen (the

@@ -79,7 +79,7 @@ mkdir -p $R/usr/local/share/ferro/sounds
 install -m 644 /in/heavy/sounds/*.wav $R/usr/local/share/ferro/sounds/ || fail "sounds"
 mkdir -p $R/usr/local/sbin
 install -m 755 /in/heavy/ferro-tor /in/heavy/ferro-portal /in/heavy/ferro-restore /in/heavy/ferro-switch-hardware /in/heavy/ferro-vpn /in/heavy/ferro-vm-vpn-killswitch \
-    /in/heavy/ferro-endtask /in/heavy/ferro-usb-lock /in/heavy/ferro-drive /in/heavy/ferro-update-hold /in/heavy/ferro-trim /in/heavy/ferro-bootcheck /in/heavy/ferro-boot-password /in/heavy/ferro-mem-encrypt /in/heavy/ferro-shared-gate $R/usr/local/sbin/ || fail "ferro-tor"
+    /in/heavy/ferro-endtask /in/heavy/ferro-limit /in/heavy/ferro-tmp-clean /in/heavy/ferro-usb-lock /in/heavy/ferro-drive /in/heavy/ferro-update-hold /in/heavy/ferro-trim /in/heavy/ferro-bootcheck /in/heavy/ferro-boot-password /in/heavy/ferro-mem-encrypt /in/heavy/ferro-shared-gate $R/usr/local/sbin/ || fail "ferro-tor"
 # Encrypted extra drives that open at startup are mounted under here.
 mkdir -p $R/Drives
 # Properties > Restricted's root half: run with sudo, the password asked.
@@ -348,10 +348,20 @@ exec /usr/local/bin/ferro-wm
 EOF
 chmod 755 $R/etc/X11/xinit/xinitrc
 
+# Temporary files kept from filling the memory.
+mkdir -p $R/usr/local/lib/ferro-heavy
+install -m 644 /in/heavy/ferro-tmp-clean.service /in/heavy/ferro-tmp-clean.timer $R/usr/local/lib/ferro-heavy/ || fail "ferro-tmp-clean's units"
+install -m 644 /in/heavy/ferro-tmp-clean.service /in/heavy/ferro-tmp-clean.timer $R/etc/systemd/system/ || fail "ferro-tmp-clean's units"
+chroot $R systemctl enable ferro-tmp-clean.timer >/dev/null 2>&1 || fail "enable ferro-tmp-clean"
+
 # The logon screen, on the first console instead of a text logon. (The
 # other consoles, Ctrl+Alt+F2 and on, still have the text one.)
 mkdir -p $R/usr/local/lib/ferro-heavy
-install -m 755 /in/heavy/logon /in/heavy/logon-session /in/heavy/desktop-session /in/heavy/check-password /in/heavy/unlock-disk $R/usr/local/lib/ferro-heavy/ || fail "logon scripts"
+install -m 755 /in/heavy/logon /in/heavy/logon-session /in/heavy/desktop-session /in/heavy/check-password /in/heavy/unlock-disk /in/heavy/ferro-reserve $R/usr/local/lib/ferro-heavy/ || fail "logon scripts"
+# The desktop's own share of memory and processor (ferro-update keeps them up to date).
+install -m 644 /in/heavy/ferrodesktop.slice /in/heavy/ferro-logon-share.conf $R/usr/local/lib/ferro-heavy/ || fail "the desktop's share"
+install -m 644 /in/heavy/ferrodesktop.slice $R/etc/systemd/system/ferrodesktop.slice || fail "ferrodesktop.slice"
+install -D -m 644 /in/heavy/ferro-logon-share.conf $R/etc/systemd/system/ferro-logon.service.d/60-ferro-share.conf || fail "the logon's share"
 # Opens remembered encrypted drives at startup (enabled by ferro-drive).
 install -m 644 /in/heavy/ferro-drives.service $R/usr/local/lib/ferro-heavy/ || fail "ferro-drives.service"
 install -m 644 /in/heavy/ferro-usbkill.service $R/usr/local/lib/ferro-heavy/ || fail "ferro-usbkill.service"

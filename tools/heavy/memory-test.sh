@@ -1,0 +1,206 @@
+#!/bin/sh
+# The full-memory test VM's job, run by `cargo xtask memory-test` inside the
+# minimal Debian that tools/vm/init.sh installs: the real display server,
+# gate, window manager and Task Manager, run from a disk (so the kernel can
+# take their code out of memory, as on a PC), while the person's programs
+# fill the memory, keep the processor busy and read files. The pointer must
+# keep moving, a window's X must close it and the Task Manager must open.
+#
+# With an earlier release's programs in /in/old (FERRO_OLD=folder), it does
+# the same with those first, without the desktop's share, to compare.
+
+fail() { echo "FERRO-BUILD-FAILED: $*"; exit 1; }
+
+apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
+    xserver-xorg-core xserver-xorg-video-dummy xauth x11-apps x11-utils python3 python3-xlib squashfs-tools procps >>/tmp/apt.log 2>&1 || {
+    tail -20 /tmp/apt.log
+    fail "apt-get install"
+}
+apt-get clean
+useradd -m -u 1000 -s /bin/sh person || fail "useradd"
+for p in ferro-xgate ferro-wm ferro-taskmgr; do install -m 755 /in/$p /usr/local/bin/$p || fail "install $p"; done
+if [ -d /in/old ]; then
+    mkdir -p /opt/old && install -m 755 /in/old/* /opt/old/ || fail "install the old ones"
+fi
+install -D -m 755 /in/heavy/ferro-reserve /usr/local/lib/ferro-heavy/ferro-reserve || fail "ferro-reserve"
+cat >/etc/X11/dummy.conf <<'X'
+Section "Device"
+    Identifier "d"
+    Driver "dummy"
+    VideoRam 16384
+EndSection
+Section "Screen"
+    Identifier "s"
+    Device "d"
+    DefaultDepth 24
+    SubSection "Display"
+        Depth 24
+        Modes "1024x768"
+    EndSubSection
+EndSection
+Section "ServerFlags"
+    Option "AutoAddDevices" "false"
+EndSection
+X
+# What fills the memory, as a program with a leak would: up to the edge,
+# then on, slowly, using all it has.
+cat >/tmp/hog.py <<'P'
+import time
+def free():
+    for l in open("/proc/meminfo"):
+        if l.startswith("MemAvailable"): return int(l.split()[1]) // 1024
+held = []
+while True:
+    n = 16 if free() > 200 else 1
+    held.append(bytearray(b"x" * (n << 20)))
+    for b in held[-64:]: b[::4096] = b"y" * len(b[::4096])
+    if n == 1: time.sleep(0.02)
+P
+mksquashfs / /dev/vda -noappend -comp gzip -quiet -no-progress -one-file-system \
+    -p 'proc d 755 0 0' -p 'sys d 755 0 0' -p 'dev d 755 0 0' -p 'tmp d 1777 0 0' -p 'run d 755 0 0' \
+    -e proc sys dev tmp in run builder var/lib/apt >/tmp/sq.log 2>&1 || { tail -5 /tmp/sq.log; fail "mksquashfs"; }
+mkdir -p /m && mount -t squashfs -o ro /dev/vda /m || fail "mount the disk"
+for d in proc sys dev tmp run; do mkdir -p /$d; done
+# (Folders left out of the disk need a place to mount on.)
+[ -d /m/proc ] || fail "no /proc on the disk"
+for d in proc sys dev tmp run; do mount --bind /$d /m/$d || fail "bind $d"; done
+mount -t cgroup2 -o memory_recursiveprot cgroup2 /sys/fs/cgroup 2>/dev/null
+mount --bind /sys/fs/cgroup /m/sys/fs/cgroup || fail "cgroups"
+echo 1 >/proc/sys/kernel/yama/ptrace_scope 2>/dev/null
+G=/sys/fs/cgroup
+echo "+cpu +memory" >$G/cgroup.subtree_control || fail "no memory and processor shares in this kernel"
+
+cat >/tmp/probe.py <<'P'
+# Moves the pointer 50 times a second and asks where it is, straight at the
+# display server; clicks a window's X; opens the Task Manager with its keys.
+import sys, time, threading
+from Xlib import X, XK, display
+from Xlib.ext import xtest
+secs = int(sys.argv[1]); label = sys.argv[2]
+moves = display.Display(":5"); d = display.Display(":5"); root = d.screen().root
+def windows(w=None, depth=0):
+    try: children = (w or root).query_tree().children
+    except Exception: return  # closed meanwhile
+    for c in children:
+        yield c
+        if depth < 2: yield from windows(c, depth + 1)
+def named(text):
+    for w in windows():
+        try:
+            n = w.get_full_text_property(d.intern_atom("_NET_WM_NAME")) or w.get_wm_name() or ""
+            if isinstance(n, bytes): n = n.decode("utf-8", "replace")
+            if text in n and w.get_attributes().map_state == X.IsViewable: return w
+        except Exception: pass
+def at(w):
+    g = w.get_geometry(); t = root.translate_coords(w, 0, 0)
+    return t.x, t.y, g.width
+def press(x, y):
+    xtest.fake_input(d, X.MotionNotify, x=x, y=y); xtest.fake_input(d, X.ButtonPress, 1); xtest.fake_input(d, X.ButtonRelease, 1); d.sync()
+waits = []; stop = False; pause = False
+def move():
+    r = moves.screen().root; i = 0
+    while not stop:
+        if pause: time.sleep(0.005); continue
+        i += 1; t = time.monotonic()
+        xtest.fake_input(moves, X.MotionNotify, x=300 + i % 200, y=600); r.query_pointer()
+        took = time.monotonic() - t; waits.append(took); time.sleep(max(0, 0.02 - took))
+clock = named("xclock")
+if not clock: print("FAIL no clock window"); sys.exit(1)
+x, y, w = at(clock)
+th = threading.Thread(target=move, daemon=True); th.start()
+end = time.monotonic() + secs
+time.sleep(secs / 4)
+def until(what, limit=20):
+    t = time.monotonic()
+    while time.monotonic() - t < limit:
+        if what(): return time.monotonic() - t
+        time.sleep(0.02)
+    return None
+pause = True; time.sleep(0.05); press(x + w - 10, y - 11); pause = False
+closed = until(lambda: named("xclock") is None)
+pause = True
+def key(sym, how): xtest.fake_input(d, how, d.keysym_to_keycode(sym))
+for s in (XK.XK_Control_L, XK.XK_Shift_L, XK.XK_Escape): key(s, X.KeyPress)
+for s in (XK.XK_Escape, XK.XK_Shift_L, XK.XK_Control_L): key(s, X.KeyRelease)
+d.sync(); pause = False
+opened = until(lambda: named("Task Manager") is not None)
+time.sleep(max(0, end - time.monotonic())); stop = True; th.join(5)
+s = sorted(waits); ms = lambda v: "never" if v is None else "%.0f ms" % (v * 1000)
+stuck = sum(v for v in s if v > 0.1)
+print("RESULT %s: pointer usually %.1f ms, worst %s, stuck %.1f s in %d s; X closed it in %s; Task Manager open in %s"
+      % (label, s[len(s) // 2] * 1000, ms(s[-1]), stuck, secs, ms(closed), ms(opened)))
+if label.startswith("new"):
+    def check(what, ok): print(("PASS " if ok else "FAIL ") + label + ": " + what)
+    check("the pointer never waits half a second", s[-1] < 0.5)
+    check("X closes a window within 3 seconds", closed is not None and closed < 3)
+    check("the Task Manager opens within 3 seconds", opened is not None and opened < 3)
+P
+
+# in GROUP COMMAND...: started in that share of the computer.
+in_group() { g=$1; shift; sh -c 'echo $$ >"$0/cgroup.procs"; exec "$@"' "$G/$g" "$@"; }
+person() { in_group user chroot --userspec=1000:1000 --groups=1000 /m /usr/bin/env HOME=/tmp/home DISPLAY=:0 PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
+empty() { for g in user desktop; do [ -d $G/$g ] && echo 1 >$G/$g/cgroup.kill; done; sleep 2; rmdir $G/user $G/desktop 2>/dev/null; rm -f /tmp/.X*-lock /tmp/.X11-unix/*; sync; echo 3 >/proc/sys/vm/drop_caches; }
+mkdir -p /tmp/home /tmp/.X11-unix && chown 1000:1000 /tmp/home && chmod 1777 /tmp /tmp/.X11-unix
+
+round() { # round LABEL old|new idle|full
+    mkdir -p $G/user $G/desktop
+    if [ "$2" = new ]; then
+        # As systemd sets them from these files.
+        sed -n 's/^MemoryMin=//p' /in/heavy/ferrodesktop.slice >$G/desktop/memory.min
+        sed -n 's/^CPUWeight=//p' /in/heavy/ferrodesktop.slice >$G/desktop/cpu.weight
+        limits=$(FERRO_USER_SLICE=$G/user /usr/local/lib/ferro-heavy/ferro-reserve --print)
+        echo "${limits% *}" | sed 's/infinity/max/' >$G/user/memory.high
+        echo "${limits#* }" | sed 's/infinity/max/' >$G/user/memory.max
+        echo "the person's programs may use: $limits (memory.min $(cat $G/desktop/memory.min))"
+    else
+        mount --bind /m/opt/old /m/usr/local/bin || fail "bind the old ones"
+    fi
+    rm -f /tmp/auth; : >/tmp/auth; xauth -q -f /tmp/auth add :5 . "$(mcookie)"
+    in_group desktop chroot /m /usr/lib/xorg/Xorg :5 -config /etc/X11/dummy.conf -logfile /tmp/xorg.log -auth /tmp/auth -nolisten tcp -noreset -sharevts vt1 >/tmp/x.out 2>&1 &
+    for _ in $(seq 40); do [ -S /tmp/.X11-unix/X5 ] && break; sleep 0.25; done
+    [ -S /tmp/.X11-unix/X5 ] || { tail -20 /tmp/x.out /tmp/xorg.log; fail "Xorg"; }
+    in_group desktop chroot /m /usr/local/bin/ferro-xgate serve --display 0 --upstream 5 --auth /tmp/auth --uid 1000 >/tmp/gate-$2.log 2>&1 &
+    for _ in $(seq 40); do [ -S /tmp/.X11-unix/X0 ] && break; sleep 0.25; done
+    person ferro-wm >/tmp/wm.log 2>&1 &
+    sleep 3
+    person xclock -geometry 200x200 >/dev/null 2>&1 &
+    sleep 3
+    wm=$(pgrep -x ferro-wm | tail -n1)
+    [ -n "$wm" ] || { cat /tmp/gate-$2.log /tmp/wm.log; fail "ferro-wm"; }
+    if [ "$2" = new ]; then
+        grep "held in memory" /tmp/gate-new.log
+        [ "$(ps -o ni= -p "$wm" | tr -d ' ')" = -10 ] && echo "PASS the window manager goes ahead" || echo "FAIL the window manager's place: $(ps -o ni= -p "$wm")"
+        [ "$(awk '/VmLck/ { print $2 }' /proc/$wm/status)" -gt 1000 ] && echo "PASS the window manager stays in memory" || echo "FAIL the window manager can be pushed out"
+        clock=$(pgrep -x xclock)
+        [ "$(ps -o ni= -p "$clock" | tr -d ' ')" = 0 ] && echo "PASS a program is ordinary" || echo "FAIL a program's place: $(ps -o ni= -p "$clock")"
+    fi
+    if [ "$3" = full ]; then
+        for _ in 1 2 3 4 5 6 7 8; do person sh -c 'while :; do :; done' & done
+        for _ in 1 2; do person sh -c 'while :; do cat /usr/lib/x86_64-linux-gnu/*.so* /usr/bin/* >/dev/null 2>&1; done' & done
+        person python3 /tmp/hog.py >/dev/null 2>&1 &
+        # Until it's full.
+        for _ in $(seq 60); do
+            hot=$(awk '/^high/ { print $2 }' $G/user/memory.events)
+            [ "$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)" -lt 200 ] || [ "$hot" -gt 0 ] && break
+            sleep 0.5
+        done
+        echo "before the test: $(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MB free, filling: $(pgrep -fc hog.py)"
+        [ "$(pgrep -fc hog.py)" -gt 0 ] || echo "FAIL nothing is filling the memory"
+    fi
+    XAUTHORITY=/tmp/auth timeout 120 python3 /tmp/probe.py 24 "$1" || echo "FAIL $1: the probe didn't finish"
+    if [ "$2" = new ] && [ "$3" = full ]; then
+        t=$(pgrep -x ferro-taskmgr)
+        grep -q /desktop "/proc/$t/cgroup" 2>/dev/null && echo "PASS the Task Manager is in the desktop's share" || echo "FAIL the Task Manager's share: $(cat /proc/$t/cgroup 2>&1)"
+        grep -E "ferro-taskmgr .*(connected)" /tmp/gate-new.log | grep -q "looked at" && echo "PASS the Task Manager isn't trusted with the screen" || echo "FAIL the Task Manager is trusted"
+    fi
+    echo "free $(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MB; hog running: $(pgrep -fc hog.py); $(tr '\n' ' ' <$G/user/memory.events)"
+    dmesg 2>/dev/null | grep -iE "out of memory|killed process" | tail -n4
+    dmesg -C 2>/dev/null
+    empty
+    [ "$2" = old ] && umount /m/usr/local/bin
+    return 0
+}
+[ -d /in/old ] && round "old, full" old full
+round "new, idle" new idle
+round "new, full" new full
+echo "== done"

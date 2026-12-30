@@ -12,6 +12,8 @@
 //!
 //! Like ferro-wm it speaks the X11 protocol itself: one static binary.
 
+#[cfg(unix)]
+mod limits;
 mod view;
 
 use ferro_gfx::Surface;
@@ -180,6 +182,9 @@ struct Window {
     state: State,
     sampler: Sampler,
     users: HashMap<u32, String>,
+    /// What came of the last limit set: that's done beside the window,
+    /// which mustn't wait for it.
+    told: std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
 }
 
 impl Window {
@@ -210,6 +215,33 @@ impl Window {
             .collect();
         let mem = MemInfo::read().map(|m| (m.footprint_kb(), m.total_kb));
         self.state.update(rows, cpu, mem, ferro_sys::uptime_secs());
+        if let Some(told) = self.told.lock().unwrap().take() {
+            self.state.message = told;
+        }
+        self.read_limits();
+    }
+
+    /// What's set now, for the Limits tab.
+    fn read_limits(&mut self) {
+        if self.state.tab >= 2 {
+            self.state.cores = limits::core_count();
+            self.state.second_half = limits::second_half();
+            self.state.computer = limits::computer(self.state.cores);
+            self.state.limits = self.state.selected.and_then(|pid| limits::of(pid, self.state.cores));
+        }
+    }
+
+    fn set_limit(&mut self, change: limits::Change) {
+        if let limits::Change::Choose(programs, desktop) = change {
+            self.state.chosen = Some((programs, desktop));
+            return;
+        }
+        self.state.message = "Setting it...";
+        let told = std::sync::Arc::clone(&self.told);
+        std::thread::spawn(move || {
+            let said = limits::apply(&change);
+            *told.lock().unwrap() = Some(said);
+        });
     }
 
     fn end_selected(&mut self) {
@@ -266,6 +298,15 @@ impl Window {
                             st.context_menu = None;
                             match action {
                                 ProcessAction::EndProcess => self.end_selected(),
+                                ProcessAction::Limits => {
+                                    st.tab = 2;
+                                    self.read_limits();
+                                }
+                                ProcessAction::Unfreeze => {
+                                    if let Some(pid) = st.selected {
+                                        self.set_limit(limits::Change::Unfreeze(pid));
+                                    }
+                                }
                                 ProcessAction::SetBudget => st.open_budget_dialog(),
                                 ProcessAction::RemoveBudget => {
                                     if let Some(pid) = st.selected {
@@ -286,11 +327,18 @@ impl Window {
                     Hit::Tab(i) => {
                         st.tab = i;
                         st.context_menu = None;
+                        st.chosen = None;
+                        self.read_limits();
                     }
                     Hit::Header(col) => st.sort_by(col),
                     Hit::Row(pid) => {
                         st.selected = Some(pid);
                         st.message = "";
+                    }
+                    Hit::Change(i) => {
+                        if let Some(change) = view::change(w, h, st, i) {
+                            self.set_limit(change);
+                        }
                     }
                     Hit::BudgetOk => self.submit_budget(),
                     Hit::BudgetCancel => st.close_budget_dialog(),
@@ -356,7 +404,11 @@ impl Window {
         }
         match key {
             Key::Escape => return false,
-            Key::Next => self.state.tab = 1 - self.state.tab.min(1),
+            Key::Next => {
+                self.state.tab = (self.state.tab + 1) % 4;
+                self.state.chosen = None;
+                self.read_limits();
+            }
             Key::Up => self.state.step(false, w, h),
             Key::Down => self.state.step(true, w, h),
             Key::Char('b') | Key::Char('B') => self.state.open_budget_dialog(),
@@ -372,6 +424,9 @@ impl Window {
 }
 
 fn main() {
+    // It's most needed when memory is full.
+    #[cfg(unix)]
+    ferro_ui::steady::stay_in_memory();
     if let Err(e) = run() {
         eprintln!("ferro-taskmgr: {e}");
         std::process::exit(1);
@@ -411,8 +466,18 @@ fn run() -> Res<()> {
     let keys = Keymap::load(&conn)?;
     conn.map_window(win)?;
 
-    let mut window =
-        Window { conn, win, gc, depth: screen.root_depth, w, h, state: State::default(), sampler: Sampler::default(), users: user_names() };
+    let mut window = Window {
+        conn,
+        win,
+        gc,
+        depth: screen.root_depth,
+        w,
+        h,
+        state: State::default(),
+        sampler: Sampler::default(),
+        users: user_names(),
+        told: Default::default(),
+    };
     window.sample();
     window.paint()?;
     let mut sampled = Instant::now();

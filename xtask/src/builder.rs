@@ -15,7 +15,7 @@ use std::process::{exit, Command, Stdio};
 /// Kernel series to build (the release itself is pinned below).
 const SERIES: &str = "6.18";
 /// Drivers the build VMs need from the installer's kernel: network and disks.
-const BUILDER_MODULES: [&str; 2] = ["virtio_net", "virtio_blk"];
+const BUILDER_MODULES: [&str; 3] = ["virtio_net", "virtio_blk", "squashfs"];
 /// The build VMs' memory in MB. Debian, its compilers and the build all
 /// live in RAM.
 const BUILDER_RAM: &str = "4608";
@@ -508,6 +508,10 @@ pub fn heavy_iso() {
         ("in/heavy/ferro-shared-gate".to_owned(), read("ferro-shared-gate").into_bytes()),
         ("in/heavy/ferro-vm-vpn-killswitch".to_owned(), read("ferro-vm-vpn-killswitch").into_bytes()),
         ("in/heavy/ferro-endtask".to_owned(), read("ferro-endtask").into_bytes()),
+        ("in/heavy/ferro-limit".to_owned(), read("ferro-limit").into_bytes()),
+        ("in/heavy/ferro-tmp-clean".to_owned(), read("ferro-tmp-clean").into_bytes()),
+        ("in/heavy/ferro-tmp-clean.service".to_owned(), read("ferro-tmp-clean.service").into_bytes()),
+        ("in/heavy/ferro-tmp-clean.timer".to_owned(), read("ferro-tmp-clean.timer").into_bytes()),
         ("in/heavy/ferro-usb-lock".to_owned(), read("ferro-usb-lock").into_bytes()),
         ("in/heavy/help.txt".to_owned(), read("help.txt").into_bytes()),
         ("in/heavy/ferro-torbrowser".to_owned(), read("ferro-torbrowser").into_bytes()),
@@ -556,8 +560,18 @@ pub fn heavy_iso() {
     );
     // The logon screen's scripts.
     extra.extend(
-        ["logon", "logon-session", "desktop-session", "check-password", "unlock-disk", "initramfs-duress"]
-            .map(|name| (format!("in/heavy/{name}"), read(name).into_bytes())),
+        [
+            "logon",
+            "logon-session",
+            "desktop-session",
+            "check-password",
+            "unlock-disk",
+            "initramfs-duress",
+            "ferro-reserve",
+            "ferrodesktop.slice",
+            "ferro-logon-share.conf",
+        ]
+        .map(|name| (format!("in/heavy/{name}"), read(name).into_bytes())),
     );
     // The system sounds (tools/make-sounds.py makes them).
     for name in ["startup", "error", "ding"] {
@@ -833,6 +847,52 @@ pub fn viewer_test() {
         }
     }
     let _ = fs::remove_file(&out_img);
+}
+
+/// `cargo xtask memory-test`: with memory and the processor full, the
+/// pointer still moves, a window's X closes it and the Task Manager opens.
+/// FERRO_OLD=folder: an earlier release's programs, to compare with.
+pub fn memory_test() {
+    let cache = cache_dir().join("builder");
+    fs::create_dir_all(&cache).expect("create builder cache");
+    let ours = ["ferro-xgate", "ferro-wm", "ferro-taskmgr"];
+    let mut extra: Vec<(String, Vec<u8>)> =
+        ours.iter().map(|name| (format!("in/{name}"), fs::read(crate::build_static(name)).unwrap_or_else(|e| panic!("{name}: {e}")))).collect();
+    if let Some(old) = std::env::var_os("FERRO_OLD") {
+        for name in ours {
+            extra.push((format!("in/old/{name}"), fs::read(Path::new(&old).join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))));
+        }
+    }
+    for name in ["ferro-reserve", "ferrodesktop.slice"] {
+        extra.push((format!("in/heavy/{name}"), fs::read(crate::root().join("heavy").join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))));
+    }
+    let inst = debian::installer(&cache);
+    let script = fs::read_to_string(crate::root().join("tools/heavy/memory-test.sh")).expect("read memory-test.sh");
+    let initrd = vm_initrd(&inst, "memory-vm", &script, "60%", &extra);
+    let out_img = cache.join("memory-out.img");
+    let f = fs::File::create(&out_img).expect("create the programs' disk");
+    f.set_len(2 << 30).expect("size the programs' disk"); // sparse
+    drop(f);
+    // Less memory than the other tests: it's filled.
+    run_builder_with(&inst, &initrd, &out_img, &[], &["-m", "3072"]);
+    let _ = fs::remove_file(&initrd);
+    let _ = fs::remove_file(&out_img);
+}
+
+/// `cargo xtask limit-test`: the Task Manager's priority and limits, the
+/// desktop's share and the cleaning of /tmp, under a real systemd. Prints
+/// PASS/FAIL lines.
+pub fn limit_test() {
+    let files = [
+        "heavy/ferro-limit",
+        "heavy/ferro-tmp-clean",
+        "heavy/ferro-tmp-clean.service",
+        "heavy/ferro-tmp-clean.timer",
+        "heavy/ferro-reserve",
+        "heavy/ferrodesktop.slice",
+        "heavy/ferro-logon-share.conf",
+    ];
+    script_test("limit", "tools/heavy/limit-test.sh", &files);
 }
 
 /// `cargo xtask keywipe-test`: on real encrypted volumes, the duress PIN

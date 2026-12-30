@@ -104,6 +104,21 @@ fn extra(list: &Path) -> Vec<String> {
     fs::read_to_string(list).map(|t| parse_extra(&t)).unwrap_or_default()
 }
 
+/// The Task Manager. The gate starts it too, so that it opens and works
+/// when memory is full (steady.rs), but doesn't trust it: it's looked at
+/// like any program, as it has no need of the screen.
+const TASK_MANAGER: &str = "/usr/local/bin/ferro-taskmgr";
+
+/// It's the Task Manager (root's), started as FerroOS starts it.
+pub fn is_task_manager(program: &str, args: &[String]) -> bool {
+    program == TASK_MANAGER && args.is_empty() && roots(Path::new(program))
+}
+
+/// It's the window manager: ahead of other programs, like the Task Manager.
+pub fn is_window_manager(program: &str) -> bool {
+    program == "/usr/local/bin/ferro-wm"
+}
+
 /// What `program` is to the gate, asked to start it with `args`: whether
 /// it says it can't be debugged; or why it won't be started.
 pub fn listed(program: &str, args: &[String], extra_list: &Path) -> Result<bool, &'static str> {
@@ -279,6 +294,13 @@ mod tests {
         assert_eq!(lock("/tmp/my-checker", "/run/user/1000/ferro-lock-name"), Err("not how that program is started"));
         assert_eq!(lock(LOCK_CHECKER, "/run/user/1000/../x/ferro-lock-name"), Err("not how that program is started"));
         assert_eq!(lock(LOCK_CHECKER, "ferro-lock-name"), Err("not how that program is started"));
+    }
+
+    #[test]
+    fn the_task_manager_isnt_trusted() {
+        assert!(listed(TASK_MANAGER, &[], Path::new("/nonexistent/xgate-trusted")).is_err());
+        assert!(!is_task_manager(TASK_MANAGER, &["x".to_string()]));
+        assert!(!is_task_manager("/tmp/ferro-taskmgr", &[]));
     }
 
     #[test]

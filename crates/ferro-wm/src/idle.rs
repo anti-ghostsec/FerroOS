@@ -80,10 +80,13 @@ fn still_running(pid: u32) -> bool {
 fn spawn(cmd: &str) -> Option<u32> {
     let mut c = Command::new("/bin/sh");
     c.args(["-c", cmd]).stdin(Stdio::null());
-    // SAFETY: only signal(), which is async-signal-safe, between fork and exec.
+    let place = ferro_ui::steady::place(false);
+    // SAFETY: only system calls between fork and exec.
     unsafe {
-        c.pre_exec(|| {
+        c.pre_exec(move || {
             libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+            ferro_ui::steady::as_ordinary();
+            place.take();
             Ok(())
         });
     }

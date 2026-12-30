@@ -1,0 +1,10 @@
+[Unit]
+Description=Temporary files kept from filling the memory
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=3min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,408 @@
+#!/bin/sh
+# ferro-limit: priority and limits for the Task Manager (Limits tab), as root
+# through sudo.
+#
+#   ferro-limit priority lowest|low|normal|high|highest PID...
+#   ferro-limit cpu PERCENT|none PID...     of the whole computer, together
+#   ferro-limit keep memory MB|none PID...  just for them, what they have included
+#   ferro-limit keep cores N|none PID...    just for them; they may use others too
+#   ferro-limit unfreeze PID...             the first is the program itself
+#   ferro-limit cores LIST|all LIST|all     programs', and the desktop's, kept
+#   ferro-limit load PERCENT|none           of the programs' cores, kept
+#   ferro-limit speed full|noturbo|75|50    the processor's top speed, kept
+#   ferro-limit apply                       at startup: all that's kept
+#
+# harden.sh lets the sudo group run these without a password, so nothing
+# here takes a protection away or touches another account: the PIDs must be
+# the asker's own, and never the desktop's own programs. Which processors one
+# program uses needs no root: the Task Manager sets that itself.
+
+set -u
+
+KEPT=/var/lib/ferro/cores
+DESKTOP=/var/lib/ferro/desktop-cores
+LOAD=/var/lib/ferro/load
+SPEED=/var/lib/ferro/speed
+CPU=${FERRO_CPU:-/sys/devices/system/cpu}
+# What's kept for programs now: a file for each one's scope, "MB LEFT CORES"
+# (LEFT, in KB: what it hadn't taken yet when it was set).
+KEEP=/run/ferro/kept
+CG=/sys/fs/cgroup
+SYSTEMD="org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager"
+say() { echo "ferro-limit: $*" >&2; }
+usage() { sed -n '5,13p' "$0" | sed 's/^# *//' >&2; exit 2; }
+number() { case "$1" in '' | 0* | *[!0-9]*) return 1 ;; esac; [ ${#1} -le 7 ]; }
+
+present() { cat /sys/devices/system/cpu/present; } # "0-15"
+# The cores as chosen: programs' (every one, unless), the desktop's (none:
+# any, and not kept from programs), as "0 1 2".
+programs_cores() { expand "$(cat $KEPT 2>/dev/null || present)"; }
+desktop_cores() { expand "$(cat $DESKTOP 2>/dev/null)"; }
+
+# Everything chosen for the whole computer but the speed. Programs, services
+# and virtual machines are held to their cores and load; the display server
+# and the gate to the desktop's. The window manager is among the person's
+# programs (it belongs to their session), so where the desktop has cores of
+# its own, those are open to the session, and each program is put on the
+# programs' (what it starts stays there; ferro-ui's steady.rs does the same
+# for what's started later).
+set_computer() { # set_computer HAD-DESKTOP-CORES
+    ours=$(programs_cores) desk=$(desktop_cores)
+    systemctl set-property --runtime user.slice AllowedCPUs="$ours $desk" || return 1
+    systemctl set-property --runtime ferrodesktop.slice AllowedCPUs="${desk:-$(present)}" || return 1
+    load=$(cat $LOAD 2>/dev/null)
+    quota=
+    # In short turns (10 ms), so the load is even and not all, then nothing.
+    number "$load" && quota=$((load * $(echo "$ours" | wc -w)))%
+    for slice in user.slice system.slice machine.slice; do
+        systemctl set-property --runtime $slice CPUQuota=$quota CPUQuotaPeriodSec=${quota:+10ms} || return 1
+    done
+    share_out || return 1
+    [ -n "$desk$1" ] || return 0
+    ours=$(echo $ours | tr ' ' ,) desk=$(echo $desk | tr ' ' ,)
+    for pid in $(find $CG/user.slice -name cgroup.procs -exec cat {} + 2>/dev/null); do
+        case "$(readlink "/proc/$pid/exe" 2>/dev/null)" in
+            /usr/local/bin/ferro-wm* | /usr/bin/picom*) to=${desk:-$(present)} ;;
+            *) to=$ours ;;
+        esac
+        taskset -a -p -c "$to" "$pid" >/dev/null 2>&1
+    done
+    return 0
+}
+
+# The processor's top speed, for everything: "noturbo" is without the short
+# bursts above its ordinary speed, which draw the most power; 75 and 50 are
+# percent of that.
+set_speed() {
+    turbo=0 percent=100 found=
+    case "$1" in full) turbo=1 ;; noturbo) ;; 75 | 50) percent=$1 ;; *) return 1 ;; esac
+    if [ -e "$CPU/intel_pstate/no_turbo" ]; then
+        echo $((1 - turbo)) >"$CPU/intel_pstate/no_turbo" && found=1
+    elif [ -e "$CPU/cpufreq/boost" ]; then
+        echo $turbo >"$CPU/cpufreq/boost" && found=1
+    fi
+    # Without a switch for turbo there's no keeping to "noturbo".
+    [ -n "$found" ] || [ "$1" != noturbo ] || return 1
+    for policy in "$CPU"/cpufreq/policy*; do
+        [ -e "$policy/scaling_max_freq" ] || continue
+        top=$(cat "$policy/cpuinfo_max_freq")
+        if [ $turbo = 0 ] && [ -r "$policy/base_frequency" ]; then top=$(cat "$policy/base_frequency"); fi
+        echo $((top / 100 * percent)) >"$policy/scaling_max_freq" || return 1
+        found=1
+    done
+    [ -n "$found" ]
+}
+
+expand() { echo "$1" | tr , '\n' | awk -F- 'NF { for (i = $1 + 0; i <= $NF + 0 && i < 1024; i++) printf "%d ", i }'; } # "0-2,5" as "0 1 2 5"
+has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
+without() { for c in $1; do has "$2" "$c" || printf '%s ' "$c"; done; }
+total_of() { cat "$KEEP"/*.scope 2>/dev/null | awk -v f="$1" '{ n += $f } END { printf "%.0f", n }'; }
+# N of the cores in FREE, from the last, both threads of one before the next.
+pick() {
+    n=$1
+    for c in $(echo "$2" | tr ' ' '\n' | sort -rn); do
+        for s in $(expand "$(cat "/sys/devices/system/cpu/cpu$c/topology/thread_siblings_list")"); do
+            [ "$n" -gt 0 ] || return 0
+            if has "$2" "$s" && ! has "$picked" "$s"; then
+                picked="$picked $s"
+                n=$((n - 1))
+            fi
+        done
+    done
+}
+
+# Holds everyone else to what isn't kept: the other programs' memory (theirs
+# and the kept programs' are under user.slice's limit together), and the
+# cores of programs, services and virtual machines. Not the desktop.
+share_out() {
+    left=0 taken=
+    base=$(programs_cores)
+    desk=$(desktop_cores)
+    half=$(($(echo "$base" | wc -w) / 2))
+    for f in "$KEEP"/*.scope; do
+        [ -f "$f" ] || continue
+        read -r _ l n <"$f"
+        left=$((left + l))
+        # Half of the cores at least stay everyone's.
+        room=$((half - $(echo "$taken" | wc -w)))
+        [ "$n" -le $room ] || n=$room
+        picked=
+        pick "$n" "$(without "$base" "$taken")"
+        taken="$taken $picked"
+        eval "own_$(echo "${f##*/}" | tr -dc 0-9)=\$picked"
+    done
+    others=$(without "$base" "$taken")
+    for f in "$KEEP"/*.scope; do
+        [ -f "$f" ] || continue
+        eval "picked=\$own_$(echo "${f##*/}" | tr -dc 0-9)"
+        read -r _ l _ <"$f"
+        systemctl set-property --runtime "${f##*/}" AllowedCPUs="$others $picked $desk" MemoryMin=$((l * 1024)) 2>/dev/null
+    done
+    high=$(cat $CG/user.slice/memory.high) max=$(cat $CG/user.slice/memory.max)
+    if [ $left = 0 ] || [ "$high" = max ] || [ "$max" = max ]; then
+        high=infinity max=infinity
+    else
+        high=$((high - left * 1024)) max=$((max - left * 1024))
+    fi
+    systemctl set-property --runtime user.slice MemoryMin=$((left * 1024)) || return 1
+    systemctl set-property --runtime user-kept.slice MemoryMin=$((left * 1024)) || return 1
+    for slice in system.slice machine.slice; do
+        systemctl set-property --runtime $slice AllowedCPUs="$others" || return 1
+    done
+    for dir in $CG/user.slice/user-[0-9]*.slice; do
+        [ -d "$dir" ] || continue
+        systemctl set-property --runtime "${dir##*/}" AllowedCPUs="$others $desk" MemoryHigh=$high MemoryMax=$max || return 1
+        # Programs the person's own services start: never on the desktop's.
+        for own in "$dir"/user@*.service; do
+            [ ! -d "$own" ] || systemctl set-property --runtime "${own##*/}" AllowedCPUs="$others" || return 1
+        done
+    done
+}
+
+[ "$(id -u)" = 0 ] || { say "run through sudo"; exit 1; }
+[ $# -ge 1 ] || usage
+what=$1
+shift
+mkdir -p /run/ferro
+exec 9>/run/ferro/limit.lock && flock 9 # one change at a time
+
+case "$what" in
+    apply)
+        speed=$(cat $SPEED 2>/dev/null) && { set_speed "$speed" || say "the processor's speed couldn't be set"; }
+        [ -e $KEPT ] || [ -e $DESKTOP ] || [ -e $LOAD ] || exit 0
+        set_computer ""
+        exit
+        ;;
+    speed)
+        [ $# = 1 ] || usage
+        case "$1" in full | noturbo | 75 | 50) ;; *) usage ;; esac
+        if ! set_speed "$1"; then
+            set_speed full
+            say "this processor's speed can't be set"
+            exit 1
+        fi
+        if [ "$1" = full ]; then
+            rm -f $SPEED
+        else
+            mkdir -p -m 711 "${SPEED%/*}" && echo "$1" >$SPEED && chmod 644 $SPEED
+        fi
+        exit
+        ;;
+    released) # What something was kept for has ended (its scope's name).
+        case "${1:-}" in */* | '') usage ;; ferro-limit-kept-*.scope) rm -f "${KEEP:?}/${1:?}" ;; *) usage ;; esac
+        share_out
+        exit
+        ;;
+    cores)
+        [ $# = 2 ] || usage
+        all=$(expand "$(present)")
+        for list in "$1" "$2"; do
+            [ "$list" != all ] || continue
+            case "$list" in '' | *[!0-9,-]*) usage ;; esac
+            [ ${#list} -le 400 ] && [ -n "$(expand "$list")" ] || usage
+            [ -z "$(without "$(expand "$list")" "$all")" ] || { say "there's no such core"; exit 1; }
+        done
+        had=$(desktop_cores)
+        mkdir -p -m 711 "${KEPT%/*}"
+        if [ "$1" = all ]; then rm -f $KEPT; else echo "$1" >$KEPT && chmod 644 $KEPT; fi
+        if [ "$2" = all ]; then rm -f $DESKTOP; else echo "$2" >$DESKTOP && chmod 644 $DESKTOP; fi
+        set_computer "$had" || { say "couldn't be set"; exit 1; }
+        exit
+        ;;
+    load)
+        [ $# = 1 ] || usage
+        if [ "$1" = none ]; then
+            rm -f $LOAD
+        else
+            number "$1" && [ "$1" -ge 10 ] && [ "$1" -le 100 ] || usage
+            mkdir -p -m 711 "${LOAD%/*}" && echo "$1" >$LOAD && chmod 644 $LOAD
+        fi
+        set_computer "" || { say "couldn't be set"; exit 1; }
+        exit
+        ;;
+    priority)
+        [ $# -ge 2 ] || usage
+        case "$1" in
+            lowest) nice=19 ;;
+            low) nice=10 ;;
+            normal) nice=0 ;;
+            high) nice=-4 ;;
+            highest) nice=-8 ;; # The desktop itself is at -10.
+            *) usage ;;
+        esac
+        shift
+        ;;
+    cpu)
+        [ $# -ge 2 ] || usage
+        percent=$1
+        if [ "$percent" != none ]; then
+            number "$percent" && [ "$percent" -le 100 ] || usage
+        fi
+        shift
+        ;;
+    keep)
+        [ $# -ge 3 ] || usage
+        of=$1 amount=$2
+        case "$of" in memory | cores) ;; *) usage ;; esac
+        if [ "$amount" = none ]; then amount=0; else number "$amount" || usage; fi
+        shift 2
+        ;;
+    unfreeze) [ $# -ge 1 ] || usage ;;
+    *) usage ;;
+esac
+
+uid=${SUDO_UID:-}
+number "$uid" || { say "run through sudo from your own account"; exit 1; }
+
+# Only the asker's, real and effective owner both, and never the desktop's
+# own: they have their place already, and everything else runs from them.
+pids=
+for pid in "$@"; do
+    number "$pid" || { say "not a process number: $pid"; exit 2; }
+    [ -d "/proc/$pid" ] || continue
+    if [ "$(awk '$1 == "Uid:" { print $2, $3 }' "/proc/$pid/status" 2>/dev/null)" != "$uid $uid" ]; then
+        [ -d "/proc/$pid" ] || continue
+        say "$pid belongs to the system or another account"
+        exit 1
+    fi
+    case "$(readlink "/proc/$pid/exe")" in
+        /usr/local/bin/ferro-wm* | /usr/local/bin/ferro-xgate* | /usr/local/bin/ferro-taskmgr*)
+            say "$pid is part of the desktop"
+            exit 1
+            ;;
+    esac
+    pids="$pids $pid"
+done
+[ -n "$pids" ] || { say "it has ended"; exit 1; }
+set -- $pids
+
+group() { sed -n 's/^0:://p' "/proc/$1/cgroup" 2>/dev/null; }
+
+case "$what" in
+    priority)
+        for pid in "$@"; do
+            # Each thread has its own.
+            for task in "/proc/$pid/task"/*; do
+                renice -n $nice -p "${task##*/}" >/dev/null 2>&1
+            done
+        done
+        ;;
+    cpu)
+        cpus=$(getconf _NPROCESSORS_ONLN)
+        if [ "$percent" = none ]; then quota=; else quota=$((percent * cpus))%; fi
+        # Limited before: what it was put in then is changed.
+        here=$(group "$1")
+        case "${here##*/}" in
+            ferro-limit-*.scope)
+                exec systemctl set-property --runtime "${here##*/}" CPUQuota="$quota"
+                ;;
+        esac
+        [ -n "$quota" ] || exit 0
+        busctl call $SYSTEMD StartTransientUnit 'ssa(sv)a(sa(sv))' "ferro-limit-$1-$$.scope" fail 4 \
+            Description s "Limited in the Task Manager" \
+            Slice s "user-$uid.slice" \
+            PIDs au $# "$@" \
+            CPUQuotaPerSecUSec t $((percent * cpus * 10000)) \
+            0 >/dev/null || { say "couldn't be set"; exit 1; }
+        ;;
+    keep)
+        here=$(group "$1")
+        scope=${here##*/}
+        old_mb=0 old_left=0 old_cores=0 inside=0
+        case "$scope" in
+            ferro-limit-kept-*.scope)
+                [ -f "$KEEP/$scope" ] && read -r old_mb old_left old_cores <"$KEEP/$scope"
+                inside=$(awk '$1 == "anon" || $1 == "shmem" { n += $2 } END { printf "%.0f", n / 1024 }' "$CG$here/memory.stat")
+                ;;
+            *)
+                [ "$amount" != 0 ] || exit 0
+                scope=
+                ;;
+        esac
+        mb=$old_mb left=$old_left cores=$old_cores
+        if [ "$of" = cores ]; then
+            cores=$amount
+            most=$(programs_cores | wc -w)
+            if [ $(($(total_of 3) - old_cores + cores)) -gt $((most / 2)) ]; then
+                say "half of the cores at least stay everyone's"
+                exit 1
+            fi
+        else
+            mb=$amount left=0
+            if [ "$mb" -gt 0 ]; then
+                high=$(cat $CG/user.slice/memory.high)
+                [ "$high" != max ] || { say "works after the next restart"; exit 1; }
+                # What it has already stays counted among everyone's.
+                has_now=0
+                for pid in "$@"; do
+                    one=$(awk '$1 == "RssAnon:" || $1 == "RssShmem:" { n += $2 } END { printf "%.0f", n }' "/proc/$pid/status" 2>/dev/null)
+                    has_now=$((has_now + ${one:-0}))
+                done
+                outside=$((has_now - inside))
+                [ $outside -ge 0 ] || outside=0
+                left=$((mb * 1024 - outside))
+                [ $left -ge 0 ] || left=0
+                rest=$((high / 1024 - $(total_of 2) + old_left - left))
+                # Never less for the others than they have: they'd be ended.
+                fits=yes
+                [ $rest -ge $((high / 2048)) ] || fits=no
+                for dir in $CG/user.slice/user-[0-9]*.slice; do
+                    [ -d "$dir" ] || continue
+                    files=$(awk '$1 == "active_file" || $1 == "inactive_file" { n += $2 } END { printf "%.0f", n }' "$dir/memory.stat")
+                    [ $((($(cat "$dir/memory.current") - files) / 1024 + 65536)) -le $rest ] || fits=no
+                done
+                [ $fits = yes ] || { say "not enough memory is free"; exit 1; }
+            fi
+        fi
+        if [ -z "$scope" ]; then
+            scope=ferro-limit-kept-$1-$$.scope
+            # A CPU load limit it had goes with it.
+            usec=
+            case "$here" in
+                */ferro-limit-*) usec=$(awk '$1 != "max" { printf "%.0f", $1 * 1000000 / $2 }' "$CG$here/cpu.max" 2>/dev/null) ;;
+            esac
+            busctl call $SYSTEMD StartTransientUnit 'ssa(sv)a(sa(sv))' "$scope" fail 4 \
+                Description s "Kept for in the Task Manager" \
+                Slice s user-kept.slice \
+                PIDs au $# "$@" \
+                CPUQuotaPerSecUSec t "${usec:-18446744073709551615}" \
+                0 >/dev/null || { say "couldn't be set"; exit 1; }
+            # Given back when it ends.
+            systemd-run -q --collect --unit="${scope%.scope}" -p Type=oneshot -p RemainAfterExit=yes \
+                -p BindsTo="$scope" -p After="$scope" -p ExecStop="/usr/local/sbin/ferro-limit released $scope" \
+                /bin/true 9>&- || { say "couldn't be set"; exit 1; }
+        fi
+        mkdir -p -m 755 "$KEEP"
+        if [ $((mb + cores)) = 0 ]; then
+            rm -f "${KEEP:?}/${scope:?}"
+        else
+            echo "$mb $left $cores" >"$KEEP/$scope"
+        fi
+        share_out || { say "couldn't be set"; exit 1; }
+        ;;
+    unfreeze)
+        # Frozen because the person's programs have filled their memory: from
+        # now on what it asks for comes from the desktop's share instead, up
+        # to half of what's kept for that, so its work can be saved. What it
+        # had stays counted where it was. Past that half it waits again.
+        total=$(awk '$1 == "MemTotal:" { print $2 }' /proc/meminfo)
+        reserve=$((total / 16))
+        [ $reserve -lt 196608 ] && reserve=196608
+        [ $reserve -gt 786432 ] && reserve=786432
+        case "$(group "$1")" in *ferro-unfreeze-*) exit 0 ;; esac
+        # One at a time: the share is small.
+        for old in /sys/fs/cgroup/ferrodesktop.slice/ferro-unfreeze-*.scope; do
+            [ -d "$old" ] && [ "$(cat "$old/memory.current")" -gt $((reserve * 1024 / 8)) ] && {
+                say "another program has been unfrozen: close it first"
+                exit 1
+            }
+        done
+        busctl call $SYSTEMD StartTransientUnit 'ssa(sv)a(sa(sv))' "ferro-unfreeze-$1-$$.scope" fail 5 \
+            Description s "Unfrozen in the Task Manager" \
+            Slice s ferrodesktop.slice \
+            PIDs au $# "$@" \
+            MemoryHigh t $((reserve * 512)) \
+            CPUWeight t 100 \
+            0 >/dev/null || { say "couldn't be done"; exit 1; }
+        ;;
+esac

@@ -1,0 +1,106 @@
+//! Staying usable when memory is full or the processor is busy: what the
+//! desktop itself is made of (the display server, the gate, the window
+//! manager, the Task Manager) isn't pushed out of memory by other programs.
+//!
+//! FerroOS has no swap, so when memory runs out the kernel takes back what
+//! it can read from the disk again: the code of running programs, the
+//! desktop's as readily as any other's. Every move of the mouse then waits
+//! for the disk. What's locked here is never taken back.
+//!
+//! An ordinary program may lock 8 MB. The gate (root's) starts the window
+//! manager and the Task Manager without that limit, and ahead of other
+//! programs in the queue for the processor (`ferro-xgate run`, steady.rs
+//! there); started any other way, these do nothing.
+
+/// The cores chosen in the Task Manager for programs, and for the desktop
+/// (heavy/ferro-limit writes them; no file: any).
+const PROGRAMS: &str = "/var/lib/ferro/cores";
+const DESKTOP: &str = "/var/lib/ferro/desktop-cores";
+
+/// The cores a program about to start goes on, if the desktop has its own.
+#[derive(Clone, Copy, Default)]
+pub struct Place(Option<libc::cpu_set_t>);
+
+/// "0-3,8" as those numbers.
+fn cores_in(list: &str) -> Vec<usize> {
+    list.trim()
+        .split(',')
+        .filter_map(|part| {
+            let (a, b) = part.split_once('-').unwrap_or((part, part));
+            Some(a.parse().ok()?..=b.parse::<usize>().ok()?.min(libc::CPU_SETSIZE as usize - 1))
+        })
+        .flatten()
+        .collect()
+}
+
+/// Where a program goes: one of the desktop's own (`desktop`), or any other.
+/// Without cores of the desktop's own there's nothing to say: the kernel
+/// holds everyone to theirs by itself.
+pub fn place(desktop: bool) -> Place {
+    let Ok(own) = std::fs::read_to_string(DESKTOP) else { return Place(None) };
+    let list = if desktop { own } else { std::fs::read_to_string(PROGRAMS).unwrap_or_else(|_| "0-1023".into()) };
+    let cores = cores_in(&list);
+    if cores.is_empty() {
+        return Place(None);
+    }
+    // SAFETY: an all-zero cpu_set_t is an empty set; cores_in stays within it.
+    unsafe {
+        let mut set: libc::cpu_set_t = std::mem::zeroed();
+        for c in cores {
+            libc::CPU_SET(c, &mut set);
+        }
+        Place(Some(set))
+    }
+}
+
+impl Place {
+    /// Between fork and exec: goes there, and what it starts with it.
+    pub fn take(&self) {
+        if let Some(set) = &self.0 {
+            // SAFETY: a system call on a set of the size given.
+            unsafe { libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), set) };
+        }
+    }
+}
+
+/// What an ordinary program may lock: systemd's own limit, 8 MB.
+const ORDINARY: libc::rlim_t = 8 << 20;
+
+/// Keeps this program in memory from now on, what it uses later included
+/// (only pages it really touches, so nothing is loaded for this). Only
+/// where the gate lifted the limit: under one, a program that keeps what
+/// it uses later can't get more memory once it's reached. Whether it did.
+pub fn stay_in_memory() -> bool {
+    let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit fills `l`; mlockall takes only flags.
+    unsafe {
+        // (geteuid: root needs no limit lifted.)
+        (libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut l) == 0 && l.rlim_cur == libc::RLIM_INFINITY || libc::geteuid() == 0)
+            && libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT) == 0
+    }
+}
+
+/// Between fork and exec: the program about to start is an ordinary one,
+/// with the ordinary limit. (Its place in the queue is ordinary already:
+/// the kernel puts that back in every child.)
+pub fn as_ordinary() {
+    let l = libc::rlimit { rlim_cur: ORDINARY, rlim_max: ORDINARY };
+    let mut now = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: system calls only, on local values: fine between fork and exec.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut now) == 0 && now.rlim_cur == libc::RLIM_INFINITY {
+            libc::setrlimit(libc::RLIMIT_MEMLOCK, &l);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_which_cores() {
+        assert_eq!(super::cores_in("0-2,7\n"), [0, 1, 2, 7]);
+        assert_eq!(super::cores_in("x,3"), [3]);
+        assert_eq!(super::cores_in("0-99999").len(), 1024, "no more than fit");
+        assert!(super::cores_in("").is_empty());
+    }
+}

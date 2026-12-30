@@ -1,0 +1,92 @@
+#!/bin/sh
+# ferro-tmp-clean: keeps temporary files from filling the memory. Run by
+# ferro-tmp-clean.timer every few minutes, as root.
+#
+# /tmp is in memory (so nothing in it is ever written to the disk), up to
+# half of it, and programs that end without tidying up leave their files
+# there. Debian removes them after ten days: by then they have filled it,
+# the memory is gone and programs can't start. So, only as it fills:
+#
+#   half full        what nothing has used for a day goes
+#   three quarters   ... for 6 hours
+#   nine tenths      ... for 2 hours
+#
+# "Used" is read, written, made or renamed. What a program has open, or is
+# working in, stays however old it is, as do sockets in use. systemd-tmpfiles
+# does the removing, as it does Debian's: it can't be led out of /tmp by a
+# link. The person is told what went, or that it's still full, and nothing
+# is written down.
+#
+#   ferro-tmp-clean            as the timer runs it
+#   ferro-tmp-clean --hours N  now, whatever is unused for N hours
+
+set -u
+
+T=${FERRO_TMP:-/tmp}
+SAID=/run/ferro/tmp-full-said
+[ "$(id -u)" = 0 ] || { echo "ferro-tmp-clean: run it with sudo" >&2; exit 1; }
+[ "$(stat -f -c %T "$T")" = tmpfs ] || exit 0
+
+full() { df --output=pcent "$T" | tr -dc 0-9; }
+used() { df --output=used -k "$T" | tail -n1 | tr -dc 0-9; }
+
+# A box on the person's screen.
+tell() { # tell URGENCY TITLE TEXT
+    pid=$(pgrep -x -o ferro-wm) || return 0
+    uid=$(awk '$1 == "Uid:" { print $2 }' "/proc/$pid/status" 2>/dev/null)
+    bus=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
+    [ -n "$uid" ] && [ -n "$bus" ] && command -v notify-send >/dev/null 2>&1 || return 0
+    setpriv --reuid "$uid" --regid "$uid" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all \
+        env -i PATH=/usr/bin:/bin DBUS_SESSION_BUS_ADDRESS="$bus" \
+        timeout 5 notify-send -a FerroOS -u "$1" "$2" "$3" >/dev/null 2>&1 </dev/null
+}
+
+clean() { # clean HOURS
+    rules=$(mktemp /run/ferro-tmp-clean.XXXXXX) || return 1
+    {
+        echo "q $T 1777 root root ${1}h"
+        # The display's own, and services' private folders.
+        for keep in '.X11-unix' '.ICE-unix' '.XIM-unix' '.font-unix' '.X*-lock' 'systemd-private-*'; do
+            echo "x $T/$keep"
+        done
+        # What's open, run from or worked in by any program. (Names that mean
+        # something else in a rule are written as the rule's own escapes.)
+        find /proc/[0-9]*/fd /proc/[0-9]*/cwd /proc/[0-9]*/exe -maxdepth 1 -type l -lname "$T/*" -printf '%l\n' 2>/dev/null |
+            sed 's/ (deleted)$//' | sort -u |
+            sed -e 's/%/%%/g' -e 's/\\/\\\\\\\\/g' -e 's/[][*?]/\\\\&/g' -e 's/"/\\"/g' -e 's/.*/x "&"/'
+    } >"$rules"
+    systemd-tmpfiles --clean "$rules" >/dev/null 2>&1
+    rm -f "$rules"
+}
+
+case "${1:-}" in
+    '') ;;
+    --hours)
+        case "${2:-}" in '' | 0* | *[!0-9]*) echo "usage: ferro-tmp-clean [--hours N]" >&2; exit 2 ;; esac
+        before=$(used)
+        clean "$2"
+        echo "$(((before - $(used)) / 1024)) MB of temporary files removed from memory."
+        exit 0
+        ;;
+    *) echo "usage: ferro-tmp-clean [--hours N]" >&2; exit 2 ;;
+esac
+
+before=$(used)
+hours=
+[ "$(full)" -ge 50 ] && hours=24 && clean 24
+[ "$(full)" -ge 75 ] && hours=6 && clean 6
+[ "$(full)" -ge 90 ] && hours=2 && clean 2
+[ -n "$hours" ] || { rm -f $SAID; exit 0; }
+
+gone=$(((before - $(used)) / 1024))
+if [ $gone -ge 100 ]; then
+    tell normal "Temporary files cleaned up" "$gone MB of memory is free again: files in $T that nothing had used for $hours hours."
+fi
+# Still nearly full of what's in use: said once an hour, with whose it is.
+if [ "$(full)" -ge 90 ] && [ -z "$(find $SAID -mmin -60 2>/dev/null)" ]; then
+    mkdir -p "${SAID%/*}" && : >$SAID
+    most=$(du -xsk "$T"/* "$T"/.[!.]* 2>/dev/null | sort -rn | head -n1)
+    name=$(printf '%s' "${most#*	}" | sed 's/.*\///' | tr -dc '[:alnum:]._ -' | cut -c1-60)
+    tell critical "Temporary files are filling the memory" "$T is $(full)% full, and programs may not start. Most of it, $((${most%%	*} / 1024)) MB, is in \"$name\", used in the last 2 hours."
+fi
+exit 0

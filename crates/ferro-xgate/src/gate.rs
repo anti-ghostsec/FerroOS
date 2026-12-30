@@ -399,8 +399,10 @@ impl Gate {
             return refuse(&client, "only for the person's own programs");
         }
         let Some(mut request) = run::read_request(&mut client) else { return refuse(&client, "not understood") };
+        let task_manager = !from_lock && trust::is_task_manager(&request.args[0], &request.args[1..]);
         let undebuggable = match trust::listed(&request.args[0], &request.args[1..], &self.extra) {
             Ok(u) => u,
+            Err(_) if task_manager => false,
             Err(why) => return refuse(&client, why),
         };
         let lock = trust::is_lock(&request.args[0]);
@@ -428,10 +430,13 @@ impl Gate {
                 request.env.push(format!("HOME={}", trust::LOCK_DIR));
                 // (The asker's folder may be closed to it.)
                 request.dir = trust::LOCK_DIR.into();
-                run::As { uid: u, gid: g, groups: vec![g], cgroup: None, limits: Vec::new() }
+                run::As { uid: u, gid: g, groups: vec![g], ..run::As::default() }
             }
             None if lock => run::As { limits: Vec::new(), ..run::As::of(pid, uid, gid) },
-            None => run::As::of(pid, uid, gid),
+            // The Task Manager stays with the gate, in the desktop's own share
+            // of memory, not with the person's programs: theirs may be full.
+            None if task_manager => run::As { cgroup: None, ahead: true, ..run::As::of(pid, uid, gid) },
+            None => run::As { ahead: trust::is_window_manager(&request.args[0]), ..run::As::of(pid, uid, gid) },
         };
         // Held from before it exists until it's remembered: its first
         // connection waits here to be known.
@@ -441,7 +446,10 @@ impl Gate {
             Err(e) => return refuse(&client, &format!("couldn't be started ({e})")),
         };
         let id = child.id();
-        started.insert(id, undebuggable);
+        // (The Task Manager isn't remembered: it's looked at as any program.)
+        if !task_manager {
+            started.insert(id, undebuggable);
+        }
         drop(started);
         eprintln!("ferro-xgate: started {} (process {id}) for process {pid}", request.args[0]);
         writeln!(client, "ok {id}")?;

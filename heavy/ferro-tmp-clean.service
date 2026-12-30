@@ -1,0 +1,8 @@
+[Unit]
+Description=Temporary files kept from filling the memory
+ConditionPathIsMountPoint=/tmp
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/ferro-tmp-clean
+Nice=10

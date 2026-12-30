@@ -49,6 +49,18 @@ if [ -x /usr/local/bin/ferro-gpu ]; then
     /usr/local/bin/ferro-gpu close
 fi
 
+# The cores all programs together may use, as chosen in the Task Manager.
+if [ -x /usr/local/sbin/ferro-limit ]; then
+    /usr/local/sbin/ferro-limit apply || true
+fi
+
+# A little memory the person's programs can't fill, so the pointer, the
+# window manager and the Task Manager still work when they've filled the
+# rest (see ferro-reserve).
+if [ -x /usr/local/lib/ferro-heavy/ferro-reserve ]; then
+    /usr/local/lib/ferro-heavy/ferro-reserve || true
+fi
+
 D=/run/ferro-logon
 rm -rf $D
 mkdir -m 700 $D || exit 1

@@ -698,6 +698,12 @@ E=/usr/local/sbin/ferro-endtask
 echo "%sudo ALL=(root) NOPASSWD: $E TERM *, $E KILL *, $E STOP *, $E CONT *" >/etc/sudoers.d/60-ferro-endtask
 chmod 0440 /etc/sudoers.d/60-ferro-endtask
 
+# Priority and limits (Task Manager, Limits): one's own programs only, and
+# never the desktop's (ferro-limit checks), so nothing to ask a password for.
+L=/usr/local/sbin/ferro-limit
+echo "%sudo ALL=(root) NOPASSWD: $L priority *, $L cpu *, $L keep *, $L unfreeze *, $L cores *, $L load *, $L speed *" >/etc/sudoers.d/60-ferro-limit
+chmod 0440 /etc/sudoers.d/60-ferro-limit
+
 # USB while the screen is locked (ferro-usb-lock): Win+L may stop new USB
 # devices without a password. Only check-password, after the right
 # password, starts them again.

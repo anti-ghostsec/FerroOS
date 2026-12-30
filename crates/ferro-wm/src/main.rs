@@ -710,8 +710,24 @@ fn mark_launch() {
     LAST_LAUNCH.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The Task Manager through the gate, which starts it so that it opens and
+/// works when memory is full: nothing else (a shell, ferro-gpu) to load first.
+fn launch_task_manager() -> bool {
+    const GATE: &str = "/usr/local/bin/ferro-xgate";
+    const TASK_MANAGER: &str = "/usr/local/bin/ferro-taskmgr";
+    if ![GATE, TASK_MANAGER].iter().all(|p| std::path::Path::new(p).exists()) {
+        return false;
+    }
+    let mut c = std::process::Command::new(GATE);
+    c.args(["run", "--detach", TASK_MANAGER]).stdin(std::process::Stdio::null());
+    c.spawn().is_ok()
+}
+
 fn launch(command: &str) {
     mark_launch();
+    if command == "ferro-taskmgr" && launch_task_manager() {
+        return;
+    }
     // On the graphics card it's given (Display Properties, Graphics), when
     // the computer has more than one; ferro-gpu then runs it with /bin/sh.
     const GPU: &str = "/usr/local/bin/ferro-gpu";
@@ -730,10 +746,13 @@ fn launch(command: &str) {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // SAFETY: only signal(), which is async-signal-safe, between fork and exec.
+        let place = ferro_ui::steady::place(false);
+        // SAFETY: only system calls between fork and exec.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 libc::signal(libc::SIGCHLD, libc::SIG_DFL);
+                ferro_ui::steady::as_ordinary();
+                place.take();
                 Ok(())
             });
         }
@@ -961,6 +980,9 @@ fn main() {
     unsafe {
         libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
+    // Windows still move, close and open when memory is full.
+    #[cfg(unix)]
+    ferro_ui::steady::stay_in_memory();
     if let Err(e) = run() {
         eprintln!("ferro-wm: {e}");
         std::process::exit(1);
@@ -3707,14 +3729,6 @@ impl Wm {
             std::thread::spawn(move || {
                 let proc_path = format!("/proc/{p}");
                 if !std::path::Path::new(&proc_path).exists() {
-                    let _ = std::process::Command::new("sudo")
-                        .args([
-                            "-n",
-                            "sh",
-                            "-c",
-                            "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; echo 1 > /proc/sys/vm/compact_memory 2>/dev/null",
-                        ])
-                        .status();
                     return;
                 }
 
@@ -3768,11 +3782,8 @@ impl Wm {
                         }
                     }
                 }
-
-                // Reclaim and wipe memory buffers for privacy & security
-                let _ = std::process::Command::new("sudo")
-                    .args(["-n", "sh", "-c", "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; echo 1 > /proc/sys/vm/compact_memory 2>/dev/null"])
-                    .status();
+                // (What it had in memory is wiped as it's freed: the kernel's
+                // init_on_free, harden.sh.)
             });
         }
     }
@@ -3780,7 +3791,7 @@ impl Wm {
     /// Asks the program to close its window, as its own Close would; a
     /// program that doesn't know how is disconnected. A moment later
     /// `reap_closed` ends what's left of it if its windows are gone
-    /// (Electron apps' helper processes linger), and wipes freed memory.
+    /// (Electron apps' helper processes linger).
     fn close(&self, frame_win: Window) -> Res<()> {
         let Some(m) = self.windows.get(&frame_win) else { return Ok(()) };
         let pid = m.pid;

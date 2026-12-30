@@ -158,9 +158,13 @@ FerroOS Heavy delivers a responsive, nostalgic Windows 95 user interface designe
 ### Task Manager & Process Context Menus (`ferro-taskmgr`)
 - Accessible via `Ctrl+Shift+Esc`, the taskbar's memory number, or the Start menu.
 - **Processes Tab**: Real-time PID, CPU%, memory footprint, user account, and active **RAM Budget**.
-- **Right-Click Process Context Menu**: Right-click any running process to **End Process**, **Set RAM Budget...**, or **Remove RAM Budget**.
+- **Right-Click Process Context Menu**: Right-click any running process to **End Process**, open its **Priority & Limits**, **Unfreeze** it, **Set RAM Budget...**, or **Remove RAM Budget**.
 - **Per-Process RAM Quotas**: Set strict kernel cgroup v2 memory limits (e.g., `512M`, `2G`) with dedicated dialog.
 - **Performance Tab**: Live 60-second CPU and RAM history graphs.
+- **Limits Tab**: for the program chosen in Processes, with everything it started: its **priority** (Lowest to Highest, always below the desktop's own), its **CPU load** (at most 75, 50, 25 or 10% of the whole computer) and **which cores** it may use. **Kept RAM** and **Kept CPU** go the other way: memory (1 to 8 GB, what it has already included) and cores (1 to 8) that no other program can take; the program may still use more than that. At most half of either can be kept. All of these last until the program ends, and what was kept is given back then.
+- **Whole PC Tab**, kept after a restart: **which cores programs use** (all of them together, with services and virtual machines), and **which the desktop uses**, for example programs on 1 to 5 and the desktop on 7, so it always has one free. **Max load** (90, 75, 50 or 25% of the programs' cores) holds the person's programs, services and virtual machines each to that. **Top speed** (full, no turbo, or 75 or 50% of that) is the processor's, for everything. On a computer with a weak power supply or poor cooling, fewer cores and no turbo keep the load it can't take from being reached. Applying cores with some set apart for the desktop puts every running program on the programs' cores, one with its own choice in Limits too. A program that picks its cores by itself can still use the desktop's.
+- **Unfreeze**: when memory is full and programs stand still, gives one of them some of the memory kept for the desktop (up to half of it), so its work can be saved. One program at a time. Priority alone can't do this: a program waiting for memory waits whatever its priority.
+- Limits are set by `ferro-limit`, as root without a password: only for your own programs, never the desktop's, the system's or another account's.
 - **Harmonized Memory Reporting**: Memory usage is calculated using true active process and OS footprint (`footprint_kb`), accounting for Linux kernel low-memory watermark reserves (`totalreserve_pages`) and page-table bookkeeping. Task Manager and the Taskbar display the identical, accurate active RAM metric.
 - **Context Menu Isolation**: Process context menus are strictly restricted to row selections on the Processes tab. Right-clicking anywhere on the Performance tab or modal dialogs will never open an unintended process action menu.
 
@@ -310,6 +314,19 @@ Standard desktop Linux distributions consume between 800 MB and 2.5 GB of RAM at
 5. **Capped Journal Buffers**: `systemd-journald` volatile runtime storage is capped at 4 MB (`RuntimeMaxUse=4M`) with compression enabled (`Compress=yes`).
 6. **Lean NetworkManager**: Configured with internal C DHCP client (`dhcp=internal`), file-only keyfile plugins, and connectivity polling disabled.
 7. **Masked Redundant Daemons**: Virtual consoles `tty3`–`tty6`, the ext4 scrubber (`e2scrub_all`) and firmware-update polling (`fwupd-refresh`) are masked to eliminate background CPU and RAM wakeups. APT's daily timer stays, since it runs the security updates.
+
+### When memory is full
+There is no swap file (memory is never written to the disk), so programs that fill the memory used to push out the desktop's own code, and the mouse stopped with them. Heavy keeps a little back:
+
+- `ferro-reserve` holds the person's programs to all but 1/16 of the memory (192 to 768 MB). Near that they are slowed, and if they get past it the kernel ends the largest of them, not the desktop.
+- The logon and the desktop run in their own share, `ferrodesktop.slice`, with 256 MB the kernel doesn't take from them, and go ahead of programs for the processor.
+- The display server's, window manager's and Task Manager's files are held in memory, so a click never waits for the disk.
+- `cargo xtask memory-test` measures it: with memory full, the pointer stood still for 5 to 7 of 24 seconds before, and for none now.
+
+Virtual machines run by libvirt are outside this limit.
+
+### Temporary files
+`/tmp` is in memory, so what programs leave there is never on the disk, but it takes up memory until it's removed. Debian removes what has been unused for ten days; `ferro-tmp-clean` looks every few minutes and, only as `/tmp` fills, removes what nothing has used for a day (half full), 6 hours (three quarters) or 2 hours (nine tenths). Files a program has open stay. A message says how much was freed, or whose files fill it if they are all in use. `sudo ferro-tmp-clean --hours N` does it at once. Keep nothing in `/tmp` you want later.
 
 ---
 

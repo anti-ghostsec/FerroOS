@@ -996,6 +996,7 @@ name = "ferro-ui"
 version = "0.1.0"
 dependencies = [
  "ferro-gfx",
+ "libc",
  "x11rb",
 ]
 

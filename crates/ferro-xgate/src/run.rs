@@ -127,6 +127,8 @@ pub struct As {
     pub cgroup: Option<CString>,
     /// Its limits (open files and the rest), by number.
     pub limits: Vec<(u32, libc::rlimit)>,
+    /// Ahead of other programs, and kept in memory (steady.rs).
+    pub ahead: bool,
 }
 
 impl As {
@@ -151,7 +153,7 @@ impl As {
                 limits.push((which, l));
             }
         }
-        As { uid, gid, groups, cgroup, limits }
+        As { uid, gid, groups, cgroup, limits, ahead: false }
     }
 }
 
@@ -163,6 +165,8 @@ pub fn start(request: &Request, who: As, graphics: bool) -> io::Result<Child> {
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let dir = CString::new(request.dir.as_str()).unwrap_or_default();
     let umask = request.umask;
+    // (With the gate, it's on the gate's own cores.)
+    let place = if who.cgroup.is_some() { ferro_ui::steady::place(who.ahead) } else { Default::default() };
     // SAFETY: between fork and exec only system calls, on what was made ready before.
     unsafe {
         cmd.pre_exec(move || {
@@ -174,8 +178,12 @@ pub fn start(request: &Request, who: As, graphics: bool) -> io::Result<Child> {
                     libc::close(fd);
                 }
             }
+            place.take();
             for (which, l) in &who.limits {
                 libc::setrlimit(*which as _, l);
+            }
+            if who.ahead {
+                crate::steady::ahead();
             }
             // Signals as a program finds them when a person starts it: none
             // ignored, none held back. The gate may have been started with

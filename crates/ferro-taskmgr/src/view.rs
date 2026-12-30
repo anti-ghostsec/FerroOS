@@ -1,9 +1,12 @@
 //! What the Task Manager shows and where its parts are: a Processes tab
-//! (a list that sorts by any column, and End Process) and a Performance
-//! tab (meters and a minute of history for the processor and memory).
+//! (a list that sorts by any column, and End Process), a Performance tab
+//! (meters and a minute of history for the processor and memory) and a
+//! Limits tab (the chosen program's priority, load and cores) and a Whole PC
+//! tab (the cores of programs and of the desktop, the load, the speed).
 //! The look is FerroOS's own Task Manager's. Pure geometry and pixels
 //! (ferro-gfx), so it's the same in tests as on screen.
 
+use crate::limits::{Change, Computer, Limits, KEEP_CORES, KEEP_MB, LOADS, PRIORITIES, SHARES, SPEEDS};
 use ferro_gfx::{color, ellipsize, text_width, Bevel, Rect, Scrollbar, Surface, SCROLLBAR_W};
 use ferro_ui::{button, default_button};
 use std::collections::VecDeque;
@@ -59,7 +62,7 @@ pub struct BudgetDialog {
 /// Everything the window shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct State {
-    /// 0 = Processes, 1 = Performance.
+    /// 0 = Processes, 1 = Performance, 2 = Limits, 3 = Whole PC.
     pub tab: usize,
     pub sort_col: usize,
     pub sort_desc: bool,
@@ -80,11 +83,22 @@ pub struct State {
     pub context_menu: Option<ContextMenu>,
     /// Whether related processes are shown as sub-trees.
     pub tree_view: bool,
+    /// What's set for the selected program (read while Limits shows).
+    pub limits: Option<Limits>,
+    /// How many cores the computer has, and where the second halves start.
+    pub cores: usize,
+    pub second_half: Option<usize>,
+    /// What's set for the whole computer.
+    pub computer: Computer,
+    /// The cores ticked for programs and the desktop, before Apply.
+    pub chosen: Option<(Vec<bool>, Vec<bool>)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessAction {
     EndProcess,
+    Limits,
+    Unfreeze,
     SetBudget,
     RemoveBudget,
 }
@@ -111,6 +125,9 @@ impl ContextMenu {
             pid,
             items: vec![
                 ContextMenuItem { label: Some("End Process"), action: Some(ProcessAction::EndProcess) },
+                ContextMenuItem { label: None, action: None },
+                ContextMenuItem { label: Some("Priority & Limits"), action: Some(ProcessAction::Limits) },
+                ContextMenuItem { label: Some("Unfreeze"), action: Some(ProcessAction::Unfreeze) },
                 ContextMenuItem { label: None, action: None },
                 ContextMenuItem { label: Some("Set RAM Budget..."), action: Some(ProcessAction::SetBudget) },
                 ContextMenuItem { label: Some("Remove RAM Budget"), action: Some(ProcessAction::RemoveBudget) },
@@ -159,6 +176,11 @@ impl Default for State {
             budget_dialog: None,
             context_menu: None,
             tree_view: true,
+            limits: None,
+            cores: 1,
+            second_half: None,
+            computer: Computer::default(),
+            chosen: None,
         }
     }
 }
@@ -369,6 +391,8 @@ pub enum Hit {
     ToggleTree,
     BudgetOk,
     BudgetCancel,
+    /// In Limits: something to set for the selected program, or for all.
+    Change(usize),
     ContextMenuAction(ProcessAction),
     DismissMenu,
     ScrollUp,
@@ -379,7 +403,7 @@ pub enum Hit {
 }
 
 struct Layout {
-    tabs: [Rect; 2],
+    tabs: [Rect; 4],
     panel: Rect,
     list: Rect,
     headers: [Rect; NCOLS],
@@ -397,7 +421,7 @@ struct Layout {
 
 fn layout(w: i32, h: i32, st: &State) -> Layout {
     let (w, h) = (w.max(320), h.max(200));
-    let tabs = [Rect::new(6, 6, 84, 20), Rect::new(90, 6, 104, 20)];
+    let tabs = [Rect::new(6, 6, 84, 20), Rect::new(90, 6, 104, 20), Rect::new(194, 6, 64, 20), Rect::new(258, 6, 84, 20)];
     let status = Rect::new(2, h - 22, w - 4, 20);
     let panel = Rect::new(2, 24, w - 4, status.y - 4 - 24);
     let p = panel.inset(8);
@@ -467,6 +491,9 @@ pub fn hit(w: i32, h: i32, st: &State, x: i32, y: i32) -> Hit {
     if let Some(i) = l.tabs.iter().position(|t| t.contains(x, y)) {
         return Hit::Tab(i);
     }
+    if st.tab >= 2 {
+        return limit_buttons(l.panel.inset(10), st).iter().position(|b| b.enabled && b.rect.contains(x, y)).map_or(Hit::Nothing, Hit::Change);
+    }
     if st.tab != 0 {
         return Hit::Nothing;
     }
@@ -525,7 +552,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, st: &State) {
 
     // The selected tab is taller and joins the panel under it.
     s.bevel(l.panel, Bevel::Window);
-    for (k, (tab, label)) in l.tabs.iter().zip(["Processes", "Performance"]).enumerate() {
+    for (k, (tab, label)) in l.tabs.iter().zip(["Processes", "Performance", "Limits", "Whole PC"]).enumerate() {
         let r = if st.tab == k { Rect::new(tab.x - 2, tab.y - 2, tab.w + 4, tab.h + 3) } else { *tab };
         s.fill(r, FACE);
         s.hline(r.x + 1, r.y, r.w - 2, WHITE);
@@ -537,6 +564,10 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, st: &State) {
 
     if st.tab == 0 {
         draw_processes(s, st, &l);
+    } else if st.tab == 3 {
+        draw_computer(s, st, l.panel.inset(10));
+    } else if st.tab == 2 {
+        draw_limits(s, st, l.panel.inset(10));
     } else {
         draw_performance(s, st, l.panel.inset(10));
     }
@@ -668,6 +699,178 @@ fn draw_budget_dialog(s: &mut Surface, st: &State, l: &Layout) {
     if let Some(cancel_r) = l.dialog_cancel {
         button(s, cancel_r, "Cancel", true);
     }
+}
+
+/// A button of the Limits tab: what it's called, whether it's what's set
+/// now, and what it asks for.
+struct LimitButton {
+    rect: Rect,
+    label: String,
+    on: bool,
+    enabled: bool,
+    change: Change,
+}
+
+/// The selected program's name and number, if it can be limited.
+fn limited(st: &State) -> Option<(&str, u32)> {
+    let row = st.rows.iter().find(|r| Some(r.pid) == st.selected && r.pid > 1)?;
+    Some((&row.name, row.pid))
+}
+
+/// The one program's part of the Limits tab.
+fn program_box(p: Rect) -> Rect {
+    Rect::new(p.x, p.y + 6, p.w, p.h - 8)
+}
+
+fn limit_buttons(p: Rect, st: &State) -> Vec<LimitButton> {
+    if st.tab == 3 {
+        return computer_buttons(p, st);
+    }
+    let program = program_box(p);
+    let (x, right) = (program.x + 80, program.right() - 8);
+    let mut buttons = Vec::new();
+    let now = st.limits.clone().unwrap_or_default();
+    let enabled = st.limits.is_some() && limited(st).is_some();
+    let pid = limited(st).map_or(0, |(_, pid)| pid);
+    let fifth = (right - x) / 5;
+    for (k, (_, label)) in PRIORITIES.iter().enumerate() {
+        let rect = Rect::new(x + k as i32 * fifth, program.y + 28, fifth - 4, 22);
+        buttons.push(LimitButton { rect, label: (*label).into(), on: enabled && now.priority == k, enabled, change: Change::Priority(pid, k) });
+    }
+    for (k, (share, label)) in SHARES.iter().enumerate() {
+        let rect = Rect::new(x + k as i32 * fifth, program.y + 53, fifth - 4, 22);
+        buttons.push(LimitButton { rect, label: (*label).into(), on: enabled && now.share == *share, enabled, change: Change::Share(pid, *share) });
+    }
+    // Kept for it alone: no more than half of what there is.
+    for (k, (mb, label)) in KEEP_MB.iter().enumerate() {
+        let rect = Rect::new(x + k as i32 * fifth, program.y + 78, fifth - 4, 22);
+        let enabled = enabled && u64::from(*mb) * 2048 <= st.mem.map_or(0, |(_, total)| total);
+        buttons.push(LimitButton { rect, label: (*label).into(), on: enabled && now.kept_mb == *mb, enabled, change: Change::KeepMemory(pid, *mb) });
+    }
+    for (k, (n, label)) in KEEP_CORES.iter().enumerate() {
+        let rect = Rect::new(x + k as i32 * fifth, program.y + 103, fifth - 4, 22);
+        let enabled = enabled && *n as usize * 2 <= st.computer.programs.iter().filter(|&&c| c).count();
+        buttons.push(LimitButton { rect, label: (*label).into(), on: enabled && now.kept_cores == *n, enabled, change: Change::KeepCores(pid, *n) });
+    }
+    // A button for each core, 16 to a row.
+    let (cw, top) = ((right - x) / 16, program.y + 129);
+    for (c, &on) in now.cores.iter().enumerate() {
+        let rect = Rect::new(x + (c as i32 % 16) * cw, top + (c as i32 / 16) * 21, cw - 2, 20);
+        let mut cores = now.cores.clone();
+        cores[c] = !on;
+        // The last one stays: a program with no core can't run.
+        let last = on && now.cores.iter().filter(|&&o| o).count() == 1;
+        buttons.push(LimitButton { rect, label: c.to_string(), on: on && enabled, enabled: enabled && !last, change: Change::Cores(pid, cores) });
+    }
+    let every = Rect::new(program.x + 8, top + 21, 40, 20);
+    let limited_cores = now.cores.contains(&false);
+    buttons.push(LimitButton {
+        rect: every,
+        label: "All".into(),
+        on: false,
+        enabled: enabled && limited_cores,
+        change: Change::Cores(pid, vec![true; now.cores.len()]),
+    });
+    let unfreeze = Rect::new(program.x + 8, program.bottom() - 32, 84, 24);
+    buttons.push(LimitButton { rect: unfreeze, label: "Unfreeze".into(), on: false, enabled, change: Change::Unfreeze(pid) });
+    buttons
+}
+
+/// The Whole PC tab's two boxes: the cores, then the load and speed.
+fn computer_boxes(p: Rect) -> (Rect, Rect) {
+    let cores = Rect::new(p.x, p.y + 6, p.w, 226);
+    (cores, Rect::new(p.x, cores.bottom() + 10, p.w, 70))
+}
+
+fn computer_buttons(p: Rect, st: &State) -> Vec<LimitButton> {
+    let (cores, rest) = computer_boxes(p);
+    let (x, right) = (cores.x + 80, cores.right() - 8);
+    let now = &st.computer;
+    let (programs, desktop) = st.chosen.clone().unwrap_or((now.programs.clone(), now.desktop.clone()));
+    let mut buttons = Vec::new();
+    let cw = (right - x) / 16;
+    for (which, set) in [&programs, &desktop].into_iter().enumerate() {
+        let top = cores.y + 16 + which as i32 * 90;
+        let with = |new: Vec<bool>| if which == 0 { Change::Choose(new, desktop.clone()) } else { Change::Choose(programs.clone(), new) };
+        for (c, &on) in set.iter().enumerate() {
+            let mut new = set.clone();
+            new[c] = !on;
+            let rect = Rect::new(x + (c as i32 % 16) * cw, top + (c as i32 / 16) * 21, cw - 2, 20);
+            buttons.push(LimitButton { rect, label: c.to_string(), on, enabled: true, change: with(new) });
+        }
+        for (k, (label, on)) in [("All", true), ("None", false)].into_iter().enumerate() {
+            let rect = Rect::new(cores.x + 6 + k as i32 * 32, top + 21, 30 + k as i32 * 8, 20);
+            buttons.push(LimitButton { rect, label: label.into(), on: false, enabled: set.contains(&!on), change: with(vec![on; set.len()]) });
+        }
+    }
+    let changed = programs != now.programs || desktop != now.desktop;
+    buttons.push(LimitButton {
+        rect: Rect::new(right - 76, cores.bottom() - 28, 72, 22),
+        label: "Apply".into(),
+        on: false,
+        // Neither can do without any.
+        enabled: changed && programs.contains(&true) && desktop.contains(&true),
+        change: Change::Computer(programs, desktop),
+    });
+    let fifth = (right - x) / 5;
+    for (k, (load, label)) in LOADS.iter().enumerate() {
+        let rect = Rect::new(x + k as i32 * fifth, rest.y + 14, fifth - 4, 22);
+        buttons.push(LimitButton { rect, label: (*label).into(), on: now.load == *load, enabled: true, change: Change::Load(*load) });
+    }
+    for (k, (_, label)) in SPEEDS.iter().enumerate() {
+        let rect = Rect::new(x + k as i32 * fifth, rest.y + 40, fifth - 4, 22);
+        buttons.push(LimitButton { rect, label: (*label).into(), on: now.speed == Some(k), enabled: now.speed.is_some(), change: Change::Speed(k) });
+    }
+    buttons
+}
+
+/// What button `i` of the Limits or Whole PC tab asks for.
+pub fn change(w: i32, h: i32, st: &State, i: usize) -> Option<Change> {
+    limit_buttons(layout(w, h, st).panel.inset(10), st).into_iter().nth(i).map(|b| b.change)
+}
+
+fn draw_limit_buttons(s: &mut Surface, st: &State, p: Rect) {
+    for b in limit_buttons(p, st) {
+        if b.on {
+            s.button(b.rect, true);
+            s.text_bold(b.rect.x + (b.rect.w - text_width(&b.label)) / 2, b.rect.y + b.rect.h / 2 - 3, &b.label, color::BLACK);
+        } else {
+            button(s, b.rect, &b.label, b.enabled);
+        }
+    }
+}
+
+fn draw_limits(s: &mut Surface, st: &State, p: Rect) {
+    use color::BLACK;
+    let program = program_box(p);
+    s.group_box(program, "One program, and what it started");
+    let name = match limited(st) {
+        Some((name, pid)) => format!("{} (PID {pid})", ellipsize(name, 36)),
+        None => "Click a program in Processes first.".into(),
+    };
+    s.text_bold(program.x + 8, program.y + 14, &name, BLACK);
+    for (label, y) in [("Priority", 35), ("CPU load", 60), ("Kept RAM", 85), ("Kept CPU", 110), ("May use", 135)] {
+        s.text(program.x + 8, program.y + y, label, BLACK);
+    }
+    draw_limit_buttons(s, st, p);
+    let note = program.bottom() - 30;
+    s.text(program.x + 100, note, "Frozen because memory is full? This", BLACK);
+    s.text(program.x + 100, note + 12, "gives it some, to save your work.", BLACK);
+}
+
+fn draw_computer(s: &mut Surface, st: &State, p: Rect) {
+    use color::BLACK;
+    let (cores, rest) = computer_boxes(p);
+    s.group_box(cores, "Which cores (kept after a restart)");
+    s.text(cores.x + 8, cores.y + 22, "Programs", BLACK);
+    s.text(cores.x + 8, cores.y + 112, "Desktop", BLACK);
+    if let Some(half) = st.second_half {
+        s.text(cores.x + 8, cores.bottom() - 21, &format!("0 and {half} are two halves of one core.",), BLACK);
+    }
+    s.group_box(rest, "How much (kept after a restart)");
+    s.text(rest.x + 8, rest.y + 21, "Max load", BLACK);
+    s.text(rest.x + 8, rest.y + 47, "Top speed", BLACK);
+    draw_limit_buttons(s, st, p);
 }
 
 fn draw_performance(s: &mut Surface, st: &State, p: Rect) {
@@ -874,7 +1077,7 @@ mod tests {
     fn draws_at_any_size() {
         let mut st = state();
         for (w, h) in [(W, H), (200, 120), (900, 700)] {
-            for tab in [0, 1] {
+            for tab in [0, 1, 2, 3] {
                 st.tab = tab;
                 let mut s = Surface::new(w as usize, h as usize);
                 draw(&mut s, w, h, &st);
@@ -889,9 +1092,94 @@ mod tests {
         let mut st = state();
         st.context_menu = Some(ContextMenu::for_process(50, 50, 812));
         assert_eq!(hit(W, H, &st, 60, 58), Hit::ContextMenuAction(ProcessAction::EndProcess));
-        assert_eq!(hit(W, H, &st, 60, 88), Hit::ContextMenuAction(ProcessAction::SetBudget));
-        assert_eq!(hit(W, H, &st, 60, 108), Hit::ContextMenuAction(ProcessAction::RemoveBudget));
+        assert_eq!(hit(W, H, &st, 60, 88), Hit::ContextMenuAction(ProcessAction::Limits));
+        assert_eq!(hit(W, H, &st, 60, 108), Hit::ContextMenuAction(ProcessAction::Unfreeze));
+        assert_eq!(hit(W, H, &st, 60, 134), Hit::ContextMenuAction(ProcessAction::SetBudget));
+        assert_eq!(hit(W, H, &st, 60, 154), Hit::ContextMenuAction(ProcessAction::RemoveBudget));
         assert_eq!(hit(W, H, &st, 400, 300), Hit::DismissMenu);
+    }
+
+    #[test]
+    fn limits_of_the_whole_computer() {
+        let mut st = state();
+        (st.tab, st.cores) = (3, 8);
+        st.computer = Computer { programs: vec![true; 8], desktop: vec![true; 8], load: None, speed: None };
+        // The nth button called that: programs' cores come first.
+        let press = |st: &State, label: &str, nth: usize| {
+            let b = limit_buttons(layout(W, H, st).panel.inset(10), st);
+            let r = b.iter().filter(|b| b.label == label).nth(nth).unwrap().rect;
+            match hit(W, H, st, r.x + 3, r.y + 3) {
+                Hit::Change(k) => change(W, H, st, k),
+                _ => None,
+            }
+        };
+        let only = |on: &[usize]| (0..8).map(|c| on.contains(&c)).collect::<Vec<_>>();
+        assert_eq!(press(&st, "Apply", 0), None, "nothing chosen");
+        // The desktop on core 7: none, then that one.
+        for label in ["None", "7"] {
+            let Some(Change::Choose(p, d)) = press(&st, label, 1) else { panic!("{label}") };
+            st.chosen = Some((p, d));
+            assert_eq!(press(&st, "Apply", 0).is_some(), label == "7", "a desktop without a core can't run");
+        }
+        // Programs without core 0.
+        let Some(Change::Choose(p, d)) = press(&st, "0", 0) else { panic!() };
+        st.chosen = Some((p, d));
+        assert_eq!(press(&st, "Apply", 0), Some(Change::Computer(only(&[1, 2, 3, 4, 5, 6, 7]), only(&[7]))));
+        assert_eq!(press(&st, "90%", 0), Some(Change::Load(Some(90))));
+        assert_eq!(press(&st, "No turbo", 0), None, "not on this processor");
+        st.computer.speed = Some(0);
+        assert_eq!(press(&st, "No turbo", 0), Some(Change::Speed(1)));
+    }
+
+    #[test]
+    fn limits_of_the_chosen_program() {
+        let mut st = state();
+        (st.tab, st.cores) = (2, 16);
+        st.computer = Computer { programs: vec![true; 16], desktop: vec![true; 16], load: None, speed: None };
+        let press = |st: &State, label: &str| {
+            let l = limit_buttons(layout(W, H, st).panel.inset(10), st);
+            let i = l.iter().position(|b| b.label == label).unwrap();
+            let r = l[i].rect;
+            match hit(W, H, st, r.x + 3, r.y + 3) {
+                Hit::Change(k) => {
+                    assert_eq!(k, i);
+                    change(W, H, st, k)
+                }
+                _ => None,
+            }
+        };
+        assert_eq!(press(&st, "High"), None, "nothing chosen");
+        st.selected = Some(812);
+        st.limits = Some(Limits { priority: 2, share: None, cores: vec![true; 16], ..Default::default() });
+        assert_eq!(press(&st, "High"), Some(Change::Priority(812, 3)));
+        assert_eq!(press(&st, "25%"), Some(Change::Share(812, Some(25))));
+        assert_eq!(press(&st, "Unfreeze"), Some(Change::Unfreeze(812)));
+        assert_eq!(press(&st, "4 cores"), Some(Change::KeepCores(812, 4)));
+        st.mem = Some((4 << 20, 8 << 20));
+        assert_eq!(press(&st, "4 GB"), Some(Change::KeepMemory(812, 4096)));
+        assert_eq!(press(&st, "8 GB"), None, "all there is");
+        let Some(Change::Cores(812, cores)) = press(&st, "3") else { panic!() };
+        assert_eq!(cores.iter().filter(|&&c| c).count(), 15);
+        assert!(!cores[3]);
+        // The last core can't be taken away.
+        st.limits.as_mut().unwrap().cores = (0..16).map(|c| c == 5).collect();
+        assert_eq!(press(&st, "5"), None);
+        assert_eq!(press(&st, "All"), Some(Change::Cores(812, vec![true; 16])));
+        // Process 1 is the system.
+        st.selected = Some(1);
+        assert_eq!(press(&st, "High"), None);
+        // Nothing overlaps, with as many cores as fit.
+        st.selected = Some(812);
+        for (tab, n) in [1, 16, 32, 64].into_iter().flat_map(|n| [(2, n), (3, n)]) {
+            st.tab = tab;
+            st.computer = Computer { programs: vec![true; n], desktop: vec![true; n], ..Default::default() };
+            st.limits = Some(Limits { priority: 2, share: None, cores: vec![true; n], ..Default::default() });
+            let l = limit_buttons(layout(W, H, &st).panel.inset(10), &st);
+            for (i, a) in l.iter().enumerate() {
+                assert!(l[i + 1..].iter().all(|b| !a.rect.overlaps(&b.rect)), "{n} cores: {}", a.label);
+                assert!(a.rect.right() <= W - 8 && a.rect.bottom() < H - 24);
+            }
+        }
     }
 
     #[test]

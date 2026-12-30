@@ -6,6 +6,8 @@
 pub mod admin;
 pub mod edit;
 pub mod screens;
+#[cfg(unix)]
+pub mod steady;
 pub mod xdnd;
 pub use edit::{Edit, TextEdit};
 

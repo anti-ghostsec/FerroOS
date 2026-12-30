@@ -636,6 +636,29 @@ if [ -x /usr/local/sbin/ferro-bootcheck ] && [ -f /usr/local/lib/ferro-heavy/fer
     fi
     echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/ferro-bootcheck ] && [ -s /var/lib/ferro/boot.sums ]; then /usr/local/sbin/ferro-bootcheck record; fi"; };' >/etc/apt/apt.conf.d/60-ferro-bootcheck
 fi
+# The desktop's own share of memory and processor, so the mouse, the window
+# manager and the Task Manager work when programs have filled the rest: from
+# the next start (see ferro-reserve and ferrodesktop.slice).
+L=/usr/local/lib/ferro-heavy
+if [ -f $L/ferrodesktop.slice ] && [ -f $L/ferro-logon-share.conf ] && [ -f /etc/systemd/system/ferro-logon.service ]; then
+    S=/etc/systemd/system/ferrodesktop.slice
+    C=/etc/systemd/system/ferro-logon.service.d/60-ferro-share.conf
+    if ! cmp -s $L/ferrodesktop.slice $S || ! cmp -s $L/ferro-logon-share.conf $C; then
+        install -m 644 $L/ferrodesktop.slice $S && install -D -m 644 $L/ferro-logon-share.conf $C &&
+            echo "The mouse and the Task Manager keep working when memory is full, from the next start."
+        systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+fi
+# Temporary files kept from filling the memory (see ferro-tmp-clean).
+if [ -x /usr/local/sbin/ferro-tmp-clean ] && [ -f $L/ferro-tmp-clean.timer ]; then
+    if ! cmp -s $L/ferro-tmp-clean.timer /etc/systemd/system/ferro-tmp-clean.timer ||
+        ! cmp -s $L/ferro-tmp-clean.service /etc/systemd/system/ferro-tmp-clean.service; then
+        install -m 644 $L/ferro-tmp-clean.service $L/ferro-tmp-clean.timer /etc/systemd/system/ &&
+            echo "Temporary files no longer fill the memory: old ones go as it fills."
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        systemctl enable --now ferro-tmp-clean.timer >/dev/null 2>&1 || true
+    fi
+fi
 # A password on the boot menu's editing, for encrypted installations from
 # before the installer set one (FerroOS still starts without it; see
 # ferro-boot-password). Checked after every apt run, so an update of GRUB
@@ -1078,6 +1101,8 @@ if [ -x /usr/local/sbin/ferro-endtask ] && [ -d /etc/sudoers.d ]; then
     [ -x "$T" ] && sudo_rule 60-ferro-tor "%sudo ALL=(root) NOPASSWD: $T on, $T on bridges, $T status"
     E=/usr/local/sbin/ferro-endtask
     sudo_rule 60-ferro-endtask "%sudo ALL=(root) NOPASSWD: $E TERM *, $E KILL *, $E STOP *, $E CONT *"
+    L=/usr/local/sbin/ferro-limit
+    [ -x "$L" ] && sudo_rule 60-ferro-limit "%sudo ALL=(root) NOPASSWD: $L priority *, $L cpu *, $L keep *, $L unfreeze *, $L cores *, $L load *, $L speed *"
     sudo_rule 60-ferro-usb-lock "%sudo ALL=(root) NOPASSWD: /usr/local/sbin/ferro-usb-lock lock"
     # The lock screen's own account (ferro-xgate starts the lock as it, once
     # this rule names it), so none of the person's programs can end it.

@@ -25,6 +25,7 @@ mod popup;
 mod probe;
 mod run;
 mod sock;
+mod steady;
 mod trust;
 mod wire;
 
@@ -168,6 +169,12 @@ fn serve(args: &[String]) -> Res<()> {
     // SAFETY: prctl with these arguments only changes a flag of this process.
     unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
     let gate = gate::Gate::new(PathBuf::from(format!("/tmp/.X11-unix/X{upstream}")), cookie, uid, PathBuf::from(extra))?;
+    // The display server's process, from its own socket: its code, and the
+    // desktop's, stay in memory (steady.rs). Beside the gate's work: it reads files.
+    let display_server = std::os::unix::net::UnixStream::connect(format!("/tmp/.X11-unix/X{upstream}")).ok().and_then(|s| sock::peer(&s));
+    if let Some((pid, ..)) = display_server {
+        std::thread::spawn(move || steady::hold_desktop(pid));
+    }
     for l in listen(&display)? {
         let g = std::sync::Arc::clone(&gate);
         std::thread::spawn(move || g.serve(l));
