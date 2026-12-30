@@ -386,9 +386,9 @@ impl Level {
             trail.push(next);
         }
         let mut level = Self { blocks, light: Vec::new(), things: Vec::new(), end: end.0 };
-        for i in 0..N * N {
-            if level.blocks[i] != Block::Open {
-                level.blocks[i] = match dice.next() % 24 {
+        for block in level.blocks.iter_mut() {
+            if *block != Block::Open {
+                *block = match dice.next() % 24 {
                     0..=2 => Block::Lamp,
                     3 | 4 => Block::Eyes,
                     5 | 6 => Block::Web,
