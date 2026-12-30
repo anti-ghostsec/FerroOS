@@ -142,6 +142,36 @@ person() { in_group user chroot --userspec=1000:1000 --groups=1000 /m /usr/bin/e
 empty() { for g in user desktop; do [ -d $G/$g ] && echo 1 >$G/$g/cgroup.kill; done; sleep 2; rmdir $G/user $G/desktop 2>/dev/null; rm -f /tmp/.X*-lock /tmp/.X11-unix/*; sync; echo 3 >/proc/sys/vm/drop_caches; }
 mkdir -p /tmp/home /tmp/.X11-unix && chown 1000:1000 /tmp/home && chmod 1777 /tmp /tmp/.X11-unix
 
+# USB Kill, watching made-up ports and only noting: how long after something
+# is plugged in it's set off, ten times over (it looks every 100 ms here,
+# with no word from the kernel about made-up ones).
+usbkill() { # usbkill LABEL
+    mkdir -p $G/guard /etc/ferro /tmp/ports/usb/devices
+    sed -n 's/^MemoryMin=//p' /in/heavy/ferroguard.slice >$G/guard/memory.min
+    sed -n 's/^CPUWeight=//p' /in/heavy/ferroguard.slice >$G/guard/cpu.weight
+    printf 'enabled = true\naction = note\ninterval_ms = 100\n' >/etc/ferro/usbkill.conf
+    cp /in/ferro-usbkill /tmp/usbkill && chmod 755 /tmp/usbkill
+    in_group guard env FERRO_USBKILL_SYS=/tmp/ports /tmp/usbkill watch &
+    sleep 2
+    worst=0 seen=0
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        rm -f /run/ferro/usbkill-last
+        d=/tmp/ports/usb/devices/1-$i
+        mkdir /tmp/new && echo dead >/tmp/new/idVendor && echo beef >/tmp/new/idProduct && echo $i >/tmp/new/devnum
+        mv /tmp/new $d
+        sleep 1
+        [ -e /run/ferro/usbkill-last ] || continue
+        seen=$((seen + 1))
+        # By the times on the files, not this script's (it's held up itself).
+        took=$((($(stat -c %.9Y /run/ferro/usbkill-last | tr -d .) - $(stat -c %.9Z $d | tr -d .)) / 1000000))
+        [ $took -gt $worst ] && worst=$took
+    done
+    k=$(pgrep -x usbkill | head -n1)
+    echo "RESULT $1: USB Kill set off $seen of 10 times, at the latest after $worst ms; real-time threads: $(ps -L -o cls= -p "$k" | grep -c RR)"
+    [ $seen = 10 ] && [ $worst -lt 400 ] && [ "$(ps -L -o cls= -p "$k" | grep -c RR)" -gt 0 ] && echo "PASS $1: USB Kill isn't held up" || echo "FAIL $1: USB Kill is held up"
+    kill -9 "$k"; rm -rf /tmp/ports /run/ferro/usbkill-watching /etc/ferro/usbkill.conf
+}
+
 round() { # round LABEL old|new idle|full
     mkdir -p $G/user $G/desktop
     if [ "$2" = new ]; then
@@ -188,6 +218,7 @@ round() { # round LABEL old|new idle|full
         [ "$(pgrep -fc hog.py)" -gt 0 ] || echo "FAIL nothing is filling the memory"
     fi
     XAUTHORITY=/tmp/auth timeout 120 python3 /tmp/probe.py 24 "$1" || echo "FAIL $1: the probe didn't finish"
+    [ "$2" = new ] && usbkill "$1"
     if [ "$2" = new ] && [ "$3" = full ]; then
         t=$(pgrep -x ferro-taskmgr)
         grep -q /desktop "/proc/$t/cgroup" 2>/dev/null && echo "PASS the Task Manager is in the desktop's share" || echo "FAIL the Task Manager's share: $(cat /proc/$t/cgroup 2>&1)"

@@ -169,7 +169,10 @@ grep -qs '^hsts *= *off' /etc/wgetrc || printf '\n# FerroOS: no list of sites do
 # ---- Firewall: nothing gets in that this machine didn't ask for.
 cat >/etc/nftables.conf <<'EOF'
 #!/usr/sbin/nft -f
-flush ruleset
+# Only this table made anew (all at once, never without it): the VPN's kill
+# switch and Tor's rules are in others, and stay as they are.
+table inet filter
+delete table inet filter
 
 table inet filter {
     # The Shared Drive's home network interface: empty until ferro-shared-gate
@@ -198,9 +201,9 @@ table inet filter {
 }
 EOF
 systemctl enable nftables
-# Starting, reloading or stopping the firewall clears every rule, including the ones
-# that keep traffic inside Tor while it's switched on: ferro-tor puts them
-# straight back.
+# Starting, reloading or stopping the firewall leaves the other tables alone
+# (ferro-firewall-keep.conf, from the image). Should anything clear them all
+# the same, ferro-tor puts the ones that keep traffic inside Tor straight back.
 mkdir -p /etc/systemd/system/nftables.service.d
 printf '[Service]\nExecStartPost=-/usr/local/sbin/ferro-tor reapply\nExecReload=\nExecReload=/usr/sbin/nft -f /etc/nftables.conf\nExecReload=-/usr/local/sbin/ferro-tor reapply\nExecStopPost=-/usr/local/sbin/ferro-tor reapply\n' \
     >/etc/systemd/system/nftables.service.d/60-ferro-tor.conf

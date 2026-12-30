@@ -1,0 +1,13 @@
+# The guards' own share: USB Kill (and the panic key) and the VPN's watcher.
+# They come before everything else for the processor (100 is ordinary), their
+# memory isn't taken back for other programs, and the Task Manager's limits
+# on programs and services don't reach them. A guarantee, not a cost: they
+# use a few MB and next to no processor.
+[Unit]
+Description=FerroOS Heavy's guards
+Before=slices.target
+
+[Slice]
+CPUWeight=10000
+IOWeight=10000
+MemoryMin=48M

@@ -9,6 +9,7 @@
 
 use ferro_gfx::{color, ellipsize, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
 use ferro_ui::{Key, Keymap, Res};
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::xfixes::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::*;
@@ -65,6 +66,21 @@ fn remember(history: &mut Vec<String>, text: String) {
     history.retain(|t| *t != text);
     history.insert(0, text);
     history.truncate(KEEP);
+}
+
+/// How long a password manager may take to clear what it copied.
+const CLEARED_WITHIN: Duration = Duration::from_secs(180);
+
+/// The clipboard was emptied: a password manager does that to a password a
+/// while after copying it (those that say what it is aren't kept at all), so
+/// it isn't kept here either. `last`: what was copied last, and when. What's
+/// emptied long after is somebody tidying up, and stays.
+fn forget(history: &mut Vec<String>, last: &mut Option<(String, Instant)>) {
+    if let Some((text, at)) = last.take() {
+        if at.elapsed() <= CLEARED_WITHIN {
+            history.retain(|t| *t != text);
+        }
+    }
 }
 
 /// One line for the list: the text's first line, its whitespace tidied.
@@ -152,6 +168,8 @@ struct Daemon {
     /// receives what's copied.
     hidden: Window,
     history: Vec<String>,
+    /// What was copied last, and when (see `forget`).
+    last: Option<(String, Instant)>,
     /// What this program hands out as the clipboard, once something's picked.
     owned: Option<String>,
     /// A big copy coming in pieces (INCR): what's arrived so far. Read to
@@ -191,7 +209,7 @@ impl Daemon {
         conn.xfixes_select_selection_input(hidden, atoms.clipboard, xfixes::SelectionEventMask::SET_SELECTION_OWNER)?;
         conn.flush()?;
         let keymap = Keymap::load(&conn)?;
-        Ok(Daemon { conn, screen, atoms, hidden, history: Vec::new(), owned: None, incr: None, picker: None, keymap })
+        Ok(Daemon { conn, screen, atoms, hidden, history: Vec::new(), last: None, owned: None, incr: None, picker: None, keymap })
     }
 
     fn run(mut self) -> Res<()> {
@@ -202,8 +220,26 @@ impl Daemon {
         }
     }
 
+    /// Text was copied. Empty text over what was there empties it, too.
+    fn copied(&mut self, text: String) {
+        if text.trim().is_empty() {
+            forget(&mut self.history, &mut self.last);
+        } else {
+            self.last = Some((text.clone(), Instant::now()));
+            remember(&mut self.history, text);
+        }
+    }
+
     fn handle(&mut self, event: Event) -> Res<()> {
         match event {
+            // Emptied, by a program that's still there (one that ends leaves
+            // its text behind without this).
+            Event::XfixesSelectionNotify(e) if e.owner == x11rb::NONE => {
+                forget(&mut self.history, &mut self.last);
+                if self.picker.is_some() {
+                    self.paint()?;
+                }
+            }
             // Something else was copied: ask what it is (a password? text?).
             Event::XfixesSelectionNotify(e) if e.owner != self.hidden && e.owner != x11rb::NONE => {
                 self.owned = None;
@@ -229,7 +265,7 @@ impl Daemon {
                         self.conn.convert_selection(self.hidden, self.atoms.clipboard, want, self.atoms.incoming, e.time)?;
                     }
                 } else if reply.bytes_after == 0 {
-                    remember(&mut self.history, String::from_utf8_lossy(&reply.value).into_owned());
+                    self.copied(String::from_utf8_lossy(&reply.value).into_owned());
                     if self.picker.is_some() {
                         self.paint()?;
                     }
@@ -243,7 +279,7 @@ impl Daemon {
                 if piece.value.is_empty() {
                     if let Some(all) = self.incr.take() {
                         if all.len() <= MOST {
-                            remember(&mut self.history, String::from_utf8_lossy(&all).into_owned());
+                            self.copied(String::from_utf8_lossy(&all).into_owned());
                         }
                     }
                 } else if let Some(all) = self.incr.as_mut() {
@@ -463,6 +499,20 @@ mod tests {
         assert_eq!(h.len(), KEEP);
         remember(&mut h, "x".repeat(MOST + 1));
         assert_eq!(h[0], "39");
+    }
+
+    #[test]
+    fn what_is_cleared_soon_after_is_forgotten() {
+        let mut h = vec!["secret".to_owned(), "note".to_owned()];
+        let mut last = Some(("secret".to_owned(), Instant::now()));
+        forget(&mut h, &mut last);
+        assert_eq!(h, ["note"]);
+        forget(&mut h, &mut last);
+        assert_eq!(h, ["note"], "only what was copied last");
+        if let Some(long_ago) = Instant::now().checked_sub(CLEARED_WITHIN + Duration::from_secs(1)) {
+            forget(&mut h, &mut Some(("note".to_owned(), long_ago)));
+            assert_eq!(h, ["note"]);
+        }
     }
 
     #[test]

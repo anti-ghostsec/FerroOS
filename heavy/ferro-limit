@@ -5,7 +5,7 @@
 #   ferro-limit priority lowest|low|normal|high|highest PID...
 #   ferro-limit cpu PERCENT|none PID...     of the whole computer, together
 #   ferro-limit keep memory MB|none PID...  just for them, what they have included
-#   ferro-limit keep cores N|none PID...    just for them; they may use others too
+#   ferro-limit keep cores N|none PID...    whole ones, just for them (and others too)
 #   ferro-limit unfreeze PID...             the first is the program itself
 #   ferro-limit cores LIST|all LIST|all     programs', and the desktop's, kept
 #   ferro-limit load PERCENT|none           of the programs' cores, kept
@@ -97,17 +97,28 @@ expand() { echo "$1" | tr , '\n' | awk -F- 'NF { for (i = $1 + 0; i <= $NF + 0 &
 has() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 without() { for c in $1; do has "$2" "$c" || printf '%s ' "$c"; done; }
 total_of() { cat "$KEEP"/*.scope 2>/dev/null | awk -v f="$1" '{ n += $f } END { printf "%.0f", n }'; }
-# N of the cores in FREE, from the last, both threads of one before the next.
+# The numbers of the real core that CPU C is (one of) the threads of.
+threads() { expand "$(cat "/sys/devices/system/cpu/cpu$1/topology/thread_siblings_list" 2>/dev/null || echo "$1")"; }
+# How many real cores a list is on.
+real() {
+    seen=" " count=0
+    for c in $1; do
+        has "$seen" "$c" && continue
+        seen="$seen$(threads "$c")"
+        count=$((count + 1))
+    done
+    echo $count
+}
+# N of the real cores in FREE, whole, from the last.
 pick() {
     n=$1
     for c in $(echo "$2" | tr ' ' '\n' | sort -rn); do
-        for s in $(expand "$(cat "/sys/devices/system/cpu/cpu$c/topology/thread_siblings_list")"); do
-            [ "$n" -gt 0 ] || return 0
-            if has "$2" "$s" && ! has "$picked" "$s"; then
-                picked="$picked $s"
-                n=$((n - 1))
-            fi
+        [ "$n" -gt 0 ] || return 0
+        has "$picked" "$c" && continue
+        for s in $(threads "$c"); do
+            has "$2" "$s" && picked="$picked $s"
         done
+        n=$((n - 1))
     done
 }
 
@@ -118,13 +129,13 @@ share_out() {
     left=0 taken=
     base=$(programs_cores)
     desk=$(desktop_cores)
-    half=$(($(echo "$base" | wc -w) / 2))
+    half=$(($(real "$base") / 2))
     for f in "$KEEP"/*.scope; do
         [ -f "$f" ] || continue
         read -r _ l n <"$f"
         left=$((left + l))
         # Half of the cores at least stay everyone's.
-        room=$((half - $(echo "$taken" | wc -w)))
+        room=$((half - $(real "$taken")))
         [ "$n" -le $room ] || n=$room
         picked=
         pick "$n" "$(without "$base" "$taken")"
@@ -322,7 +333,7 @@ case "$what" in
         mb=$old_mb left=$old_left cores=$old_cores
         if [ "$of" = cores ]; then
             cores=$amount
-            most=$(programs_cores | wc -w)
+            most=$(real "$(programs_cores)")
             if [ $(($(total_of 3) - old_cores + cores)) -gt $((most / 2)) ]; then
                 say "half of the cores at least stay everyone's"
                 exit 1

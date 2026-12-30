@@ -1,0 +1,16 @@
+[Unit]
+Description=FerroOS Heavy's VPN watcher: the next config when the server stops answering
+After=ferro-vpn.service network.target
+# Always started again, however often it ends.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/local/sbin/ferro-vpn watch
+Restart=always
+RestartSec=2
+Slice=ferroguard.slice
+Nice=-15
+OOMScoreAdjust=-900
+
+[Install]
+WantedBy=multi-user.target

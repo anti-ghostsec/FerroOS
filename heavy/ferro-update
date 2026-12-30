@@ -595,6 +595,29 @@ if [ -x /usr/local/sbin/ferro-usbkill ] && [ -f "$W" ] && ! cmp -s "$W" /usr/lib
     install -D -m 755 "$W" /usr/lib/systemd/system-shutdown/ferro-wipe-keys &&
         echo "Switching off (or the lid closed) now wipes the disk's key from memory first."
 fi
+# The guards (USB Kill, the VPN's watcher) in a share of their own, so
+# neither a busy computer nor full memory holds them up.
+if [ -f /usr/local/lib/ferro-heavy/ferroguard.slice ] && ! cmp -s /usr/local/lib/ferro-heavy/ferroguard.slice /etc/systemd/system/ferroguard.slice; then
+    install -m 644 /usr/local/lib/ferro-heavy/ferroguard.slice /etc/systemd/system/ferroguard.slice &&
+        echo "USB Kill and the VPN's watcher come first, however busy the computer is."
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+# The firewall made anew no longer clears the VPN's kill switch and Tor's
+# rules for a moment: only its own table is replaced. (Not where someone has
+# added tables of their own to it: those would then be added twice.)
+N=/etc/nftables.conf
+K=/etc/systemd/system/nftables.service.d/59-ferro-keep.conf
+if grep -qx 'flush ruleset' $N 2>/dev/null && [ "$(grep -c '^[[:space:]]*table[[:space:]]' $N)" = 1 ] && grep -qx 'table inet filter {' $N; then
+    sed 's/^flush ruleset$/table inet filter\ndelete table inet filter/' $N >$N.ferro-new
+    if nft -c -f $N.ferro-new 2>/dev/null; then
+        cat $N.ferro-new >$N && echo "The firewall leaves the VPN's kill switch in place when it reloads."
+    fi
+    rm -f $N.ferro-new
+fi
+if [ -f /usr/local/lib/ferro-heavy/ferro-firewall-keep.conf ] && ! grep -qx 'flush ruleset' $N 2>/dev/null && ! cmp -s /usr/local/lib/ferro-heavy/ferro-firewall-keep.conf $K; then
+    install -D -m 644 /usr/local/lib/ferro-heavy/ferro-firewall-keep.conf $K
+    systemctl daemon-reload >/dev/null 2>&1 || true
+fi
 # USB Kill's service (Settings > USB Kill): put in place and started, or
 # restarted so it runs the new ferro-usbkill. With its rules off (as they
 # are until someone turns it on) it only waits.
@@ -708,19 +731,7 @@ fi
 # it runs the new ferro-vpn; it changes nothing while the server answers.)
 if [ -x /usr/local/sbin/ferro-vpn ]; then
     W=/etc/systemd/system/ferro-vpn-watch.service
-    cat >"$W.new" <<'EOF'
-[Unit]
-Description=FerroOS Heavy's VPN watcher: the next config when the server stops answering
-After=ferro-vpn.service network.target
-
-[Service]
-ExecStart=/usr/local/sbin/ferro-vpn watch
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
+    cp /usr/local/lib/ferro-heavy/ferro-vpn-watch.service "$W.new"
     if ! cmp -s "$W.new" "$W"; then
         mv -f "$W.new" "$W" && chmod 644 "$W"
         systemctl daemon-reload 2>/dev/null

@@ -25,7 +25,10 @@
 # the tunnel is back or the VPN is switched off. Its rules go in before
 # the tunnel comes up, and at startup before the network does. Only for a
 # config that sends everything through the tunnel (AllowedIPs 0.0.0.0/0):
-# one that sends only some networks there would have the rest blocked.
+# one that sends only some networks there would have the rest blocked. While
+# it guards the tunnel, such a config isn't switched to, by the watcher or
+# by hand: that would take it away. If its rules can't be put in at startup,
+# the network is kept off instead.
 #
 # Lookups (DNS): while the kill switch guards the tunnel, only the VPN's
 # own DNS servers (the config's DNS line) are asked, inside the tunnel:
@@ -84,6 +87,9 @@ esac
 # (the kill switch blocks the lookup).
 REMEMBER=/var/lib/ferro/vpn-on
 KS_OFF=/var/lib/ferro/vpn-killswitch-off
+# There while the kill switch guards the VPN that's on: at startup and after
+# the firewall reloads it goes back in, whatever became of the configs.
+GUARDED=/var/lib/ferro/vpn-guarded
 # The list of configs ("NN-name.conf"), the one in use (its ID), and each
 # one's servers as last looked up (with the kill switch on and the tunnel
 # down, names can't be looked up).
@@ -96,11 +102,12 @@ ADDR='^[0-9a-fA-F:.]+ [0-9]+$'
 # started by this one already has it.
 mkdir -p -m 755 "$RUN" /var/lib/ferro
 case "$ACTION" in
-status | list) ;;
+# (reapply waits for nobody: until it's done, nothing guards the tunnel.)
+status | list | reapply) ;;
 *)
     if [ -z "${FERRO_VPN_LOCKED:-}" ] && [ "$ACTION" != watch ] && command -v flock >/dev/null 2>&1; then
         exec 9>"$RUN/vpn.lock"
-        flock 9
+        flock -w 120 9 || { echo "ferro-vpn: another change is still being made: try again" >&2; exit 1; }
         export FERRO_VPN_LOCKED=1
     fi
     ;;
@@ -326,6 +333,41 @@ killswitch_active() {
     nft list table inet ferro_vpn >/dev/null 2>&1
 }
 
+# Whether the kill switch is to be in force now.
+guarded() {
+    [ -f "$REMEMBER" ] && killswitch_wanted || return 1
+    [ -f "$GUARDED" ] || { [ -f "$WG_CONF" ] && full_tunnel "$WG_CONF"; }
+}
+
+# Puts it in, whatever it takes: with the servers; without them (nothing
+# gets out at all then, which is better than everything getting out around
+# the tunnel); and if the rules can't be put in, no network.
+NETWORK_HELD=$RUN/vpn-network-held
+guard() {
+    s=$(grep -E "$ADDR" "$REMEMBER" 2>/dev/null)
+    for wait in 0 1 1; do
+        sleep $wait
+        if killswitch_on "$s" 2>/dev/null || killswitch_on "" 2>/dev/null; then
+            release_network
+            return 0
+        fi
+    done
+    : >"$NETWORK_HELD"
+    timeout 30 systemctl mask --runtime --now NetworkManager >/dev/null 2>&1
+    set_status "blocked" "The kill switch couldn't be set up, so the network is kept off. Switch the VPN off to go online without it." ""
+    echo "ferro-vpn: couldn't load the kill switch rules (nft): the network is kept off" >&2
+    return 1
+}
+release_network() {
+    [ -e "$NETWORK_HELD" ] || return 0
+    rm -f "$NETWORK_HELD"
+    systemctl unmask --runtime NetworkManager >/dev/null 2>&1
+    systemctl start --no-block NetworkManager >/dev/null 2>&1
+}
+
+# Whether config ID can be switched to with the kill switch staying on.
+keeps_guard() { ! guarded || full_tunnel "$LIST/$1.conf"; }
+
 # The configs on the list, by ID, in order. A config from before there
 # was a list (/etc/ferro/vpn.conf) becomes its first.
 ids() {
@@ -355,6 +397,17 @@ next_id() {
     n=$(printf '%s\n' "$all" | grep -A1 -xF "$1" | sed -n 2p)
     [ -n "$n" ] || n=$(printf '%s\n' "$all" | head -n1)
     echo "$n"
+}
+
+# The next one that can be switched to; ID itself if there's no other.
+next_usable() {
+    n=$1
+    for _ in $(ids); do
+        n=$(next_id "$n")
+        [ "$n" != "$1" ] || break
+        keeps_guard "$n" && { echo "$n"; return; }
+    done
+    echo "$1"
 }
 
 name_of() { echo "${1#[0-9][0-9]-}"; }
@@ -422,6 +475,13 @@ case "$ACTION" in
         [ -n "$SERVERS" ] || SERVERS=$(grep -E "$ADDR" "$REMEMBER" 2>/dev/null)
         pin_endpoints "$NEW" "$SERVERS"
         KS=""
+        if guarded && ! full_tunnel "$NEW"; then
+            rm -f "$NEW"
+            killswitch_active || guard
+            set_status "blocked" "This config sends only some networks through the VPN, so the kill switch can't guard it. Choose another, or switch the VPN off first." ""
+            echo "ferro-vpn: $(name_of "$ID") sends only some networks through the VPN: switch the VPN off first to use it (the kill switch can't guard it)" >&2
+            exit 1
+        fi
         if killswitch_wanted && full_tunnel "$NEW"; then
             if [ -z "$SERVERS" ]; then
                 rm -f "$NEW"
@@ -433,6 +493,8 @@ case "$ACTION" in
             # around it meanwhile.
             if killswitch_on "$(all_servers "$SERVERS")"; then
                 KS=" Kill switch on."
+                : >"$GUARDED"
+                release_network
             else
                 rm -f "$NEW"
                 set_status "error" "The kill switch couldn't be set up, so the VPN wasn't started." ""
@@ -447,7 +509,7 @@ case "$ACTION" in
         # Bring down if already up (with the config it came up with).
         wg-quick down "$WG_CONF" 2>/dev/null || ip link delete dev "$WG_IFACE" 2>/dev/null || true
         mv -f "$NEW" "$WG_CONF"
-        [ -n "$KS" ] || killswitch_off
+        [ -n "$KS" ] || { rm -f "$GUARDED"; killswitch_off; }
 
         if OUT=$(wg-quick up "$WG_CONF" 2>&1); then
             DNSNOTE=""
@@ -502,9 +564,10 @@ case "$ACTION" in
         ;;
 
     off)
-        rm -f "$REMEMBER"
+        rm -f "$REMEMBER" "$GUARDED"
         wg-quick down "$WG_CONF" 2>/dev/null || ip link delete dev "$WG_IFACE" 2>/dev/null || true
         killswitch_off
+        release_network
         vpn_dns_off
         set_status "disconnected" "WireGuard is disconnected." ""
         echo "ferro-vpn: WireGuard disconnected"
@@ -545,6 +608,8 @@ case "$ACTION" in
         # Left on: the kill switch before the network comes up (this runs
         # before it), then the tunnel, which connects once there's a network.
         [ -f "$REMEMBER" ] || { set_status "disconnected" "WireGuard is disconnected." ""; exit 0; }
+        # First of all, and whatever became of the config.
+        ! guarded || guard || exit 1
         SERVERS=$(grep -E "$ADDR" "$REMEMBER")
         ID=$(using_id)
         # Its own servers for its endpoints (each config's port may be the same).
@@ -562,25 +627,27 @@ case "$ACTION" in
             pin_endpoints "/etc/wireguard/.$WG_IFACE.new" "$OWN"
             mv -f "/etc/wireguard/.$WG_IFACE.new" "$WG_CONF"
         fi
-        if killswitch_wanted && [ -f "$WG_CONF" ] && full_tunnel "$WG_CONF"; then
-            # Without the server's address, nothing gets out at all: better
-            # than everything getting out around the tunnel.
-            killswitch_on "$SERVERS" || killswitch_on ""
-        fi
+        # (One from before that note, whose config was only now made again.)
+        if guarded && ! killswitch_active; then guard || exit 1; fi
         if [ -f "$WG_CONF" ] && command -v wg-quick >/dev/null 2>&1 && wg-quick up "$WG_CONF" >/dev/null 2>&1; then
             killswitch_active && vpn_dns_on
             set_status "connecting" "Connecting to the VPN..." "$WG_IFACE"
         else
-            set_status "error" "The VPN couldn't be started again after the restart." ""
+            if killswitch_active; then
+                set_status "blocked" "The VPN couldn't be started again after the restart. The internet is blocked until it works or is switched off (kill switch)." ""
+            else
+                set_status "error" "The VPN couldn't be started again after the restart." ""
+            fi
         fi
         exit 0
         ;;
 
     reapply)
         # The firewall service was (re)started, which clears every rule.
-        if [ -f "$REMEMBER" ] && killswitch_wanted && [ -f "$WG_CONF" ] && full_tunnel "$WG_CONF"; then
-            killswitch_on "$(grep -E '^[0-9a-fA-F:.]+ [0-9]+$' "$REMEMBER")"
-        fi
+        guarded || exit 0
+        guard
+        # (Switched off meanwhile: it isn't left behind.)
+        guarded || { killswitch_off; release_network; }
         exit 0
         ;;
 
@@ -588,7 +655,9 @@ case "$ACTION" in
         mkdir -p -m 755 "${KS_OFF%/*}"
         if [ "$SWITCH" = off ]; then
             : >"$KS_OFF"
+            rm -f "$GUARDED"
             killswitch_off
+            release_network
             vpn_dns_off
             echo "ferro-vpn: kill switch off: if the VPN drops, traffic goes out directly."
         else
@@ -596,6 +665,7 @@ case "$ACTION" in
             echo "ferro-vpn: kill switch on (from the next time the VPN is switched on)."
             if [ -f "$REMEMBER" ] && [ -f "$WG_CONF" ] && full_tunnel "$WG_CONF"; then
                 if killswitch_on "$(grep -E '^[0-9a-fA-F:.]+ [0-9]+$' "$REMEMBER")"; then
+                    : >"$GUARDED"
                     echo "ferro-vpn: and on now."
                     ip link show dev "$WG_IFACE" >/dev/null 2>&1 && vpn_dns_on
                 fi
@@ -652,7 +722,7 @@ case "$ACTION" in
             if [ "$state" = connected ]; then
                 all_servers "$(servers "$WG_CONF")" >"$REMEMBER"
                 killswitch_active && killswitch_on "$(cat "$REMEMBER")"
-            else
+            elif keeps_guard "$ID"; then
                 set_using "$ID"
                 "$0" on >/dev/null 2>&1 || true
             fi
@@ -670,6 +740,10 @@ case "$ACTION" in
 
     use)
         [ -f "$LIST/$SWITCH.conf" ] || { echo "ferro-vpn: no config $SWITCH on the list" >&2; exit 1; }
+        if ! keeps_guard "$SWITCH"; then
+            echo "ferro-vpn: $(name_of "$SWITCH") sends only some networks through the VPN, so the kill switch can't guard it: switch the VPN off first to use it" >&2
+            exit 1
+        fi
         set_using "$SWITCH"
         echo "ferro-vpn: using $(name_of "$SWITCH")"
         if [ -f "$REMEMBER" ]; then exec "$0" on; fi
@@ -681,7 +755,8 @@ case "$ACTION" in
     remove)
         [ -f "$LIST/$SWITCH.conf" ] || { echo "ferro-vpn: no config $SWITCH on the list" >&2; exit 1; }
         WAS=$(using_id)
-        NEXT=$(next_id "$SWITCH")
+        NEXT=$(next_usable "$SWITCH")
+        [ "$NEXT" != "$SWITCH" ] || NEXT=$(next_id "$SWITCH")
         rm -f "$LIST/$SWITCH.conf" "$CACHE/$SWITCH"
         echo "ferro-vpn: removed $(name_of "$SWITCH")"
         if ! ls "$LIST"/[0-9][0-9]-*.conf >/dev/null 2>&1; then
@@ -731,7 +806,9 @@ case "$ACTION" in
         # answers ADDRESS: whether it answers a ping or a DNS question (the
         # root's servers: nothing of yours; a DNS server may ignore pings),
         # within 10 seconds.
+        # (A ping alone first: usually that's all it takes.)
         answers() {
+            ping -c 1 -W 2 "$1" >/dev/null 2>&1 && return 0
             ping -c 1 -W 10 "$1" >/dev/null 2>&1 &
             p=$!
             python3 -I -c '
@@ -761,6 +838,11 @@ sys.exit(1)
         while :; do
             sleep "$EVERY"
             if [ ! -f "$REMEMBER" ]; then fails=0; continue; fi
+            # Something cleared the firewall's rules: the kill switch back.
+            if guarded && ! killswitch_active; then
+                echo "ferro-vpn: the kill switch was gone: put back" >&2
+                "$0" reapply
+            fi
             # No network at all: no server could answer; nothing to switch.
             if [ -z "$(ip route show default 2>/dev/null | grep -v "dev $WG_IFACE")" ] &&
                 [ -z "$(ip -6 route show default 2>/dev/null | grep -v "dev $WG_IFACE")" ]; then
@@ -784,15 +866,15 @@ sys.exit(1)
             hs_last=0
             [ -f "$REMEMBER" ] || continue
             WAS=$(using_id)
-            NEXT=$(next_id "$WAS")
+            NEXT=$(next_usable "$WAS")
             [ -n "$NEXT" ] || continue
             if [ "$NEXT" != "$WAS" ]; then
                 echo "ferro-vpn: no answer from $(name_of "$WAS"): switching to $(name_of "$NEXT")" >&2
-                FERRO_VPN_NOTE="$(name_of "$WAS") stopped answering: switched to $(name_of "$NEXT"). " "$0" use "$NEXT" >/dev/null 2>&1
+                FERRO_VPN_NOTE="$(name_of "$WAS") stopped answering: switched to $(name_of "$NEXT"). " timeout -k 5 120 "$0" use "$NEXT" >/dev/null 2>&1
             else
                 # Only one: started again (its server's name looked up again).
                 echo "ferro-vpn: no answer from $(name_of "$WAS"): starting it again" >&2
-                "$0" on >/dev/null 2>&1
+                timeout -k 5 120 "$0" on >/dev/null 2>&1
             fi
         done
         ;;

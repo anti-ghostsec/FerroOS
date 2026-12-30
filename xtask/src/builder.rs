@@ -508,6 +508,9 @@ pub fn heavy_iso() {
         ("in/heavy/ferro-shared-gate".to_owned(), read("ferro-shared-gate").into_bytes()),
         ("in/heavy/ferro-vm-vpn-killswitch".to_owned(), read("ferro-vm-vpn-killswitch").into_bytes()),
         ("in/heavy/ferro-endtask".to_owned(), read("ferro-endtask").into_bytes()),
+        ("in/heavy/ferroguard.slice".to_owned(), read("ferroguard.slice").into_bytes()),
+        ("in/heavy/ferro-vpn-watch.service".to_owned(), read("ferro-vpn-watch.service").into_bytes()),
+        ("in/heavy/ferro-firewall-keep.conf".to_owned(), read("ferro-firewall-keep.conf").into_bytes()),
         ("in/heavy/ferro-limit".to_owned(), read("ferro-limit").into_bytes()),
         ("in/heavy/ferro-tmp-clean".to_owned(), read("ferro-tmp-clean").into_bytes()),
         ("in/heavy/ferro-tmp-clean.service".to_owned(), read("ferro-tmp-clean.service").into_bytes()),
@@ -794,7 +797,7 @@ pub fn wm_test() {
 /// VM (each in a network namespace of its own): when the one in use stops
 /// answering, its watcher must switch to the other. Prints PASS/FAIL lines.
 pub fn vpn_test() {
-    script_test("vpn", "tools/heavy/vpn-test.sh", &["heavy/ferro-vpn"]);
+    script_test("vpn", "tools/heavy/vpn-test.sh", &["heavy/ferro-vpn", "heavy/harden.sh", "heavy/ferro-update"]);
 }
 
 /// `cargo xtask switch-test`: the microphone, camera and network switches
@@ -863,7 +866,8 @@ pub fn memory_test() {
             extra.push((format!("in/old/{name}"), fs::read(Path::new(&old).join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))));
         }
     }
-    for name in ["ferro-reserve", "ferrodesktop.slice"] {
+    extra.push(("in/ferro-usbkill".to_owned(), fs::read(crate::build_static("ferro-usbkill")).expect("read ferro-usbkill")));
+    for name in ["ferro-reserve", "ferrodesktop.slice", "ferroguard.slice"] {
         extra.push((format!("in/heavy/{name}"), fs::read(crate::root().join("heavy").join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))));
     }
     let inst = debian::installer(&cache);
@@ -891,6 +895,9 @@ pub fn limit_test() {
         "heavy/ferro-reserve",
         "heavy/ferrodesktop.slice",
         "heavy/ferro-logon-share.conf",
+        "heavy/ferroguard.slice",
+        "heavy/ferro-usbkill.service",
+        "heavy/ferro-vpn-watch.service",
     ];
     script_test("limit", "tools/heavy/limit-test.sh", &files);
 }

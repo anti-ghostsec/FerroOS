@@ -15,11 +15,13 @@ mkdir -p $C
 tar -C / --one-file-system --exclude=./srv --exclude=./in --exclude=./builder --exclude=./var/cache/apt -cf - . | tar -C $C -xf - || fail "copy"
 install -D -m 755 -t $C/usr/local/sbin /in/heavy/ferro-limit /in/heavy/ferro-tmp-clean
 install -D -m 755 -t $C/usr/local/lib/ferro-heavy /in/heavy/ferro-reserve
-install -m 644 -t $C/etc/systemd/system /in/heavy/ferrodesktop.slice /in/heavy/ferro-tmp-clean.service /in/heavy/ferro-tmp-clean.timer
+install -m 644 -t $C/etc/systemd/system /in/heavy/ferrodesktop.slice /in/heavy/ferroguard.slice /in/heavy/ferro-usbkill.service /in/heavy/ferro-vpn-watch.service /in/heavy/ferro-tmp-clean.service /in/heavy/ferro-tmp-clean.timer
+# The guards, standing in for themselves.
+for g in ferro-usbkill ferro-vpn; do printf '#!/bin/sh\nexec sleep infinity\n' >$C/usr/local/sbin/$g; chmod 755 $C/usr/local/sbin/$g; done
 # The logon's own service, with the drop-in, standing in for the desktop.
 printf '[Service]\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n' >$C/etc/systemd/system/ferro-logon.service
 install -D -m 644 /in/heavy/ferro-logon-share.conf $C/etc/systemd/system/ferro-logon.service.d/60-ferro-share.conf
-chroot $C systemctl enable ferro-logon.service ferro-tmp-clean.timer >/dev/null 2>&1 || fail "enable"
+chroot $C systemctl enable ferro-logon.service ferro-usbkill.service ferro-vpn-watch.service ferro-tmp-clean.timer >/dev/null 2>&1 || fail "enable"
 cat >$C/etc/systemd/system/the-test.service <<'U'
 [Unit]
 After=ferro-logon.service dbus.service
@@ -98,6 +100,13 @@ as cores all all; check "all again, and nothing kept" "$(cat $G/user.slice/cpuse
 echo "== load for all"
 as cores 0 all; as load 50; v=$(load $a); echo "   uses $v% of the one core, wanted about 50%"
 check "held to it" "$([ $v -ge 42 ] && [ $v -le 56 ] && echo yes)" yes
+for g in ferro-usbkill ferro-vpn-watch; do
+    p=$(systemctl show -p MainPID --value $g)
+    check "$g: outside the limits, and first" "$(sed 's/^0:://' /proc/$p/cgroup) $(mask $p) $(cat $G/ferroguard.slice/cpu.max | cut -d' ' -f1) $(cat $G/ferroguard.slice/cpu.weight) $(cat $G/ferroguard.slice/memory.min)" "/ferroguard.slice/$g.service 0-$((n - 1)) max 10000 50331648"
+done
+check "never picked when memory runs out" "$(cat /proc/$(systemctl show -p MainPID --value ferro-usbkill)/oom_score_adj)" -1000
+for _ in 1 2 3 4 5 6 7 8; do systemctl kill -s KILL ferro-usbkill; sleep 1.3; done
+check "always started again" "$(systemctl is-active ferro-usbkill)" active
 as load none; as cores all all; check "no limit again" "$(cut -d' ' -f1 $G/user.slice/cpu.max) $(ls /var/lib/ferro/load 2>/dev/null)" "max "
 
 echo "== top speed"

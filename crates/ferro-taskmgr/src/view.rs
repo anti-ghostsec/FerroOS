@@ -85,9 +85,8 @@ pub struct State {
     pub tree_view: bool,
     /// What's set for the selected program (read while Limits shows).
     pub limits: Option<Limits>,
-    /// How many cores the computer has, and where the second halves start.
-    pub cores: usize,
-    pub second_half: Option<usize>,
+    /// Whether each core does two things at a time (see limits::Cores).
+    pub two_each: bool,
     /// What's set for the whole computer.
     pub computer: Computer,
     /// The cores ticked for programs and the desktop, before Apply.
@@ -177,8 +176,7 @@ impl Default for State {
             context_menu: None,
             tree_view: true,
             limits: None,
-            cores: 1,
-            second_half: None,
+            two_each: false,
             computer: Computer::default(),
             chosen: None,
         }
@@ -864,8 +862,8 @@ fn draw_computer(s: &mut Surface, st: &State, p: Rect) {
     s.group_box(cores, "Which cores (kept after a restart)");
     s.text(cores.x + 8, cores.y + 22, "Programs", BLACK);
     s.text(cores.x + 8, cores.y + 112, "Desktop", BLACK);
-    if let Some(half) = st.second_half {
-        s.text(cores.x + 8, cores.bottom() - 21, &format!("0 and {half} are two halves of one core.",), BLACK);
+    if st.two_each {
+        s.text(cores.x + 8, cores.bottom() - 21, "Real cores, each with both its threads.", BLACK);
     }
     s.group_box(rest, "How much (kept after a restart)");
     s.text(rest.x + 8, rest.y + 21, "Max load", BLACK);
@@ -1102,7 +1100,7 @@ mod tests {
     #[test]
     fn limits_of_the_whole_computer() {
         let mut st = state();
-        (st.tab, st.cores) = (3, 8);
+        st.tab = 3;
         st.computer = Computer { programs: vec![true; 8], desktop: vec![true; 8], load: None, speed: None };
         // The nth button called that: programs' cores come first.
         let press = |st: &State, label: &str, nth: usize| {
@@ -1134,7 +1132,7 @@ mod tests {
     #[test]
     fn limits_of_the_chosen_program() {
         let mut st = state();
-        (st.tab, st.cores) = (2, 16);
+        st.tab = 2;
         st.computer = Computer { programs: vec![true; 16], desktop: vec![true; 16], load: None, speed: None };
         let press = |st: &State, label: &str| {
             let l = limit_buttons(layout(W, H, st).panel.inset(10), st);

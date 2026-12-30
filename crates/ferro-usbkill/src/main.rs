@@ -396,11 +396,23 @@ extern "C" fn on_stop(_: libc::c_int) {
 /// Whether the computer is shutting down (then the service is stopped as
 /// everything is, and that's no reason to set it off).
 fn shutting_down() -> bool {
-    Command::new("systemctl")
-        .arg("is-system-running")
-        .stderr(Stdio::null())
-        .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping")
+    let Ok(mut child) = Command::new("systemctl").arg("is-system-running").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    else {
+        return false;
+    };
+    // Not waited for longer than this: a computer that hangs mustn't hold
+    // this up.
+    let end = Instant::now() + Duration::from_secs(5);
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= end {
+            let _ = child.kill();
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut said = String::new();
+    let _ = child.stdout.take().map(|mut o| std::io::Read::read_to_string(&mut o, &mut said));
+    said.trim() == "stopping"
 }
 
 fn watch() -> i32 {
@@ -412,6 +424,8 @@ fn watch() -> i32 {
     let _ = std::fs::write("/proc/self/oom_score_adj", "-1000");
     // What it does at the end must not need the disk, paused by then.
     panic::lock_in_memory();
+    // And when everything else is busy, it still looks in time.
+    panic::go_first();
     // The panic key, from under the display (see panic.rs): always, USB
     // Kill on or off, as the desktop's own.
     panic::watch_keys(|| {

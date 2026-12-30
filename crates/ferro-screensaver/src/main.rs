@@ -142,6 +142,8 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
     let keys = if locking { ferro_ui::Keymap::load(&conn).ok() } else { None };
 
     let mut initial_pos: Option<(i32, i32)> = None;
+    // Nothing moves on a blank screen: it's painted when it has to be.
+    let mut painted = false;
 
     loop {
         // Poll for input events
@@ -149,6 +151,7 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
             match event {
                 // Asked to close: only when not locking the screen.
                 Event::ClientMessage(_) if !locking => return Ok(()),
+                Event::Expose(_) => painted = false,
                 Event::VisibilityNotify(e) if locking && e.state != Visibility::UNOBSCURED => ferro_ui::raise(&conn, win)?,
                 ref e if preview.is_none() && ferro_ui::screen_resized(e, screen.root).is_some() => {
                     size = ferro_ui::screen_resized(e, screen.root).unwrap_or(size);
@@ -182,10 +185,17 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
         if size != (w, h) {
             (w, h) = size;
             conn.configure_window(win, &ConfigureWindowAux::new().x(0).y(0).width(w as u32).height(h as u32))?;
+            painted = false;
             surface = Surface::new(w as usize, h as usize);
             matrix_rain = MatrixRain::new(w);
             rain = rain.map(|_| Rain::new(w, h, seed));
         }
+
+        if mode == Mode::Blank && painted {
+            sleep(Duration::from_millis(50));
+            continue;
+        }
+        painted = true;
 
         // Render frame
         match mode {

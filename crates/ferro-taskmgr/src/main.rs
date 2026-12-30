@@ -224,10 +224,10 @@ impl Window {
     /// What's set now, for the Limits tab.
     fn read_limits(&mut self) {
         if self.state.tab >= 2 {
-            self.state.cores = limits::core_count();
-            self.state.second_half = limits::second_half();
-            self.state.computer = limits::computer(self.state.cores);
-            self.state.limits = self.state.selected.and_then(|pid| limits::of(pid, self.state.cores));
+            let cores = limits::real_cores();
+            self.state.two_each = cores.iter().any(|c| c.len() > 1);
+            self.state.computer = limits::computer(&cores);
+            self.state.limits = self.state.selected.and_then(|pid| limits::of(pid, &cores));
         }
     }
 

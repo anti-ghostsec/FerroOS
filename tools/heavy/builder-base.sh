@@ -366,6 +366,11 @@ install -D -m 644 /in/heavy/ferro-logon-share.conf $R/etc/systemd/system/ferro-l
 install -m 644 /in/heavy/ferro-drives.service $R/usr/local/lib/ferro-heavy/ || fail "ferro-drives.service"
 install -m 644 /in/heavy/ferro-usbkill.service $R/usr/local/lib/ferro-heavy/ || fail "ferro-usbkill.service"
 install -m 644 /in/heavy/ferro-usbkill.service $R/etc/systemd/system/ || fail "ferro-usbkill.service"
+# The guards' own share of the computer, and the firewall leaving the VPN's
+# and Tor's rules in place when it's reloaded or stopped.
+install -m 644 /in/heavy/ferroguard.slice /in/heavy/ferro-vpn-watch.service /in/heavy/ferro-firewall-keep.conf $R/usr/local/lib/ferro-heavy/ || fail "the guards' files"
+install -m 644 /in/heavy/ferroguard.slice $R/etc/systemd/system/ || fail "ferroguard.slice"
+install -D -m 644 /in/heavy/ferro-firewall-keep.conf $R/etc/systemd/system/nftables.service.d/59-ferro-keep.conf || fail "ferro-firewall-keep.conf"
 chroot $R systemctl enable ferro-usbkill.service >/dev/null 2>&1 || fail "enable ferro-usbkill"
 # The disks' keys out of memory at the very end of every shutdown (see the
 # script): kept with the others, and where systemd runs it.
@@ -439,19 +444,7 @@ WantedBy=multi-user.target
 EOF
 chroot $R systemctl enable ferro-vpn.service >/dev/null 2>&1 || fail "enable ferro-vpn"
 # Switching to the next VPN config when the one in use stops answering.
-cat >$R/etc/systemd/system/ferro-vpn-watch.service <<'EOF'
-[Unit]
-Description=FerroOS Heavy's VPN watcher: the next config when the server stops answering
-After=ferro-vpn.service network.target
-
-[Service]
-ExecStart=/usr/local/sbin/ferro-vpn watch
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-EOF
+install -m 644 /in/heavy/ferro-vpn-watch.service $R/etc/systemd/system/ || fail "ferro-vpn-watch.service"
 chroot $R systemctl enable ferro-vpn-watch.service >/dev/null 2>&1 || fail "enable ferro-vpn-watch"
 
 # Running from the installation medium: an account that needs no password

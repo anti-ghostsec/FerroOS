@@ -32,6 +32,20 @@ pub fn lock_in_memory() {
     unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) };
 }
 
+/// This thread before every ordinary program, however many are running
+/// (real-time, SCHED_RR): it looks for a moment and waits again, so it
+/// takes next to nothing from them. What it starts is ordinary.
+pub fn go_first() {
+    // The kernel's own struct sched_param is this one number. Asked of the
+    // kernel itself: musl's sched_setscheduler only ever says it can't.
+    let priority: libc::c_int = 50;
+    let how = libc::SCHED_RR | libc::SCHED_RESET_ON_FORK;
+    // SAFETY: the kernel reads one int, which outlives the call.
+    if unsafe { libc::syscall(libc::SYS_sched_setscheduler, 0, how, &raw const priority) } != 0 {
+        eprintln!("ferro-usbkill: no real-time priority: {}", std::io::Error::last_os_error());
+    }
+}
+
 /// The device-mapper's ioctl header (struct dm_ioctl, linux/dm-ioctl.h).
 const DM_SIZE: usize = 312;
 const DM_SUSPEND_FLAG: u32 = 1 << 1;
@@ -102,6 +116,7 @@ pub fn wipe_disk_keys(within: Duration) -> usize {
     let Ok(control) = File::options().read(true).write(true).open("/dev/mapper/control") else { return 0 };
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().stack_size(64 << 10).spawn(move || {
+        go_first();
         for name in names {
             // Paused without waiting for the file system or for writes in
             // flight: they wait in memory, and the power is going anyway.
@@ -196,11 +211,17 @@ fn keyboards(open: &[Keyboard]) -> Vec<Keyboard> {
 /// Keyboards plugged in later are found within two seconds.
 pub fn watch_keys(panic: impl Fn() + Send + 'static) {
     let _ = std::thread::Builder::new().name("panic-key".into()).stack_size(128 << 10).spawn(move || {
+        go_first();
         let mut open: Vec<Keyboard> = Vec::new();
         let mut buf = [0u8; EVENT_SIZE * 64];
+        let mut looked: Option<Instant> = None;
         loop {
-            let found = keyboards(&open);
-            open.extend(found);
+            // Every two seconds, not at every key.
+            if looked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                let found = keyboards(&open);
+                open.extend(found);
+                looked = Some(Instant::now());
+            }
             let mut fds: Vec<libc::pollfd> = open.iter().map(|k| libc::pollfd { fd: k.file.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
             // SAFETY: fds is a valid array of fds.len() pollfds.
             let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, 2000) };

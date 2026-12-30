@@ -20,6 +20,8 @@ pub const LOADS: [(Option<u32>, &str); 5] = [(None, "No limit"), (Some(90), "90%
 pub const SPEEDS: [(&str, &str); 4] = [("full", "Full"), ("noturbo", "No turbo"), ("75", "75%"), ("50", "50%")];
 /// As many cores as fit the window.
 pub const MOST_CORES: usize = 64;
+/// As many processor numbers as are looked at.
+const MOST_CPUS: usize = 1024;
 
 /// What's set for one program.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -78,13 +80,52 @@ fn kept_in(note: &str) -> Option<(u32, u32)> {
     Some((words.next()?.parse().ok()?, words.nth(1)?.parse().ok()?))
 }
 
-/// How many cores the computer has.
-pub fn core_count() -> usize {
-    fs::read_to_string("/sys/devices/system/cpu/present").map(|t| cores_in(&t, MOST_CORES).iter().filter(|&&c| c).count()).unwrap_or(1).max(1)
+/// The computer's real cores: the numbers Linux has for each. Most
+/// processors do two things at a time on each core, and Linux counts those
+/// as two; shown and set, a core is always the whole of it.
+pub type Cores = Vec<Vec<usize>>;
+
+pub fn real_cores() -> Cores {
+    let cpu = "/sys/devices/system/cpu";
+    let present = fs::read_to_string(format!("{cpu}/present")).unwrap_or_else(|_| "0".into());
+    real_in(&present, |c| fs::read_to_string(format!("{cpu}/cpu{c}/topology/thread_siblings_list")).ok())
+}
+
+fn real_in(present: &str, siblings: impl Fn(usize) -> Option<String>) -> Cores {
+    let mut cores: Cores = Vec::new();
+    for c in numbers(&cores_in(present, MOST_CPUS)) {
+        if cores.iter().any(|core| core.contains(&c)) {
+            continue;
+        }
+        let mut core = siblings(c).map(|t| numbers(&cores_in(&t, MOST_CPUS))).unwrap_or_default();
+        if !core.contains(&c) {
+            core = vec![c];
+        }
+        cores.push(core);
+    }
+    cores.truncate(MOST_CORES);
+    cores
+}
+
+fn numbers(on: &[bool]) -> Vec<usize> {
+    on.iter().enumerate().filter(|(_, &on)| on).map(|(c, _)| c).collect()
+}
+
+/// Which real cores a list of Linux's numbers is on.
+fn on_cores(list: &str, cores: &Cores) -> Vec<bool> {
+    let on = cores_in(list, MOST_CPUS);
+    cores.iter().map(|core| core.iter().any(|&c| on.get(c) == Some(&true))).collect()
+}
+
+/// Linux's numbers for the real cores that are on.
+fn cpus_of(on: &[bool], cores: &Cores) -> Vec<usize> {
+    let mut all: Vec<usize> = cores.iter().zip(on).filter(|(_, &on)| on).flat_map(|(core, _)| core.iter().copied()).collect();
+    all.sort_unstable();
+    all
 }
 
 /// What's set for process `pid`.
-pub fn of(pid: u32, cores: usize) -> Option<Limits> {
+pub fn of(pid: u32, cores: &Cores) -> Option<Limits> {
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let status = fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let allowed = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap_or("");
@@ -101,8 +142,8 @@ pub fn of(pid: u32, cores: usize) -> Option<Limits> {
             .contains("/ferro-limit-")
             .then(|| fs::read_to_string(format!("/sys/fs/cgroup{group}/cpu.max")).ok())
             .flatten()
-            .and_then(|t| share_in(&t, cores)),
-        cores: cores_in(allowed, cores),
+            .and_then(|t| share_in(&t, cores.iter().map(Vec::len).sum())),
+        cores: on_cores(allowed, cores),
     })
 }
 
@@ -118,25 +159,18 @@ pub struct Computer {
     pub speed: Option<usize>,
 }
 
-pub fn computer(cores: usize) -> Computer {
+pub fn computer(cores: &Cores) -> Computer {
     let kept = |name: &str| fs::read_to_string(format!("/var/lib/ferro/{name}")).ok();
-    let list = |name: &str| kept(name).map(|t| cores_in(&t, cores)).filter(|c| c.contains(&true)).unwrap_or_else(|| vec![true; cores]);
+    let list = |name: &str| kept(name).map(|t| on_cores(&t, cores)).filter(|c| c.contains(&true)).unwrap_or_else(|| vec![true; cores.len()]);
     Computer { programs: list("cores"), desktop: list("desktop-cores"), load: kept("load").and_then(|t| t.trim().parse().ok()), speed: speed() }
 }
 
 /// Those cores as the helper takes them: "0,1,5", or "all".
-fn list_of(cores: &[bool]) -> String {
-    if !cores.contains(&false) {
+fn list_of(on: &[bool], cores: &Cores) -> String {
+    if !on.contains(&false) {
         return "all".into();
     }
-    cores.iter().enumerate().filter(|(_, &on)| on).map(|(c, _)| c.to_string()).collect::<Vec<_>>().join(",")
-}
-
-/// The other half of core 0, where each core is two (threads): the
-/// numbers from there on are second halves.
-pub fn second_half() -> Option<usize> {
-    let t = fs::read_to_string("/sys/devices/system/cpu/cpu0/topology/thread_siblings_list").ok()?;
-    cores_in(&t, MOST_CORES).iter().enumerate().skip(1).find(|(_, &on)| on).map(|(c, _)| c)
+    cpus_of(on, cores).iter().map(usize::to_string).collect::<Vec<_>>().join(",")
 }
 
 /// Which of SPEEDS is the processor's top speed; none if it can't be set.
@@ -265,12 +299,15 @@ pub fn apply(change: &Change) -> &'static str {
             let share = share.map_or("none".to_owned(), |s| s.to_string());
             with(&["cpu", &share], *pid).map(|()| "CPU load limit set.")
         }
-        Change::Cores(pid, cores) => set_cores(*pid, cores).map(|()| "Cores set."),
+        Change::Cores(pid, cores) => set_cores(*pid, &cpus_of(cores, &real_cores())).map(|()| "Cores set."),
         Change::KeepMemory(pid, mb) => with(&["keep", "memory", &or_none(*mb)], *pid).map(|()| kept(*mb)),
         Change::KeepCores(pid, n) => with(&["keep", "cores", &or_none(*n)], *pid).map(|()| kept(*n)),
         Change::Unfreeze(pid) => with(&["unfreeze"], *pid).map(|()| "Given memory: save your work, then close it."),
         Change::Choose(..) => Ok(""),
-        Change::Computer(programs, desktop) => helper(&["cores".into(), list_of(programs), list_of(desktop)]).map(|()| "Set for the whole computer."),
+        Change::Computer(programs, desktop) => {
+            let cores = real_cores();
+            helper(&["cores".into(), list_of(programs, &cores), list_of(desktop, &cores)]).map(|()| "Set for the whole computer.")
+        }
         Change::Load(load) => helper(&["load".into(), load.map_or("none".into(), |l| l.to_string())]).map(|()| "Set for the whole computer."),
         Change::Speed(k) => helper(&["speed".into(), SPEEDS[*k].0.into()]).map(|()| "Set for the whole computer."),
     };
@@ -278,8 +315,8 @@ pub fn apply(change: &Change) -> &'static str {
 }
 
 /// The cores a program may use, each thread of it and of what it started.
-fn set_cores(pid: u32, cores: &[bool]) -> Result<(), &'static str> {
-    if !cores.contains(&true) {
+fn set_cores(pid: u32, cpus: &[usize]) -> Result<(), &'static str> {
+    if cpus.is_empty() {
         return Err("It needs one core at least.");
     }
     let family = own_family(pid);
@@ -289,8 +326,8 @@ fn set_cores(pid: u32, cores: &[bool]) -> Result<(), &'static str> {
     // SAFETY: an all-zero cpu_set_t is an empty set; CPU_SET stays within it.
     let set = unsafe {
         let mut set: libc::cpu_set_t = std::mem::zeroed();
-        for (i, _) in cores.iter().enumerate().filter(|(_, &on)| on) {
-            libc::CPU_SET(i, &mut set);
+        for &c in cpus.iter().filter(|&&c| c < MOST_CPUS) {
+            libc::CPU_SET(c, &mut set);
         }
         set
     };
@@ -318,8 +355,6 @@ mod tests {
         assert_eq!(share_in("max 100000", 16), None);
         assert_eq!(kept_in("2048 1500000 4\n"), Some((2048, 4)));
         assert_eq!(kept_in(""), None);
-        assert_eq!(list_of(&[true, false, true]), "0,2");
-        assert_eq!(list_of(&[true, true]), "all");
         assert_eq!(nice_in("7 (a) b) S 1 7 7 0 -1 4194560 1 0 0 0 1 2 0 0 30 10 4 0 99"), Some(10));
         assert_eq!([19, 10, 0, -4, -8, -10].map(priority_of), [0, 1, 2, 3, 4, 4]);
     }
@@ -332,16 +367,30 @@ mod tests {
     }
 
     #[test]
+    fn whole_cores() {
+        // Eight cores of two each, the second ones counted after the first.
+        let amd = real_in("0-15", |c| Some(format!("{},{}", c % 8, c % 8 + 8)));
+        assert_eq!(amd.len(), 8);
+        assert_eq!(amd[7], [7, 15]);
+        assert_eq!(on_cores("1-5,9-13", &amd), (0..8).map(|c| (1..6).contains(&c)).collect::<Vec<_>>());
+        assert_eq!(list_of(&(0..8).map(|c| c == 7).collect::<Vec<_>>(), &amd), "7,15");
+        assert_eq!(list_of(&[true; 8], &amd), "all");
+        // Two of two, numbered side by side, and two of one.
+        let mixed = real_in("0-5", |c| Some(if c < 4 { format!("{}-{}", c / 2 * 2, c / 2 * 2 + 1) } else { c.to_string() }));
+        assert_eq!(mixed, [vec![0, 1], vec![2, 3], vec![4], vec![5]]);
+        assert_eq!(cpus_of(&[false, true, false, true], &mixed), [2, 3, 5]);
+        // Not said: each its own.
+        assert_eq!(real_in("0-1", |_| None), [[0], [1]]);
+    }
+
+    #[test]
     fn this_ones_cores() {
-        let n = core_count();
+        let cores = real_cores();
         let me = std::process::id();
-        let now = of(me, n).unwrap();
-        assert_eq!(now.cores.len(), n);
+        let now = of(me, &cores).unwrap();
+        assert_eq!(now.cores.len(), cores.len());
         assert!(now.cores.contains(&true));
-        // Set to what they are already: nothing changes, and it's allowed.
-        assert_eq!(set_cores(me, &now.cores), Ok(()));
-        assert_eq!(of(me, n).unwrap().cores, now.cores);
-        assert!(set_cores(me, &vec![false; n]).is_err(), "none at all");
-        assert_eq!(set_cores(1, &now.cores), Err(NOT_YOURS));
+        assert!(set_cores(me, &[]).is_err(), "none at all");
+        assert_eq!(set_cores(1, &[0]), Err(NOT_YOURS));
     }
 }

@@ -5009,9 +5009,23 @@ impl Wm {
                         .collect();
                     if !paths.is_empty() {
                         // mv: across drives too; -n: never over something there.
-                        let _ = std::process::Command::new("mv").arg("-n").arg("--").args(&paths).arg(&dir).status();
-                        let msg = ClientMessageEvent::new(32, client, self.atoms.ferro_refresh, [0; 5]);
-                        self.conn.send_event(false, client, EventMask::NO_EVENT, msg)?;
+                        // Beside the desktop, which mustn't stand still while
+                        // a big file is copied to another drive; the folder's
+                        // window is told once it's there.
+                        let refresh = self.atoms.ferro_refresh;
+                        std::thread::spawn(move || {
+                            let _ = std::process::Command::new("mv")
+                                .arg("-n")
+                                .arg("--")
+                                .args(&paths)
+                                .arg(&dir)
+                                .stdin(std::process::Stdio::null())
+                                .status();
+                            let Ok((conn, _)) = x11rb::connect(None) else { return };
+                            let msg = ClientMessageEvent::new(32, client, refresh, [0; 5]);
+                            // (Closed meanwhile: nobody to tell.)
+                            let _ = conn.send_event(false, client, EventMask::NO_EVENT, msg).map(|sent| sent.check());
+                        });
                     }
                     self.desktop.clear_selection();
                     self.desktop.refresh(self.screen_w, self.screen_h);
