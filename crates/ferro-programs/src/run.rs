@@ -427,7 +427,7 @@ pub(crate) mod tests {
             }
             "secret" => st.ask = Some(Ask::Text { prompt: "Choose a one-time password (you type it again after restarting):".into(), edit: TextEdit::new("hunter2"), secret: true }),
             "done" => st.result = Some((true, "Steam is installed. It's in the Start menu, under Programs > Games.".into())),
-            "fail" => st.result = Some((false, "It didn't finish. What went wrong is under Details.".into())),
+            "fail" => st.result = Some((false, "Secure Boot is off, and NVIDIA's driver can only load with it on. Turn on Secure Boot in the computer's firmware (BIOS) settings, then start this again. Nothing was changed; the free driver stays.".into())),
             _ => {}
         }
         st

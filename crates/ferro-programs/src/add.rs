@@ -5,6 +5,7 @@
 use crate::proto;
 use crate::win::{self, Win};
 use ferro_gfx::{color, ellipsize, icons, Bands, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
+use ferro_sys::gpu::{Gpu, Gpus};
 use ferro_ui::{button, default_button, Edit, Key, Res, TextEdit};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
@@ -127,7 +128,26 @@ fn row(i: usize) -> Rect {
     Rect::new(LIST.x + 3, LIST.y + 3 + i as i32 * ROW_H, LIST.w - 6, ROW_H)
 }
 
-fn draw(s: &mut Surface, chosen: usize, typing: Option<&TextEdit>, status: &str) {
+/// The line under a driver's name: whether it's the one for the cards here.
+/// None: what it always says.
+fn for_these(verb: &str, cards: &[Gpu]) -> Option<String> {
+    let nvidia = cards.iter().find(|g| g.name.starts_with("NVIDIA"));
+    match verb {
+        "nvidia" => match nvidia {
+            Some(g) if g.driver == "nvidia" => Some(format!("In use now, for your {}.", g.name)),
+            Some(g) => Some(format!("For your {}. With CUDA support.", g.name)),
+            None if !cards.is_empty() => Some("Not needed here: this computer has no NVIDIA card.".to_owned()),
+            None => None,
+        },
+        "drivers" => {
+            let g = cards.iter().find(|g| !g.name.starts_with("NVIDIA"))?;
+            Some(format!("For your {}: 3D, Vulkan and video decoding.", g.name))
+        }
+        _ => None,
+    }
+}
+
+fn draw(s: &mut Surface, cards: &[Gpu], chosen: usize, typing: Option<&TextEdit>, status: &str) {
     s.fill(Rect::new(0, 0, W, H), color::FACE);
     s.sprite(16, 12, icons::FOLDER, 2);
     s.text(60, 14, "Choose what to add to this computer, then Start. Everything", color::BLACK);
@@ -145,7 +165,8 @@ fn draw(s: &mut Surface, chosen: usize, typing: Option<&TextEdit>, status: &str)
         // The two lines together, in the middle of a taller row.
         s.kept(r, |s, k| {
             s.text_bold(LIST.x + 11, k.y + 5, item.name, ink);
-            s.text(LIST.x + 11, k.y + 7 + GLYPH_H + 3, &ellipsize(item.about, cols), sub);
+            let about = item.verb.and_then(|v| for_these(v, cards));
+            s.text(LIST.x + 11, k.y + 7 + GLYPH_H + 3, &ellipsize(about.as_deref().unwrap_or(item.about), cols), sub);
         });
     }
     if let Some(edit) = typing {
@@ -163,6 +184,9 @@ fn draw(s: &mut Surface, chosen: usize, typing: Option<&TextEdit>, status: &str)
 
 pub fn run() -> Res<()> {
     let w = Win::open("Add Programs", "ferro-programs", W, H)?;
+    let mut gpus = Gpus::find();
+    let cards = gpus.read();
+    gpus.rest();
     let (mut chosen, mut typing, mut status) = (0usize, None::<TextEdit>, String::new());
     let mut last_click: Option<(usize, Instant)> = None;
 
@@ -250,7 +274,7 @@ pub fn run() -> Res<()> {
             _ => continue,
         }
         let mut s = w.fit.surface(ZONES, BANDS);
-        draw(&mut s, chosen, typing.as_ref(), &status);
+        draw(&mut s, &cards, chosen, typing.as_ref(), &status);
         w.show(&s)?;
     }
 }
@@ -259,9 +283,30 @@ pub fn run() -> Res<()> {
 pub(crate) mod tests {
     use super::*;
 
+    fn card(name: &str, driver: &str) -> Gpu {
+        Gpu { name: name.into(), driver: driver.into(), ..Gpu::default() }
+    }
+
+    fn here() -> [Gpu; 2] {
+        [card("NVIDIA GeForce GTX 1660", "nouveau"), card("AMD Raphael", "amdgpu")]
+    }
+
+    #[test]
+    fn says_which_driver_is_for_this_computer() {
+        let both = here();
+        assert_eq!(for_these("nvidia", &both).unwrap(), "For your NVIDIA GeForce GTX 1660. With CUDA support.");
+        assert_eq!(for_these("drivers", &both).unwrap(), "For your AMD Raphael: 3D, Vulkan and video decoding.");
+        assert_eq!(for_these("nvidia", &both[1..]).unwrap(), "Not needed here: this computer has no NVIDIA card.");
+        assert_eq!(for_these("drivers", &both[..1]), None);
+        assert_eq!(for_these("nvidia", &[card("NVIDIA A", "nvidia")]).unwrap(), "In use now, for your NVIDIA A.");
+        // A virtual machine's: nothing known, nothing claimed.
+        assert_eq!(for_these("nvidia", &[]), None);
+        assert_eq!(for_these("steam", &both), None);
+    }
+
     pub(crate) fn shot(typing: bool) -> Surface<'static> {
         let mut s = Surface::new(W as usize, H as usize);
-        draw(&mut s, 3, typing.then(|| TextEdit::new("vlc")).as_ref(), "Steam opened in a window of its own.");
+        draw(&mut s, &here(), 3, typing.then(|| TextEdit::new("vlc")).as_ref(), "Steam opened in a window of its own.");
         s
     }
 

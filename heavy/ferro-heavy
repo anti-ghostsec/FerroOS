@@ -139,6 +139,12 @@ secure_boot_on() {
     mokutil --sb-state 2>/dev/null | grep -q enabled
 }
 
+# Whether the kernel takes only drivers signed with a key it trusts, as
+# FerroOS starts it.
+locked_down() {
+    cat /sys/kernel/security/lockdown 2>/dev/null | grep -Eq '\[(integrity|confidentiality)\]'
+}
+
 case "$1" in
 status)
     secure_boot_on; echo "Secure Boot: $(yn $?)"
@@ -163,18 +169,21 @@ status)
         wifi_state=$(nmcli -t -f WIFI general 2>/dev/null || echo "unknown")
         echo "Wi-Fi radio: $wifi_state"
     fi
+    # Every card, with the driver it's using now.
+    ferro-gpu list 2>/dev/null | while IFS="$(printf '\t')" read -r _ _ driver _ name; do
+        echo "Graphics: $name (driver: $driver)"
+    done
     if command -v nvidia-smi >/dev/null 2>&1; then
-        nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null ||
-            echo "NVIDIA driver: installed but not loaded (after a new install: ferro-heavy enroll-key, then restart)"
+        if ! nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null; then
+            if locked_down && ! secure_boot_on; then
+                echo "NVIDIA driver: installed, but it can't load until Secure Boot is turned on in the firmware's settings"
+            else
+                echo "NVIDIA driver: installed but not loaded (after a new install: ferro-heavy enroll-key, then restart)"
+            fi
+        fi
         if [ -f /usr/lib/x86_64-linux-gnu/libcuda.so.1 ]; then
             echo "CUDA: runtime library loaded (ready for LLM training & inference)"
         fi
-    elif lspci 2>/dev/null | grep -Ei 'vga|3d|display' | grep -qi amd; then
-        echo "Graphics: AMD Radeon (in-kernel amdgpu)"
-    elif lspci 2>/dev/null | grep -Ei 'vga|3d|display' | grep -qi intel; then
-        echo "Graphics: Intel Graphics (in-kernel i915/xe)"
-    else
-        echo "Graphics: Standard display driver"
     fi
     if [ -d /proc/asound ]; then
         cards=$(cat /proc/asound/cards 2>/dev/null | grep -E '^\s*[0-9]' | head -n2)
@@ -237,15 +246,51 @@ drivers)
     ;;
 nvidia)
     as_root "$@"
-    has_nvidia_card || echo "No NVIDIA card was found in this machine; installing anyway."
+    # Everything that would leave the computer without a working driver is
+    # asked before anything is installed: installing NVIDIA's turns off the
+    # free one (nouveau), whether or not its own can load.
+    if locked_down && ! secure_boot_on; then
+        # The kernel then loads only signed drivers, and trusts this
+        # machine's own key only with Secure Boot on.
+        [ -d /sys/firmware/efi ] ||
+            fail "NVIDIA's driver can't load here: it needs Secure Boot, and this computer was started in the old BIOS way. Nothing was changed; the free driver stays."
+        fail "Secure Boot is off, and NVIDIA's driver can only load with it on. Turn on Secure Boot in the computer's firmware (BIOS) settings, then start this again. Nothing was changed; the free driver stays."
+    fi
+    if ! has_nvidia_card; then
+        yes_no "No NVIDIA card was found in this computer. Install the driver anyway?" ||
+            { finished "Nothing was installed."; exit 0; }
+    fi
+    case "$(ferro-mem-encrypt status 2>/dev/null)" in
+    active | restart)
+        yes_no "Memory encryption is on, and some NVIDIA cards show only a black screen with it. It can be turned off in Settings > Security. Install the driver anyway?" ||
+            { finished "Nothing was installed."; exit 0; }
+        ;;
+    esac
+    # Which one: Debian's own list of what each driver supports.
+    step "Finding the right driver for the card"
+    apt_get update || fail "Debian's list of packages couldn't be fetched: what went wrong is under Details."
+    driver=nvidia-driver
+    if has_nvidia_card; then
+        apt_get install nvidia-detect || fail "Debian's NVIDIA card check couldn't be installed: what went wrong is under Details."
+        said=$(nvidia-detect 2>&1)
+        echo "$said"
+        driver=$(echo "$said" | sed -nE 's/^ *(nvidia-driver|nvidia-tesla-535-driver) *$/\1/p' | head -n 1)
+        [ -n "$driver" ] ||
+            fail "Debian has no NVIDIA driver for this card (it's too old or too new). The free driver stays."
+    fi
+    if [ "$driver" = nvidia-tesla-535-driver ]; then
+        set -- libnvidia-tesla-535-cuda1 nvidia-tesla-535-smi
+    else
+        set -- libcuda1 nvidia-smi
+    fi
     # The driver is built here (dkms) for the newest kernel, so the system is
     # brought up to date first: an older running kernel would be left
     # without it. It's signed with a key made on this machine; libcuda1 is
     # what CUDA programs load.
     step "Bringing the system up to date first"
-    apt_get update && apt_get full-upgrade || fail "The system couldn't be updated: what went wrong is under Details."
+    apt_get full-upgrade || fail "The system couldn't be updated: what went wrong is under Details."
     step "Installing NVIDIA's driver"
-    apt_get install dkms linux-headers-amd64 nvidia-driver libcuda1 nvidia-smi firmware-misc-nonfree ||
+    apt_get install dkms linux-headers-amd64 "$driver" "$@" firmware-misc-nonfree ||
         fail "The driver couldn't be installed: what went wrong is under Details."
     if secure_boot_on; then
         echo

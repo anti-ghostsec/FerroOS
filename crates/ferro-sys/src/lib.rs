@@ -3,6 +3,8 @@
 //! Everything returns `None`/empty on hosts without `/proc`, so callers work
 //! unchanged in the desktop preview.
 
+pub mod gpu;
+
 use std::collections::HashMap;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};

@@ -1,10 +1,11 @@
 //! ferro-taskmgr: FerroOS Heavy's Task Manager. What's running, how much
 //! of the processor and memory each program takes, the last minute of both
-//! as graphs, and End Process.
+//! and of each graphics card as graphs, and End Process.
 //!
 //! It reads /proc once a second while its window is open (ferro-sys does
 //! the reading, the same code FerroOS's own Task Manager uses) and nothing
-//! when it isn't. Ending a process asks it to stop (SIGTERM), and works on
+//! when it isn't. The graphics cards are read (ferro_sys::gpu) only while
+//! the Performance tab shows. Ending a process asks it to stop (SIGTERM), and works on
 //! your own programs at once; the system's and other accounts' ask for your
 //! password first.
 //!
@@ -17,7 +18,7 @@ mod limits;
 mod view;
 
 use ferro_gfx::Surface;
-use ferro_sys::{MemInfo, Sampler};
+use ferro_sys::{gpu::Gpus, MemInfo, Sampler};
 use ferro_ui::{Key, Keymap, Res};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -181,6 +182,8 @@ struct Window {
     h: i32,
     state: State,
     sampler: Sampler,
+    /// Found when the Performance tab is first opened.
+    gpus: Option<Gpus>,
     users: HashMap<u32, String>,
     /// What came of the last limit set: that's done beside the window,
     /// which mustn't wait for it.
@@ -218,7 +221,20 @@ impl Window {
         if let Some(told) = self.told.lock().unwrap().take() {
             self.state.message = told;
         }
+        self.read_gpus();
         self.read_limits();
+    }
+
+    /// The graphics cards, while the Performance tab shows them.
+    fn read_gpus(&mut self) {
+        if self.state.tab == 1 {
+            let now = self.gpus.get_or_insert_with(Gpus::find).read();
+            self.state.update_gpus(now);
+        } else if let Some(gpus) = &mut self.gpus {
+            gpus.rest();
+            // What's missed while away would leave a hole in the graph.
+            self.state.gpus.clear();
+        }
     }
 
     /// What's set now, for the Limits tab.
@@ -337,6 +353,7 @@ impl Window {
                         st.context_menu = None;
                         st.chosen = None;
                         st.page = 0;
+                        self.read_gpus();
                         self.read_limits();
                     }
                     Hit::Header(col) => st.sort_by(col),
@@ -427,6 +444,7 @@ impl Window {
                 self.state.tab = (self.state.tab + 1) % 4;
                 self.state.chosen = None;
                 self.state.page = 0;
+                self.read_gpus();
                 self.read_limits();
             }
             Key::Up => self.state.step(false, w, h),
@@ -496,6 +514,7 @@ fn run() -> Res<()> {
         h,
         state: State::default(),
         sampler: Sampler::default(),
+        gpus: None,
         users: user_names(),
         told: Default::default(),
     };

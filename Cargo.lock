@@ -851,6 +851,7 @@ name = "ferro-programs"
 version = "0.1.0"
 dependencies = [
  "ferro-gfx",
+ "ferro-sys",
  "ferro-ui",
  "x11rb",
 ]

@@ -166,7 +166,7 @@ FerroOS Heavy delivers a responsive, nostalgic Windows 95 user interface designe
 - **Processes Tab**: Real-time PID, CPU%, memory footprint, user account, and active **RAM Budget**.
 - **Right-Click Process Context Menu**: Right-click any running process to **End Process**, open its **Priority & Limits**, **Unfreeze** it, **Set RAM Budget...**, or **Remove RAM Budget**.
 - **Per-Process RAM Quotas**: Set strict kernel cgroup v2 memory limits (e.g., `512M`, `2G`) with dedicated dialog.
-- **Performance Tab**: Live 60-second CPU and RAM history graphs.
+- **Performance Tab**: Live 60-second CPU and RAM history graphs, and one for each graphics card: its load, with its memory and temperature. AMD's and Intel's drivers and NVIDIA's own say how busy the card is; the free NVIDIA driver (`nouveau`) can only say its temperature. The cards are read only while this tab shows, and one that has switched itself off isn't woken.
 - **Limits Tab**: for the program chosen in Processes, with everything it started: its **priority** (Lowest to Highest, always below the desktop's own), its **CPU load** (at most 75, 50, 25 or 10% of the whole computer) and **which cores** it may use. **Kept RAM** and **Kept CPU** go the other way: memory (1 to 8 GB, what it has already included) and cores (1 to 8) that no other program can take; the program may still use more than that. At most half of either can be kept. All of these last until the program ends, and what was kept is given back then.
 - **Whole PC Tab**, kept after a restart: **which cores programs use** (all of them together, with services and virtual machines), and **which the desktop uses**, for example programs on 1 to 5 and the desktop on 7, so it always has one free. These are the processor's real cores: one that does two things at a time (two threads, which Linux counts as two) is one button. **Max load** (90, 75, 50 or 25% of the programs' cores) holds the person's programs, services and virtual machines each to that. **Top speed** (full, no turbo, or 75 or 50% of that) is the processor's, for everything. On a computer with a weak power supply or poor cooling, fewer cores and no turbo keep the load it can't take from being reached. Applying cores with some set apart for the desktop puts every running program on the programs' cores, one with its own choice in Limits too. A program that picks its cores by itself can still use the desktop's.
 - **Unfreeze**: when memory is full and programs stand still, gives one of them some of the memory kept for the desktop (up to half of it), so its work can be saved. One program at a time. Priority alone can't do this: a program waiting for memory waits whatever its priority.
@@ -295,7 +295,7 @@ ferro-heavy status          # View RAM footprint, Secure Boot, LUKS, GPU, and au
 ferro-heavy update          # Make a restore point, then update everything that's installed
 ferro-heavy install <name>  # Make a restore point, then install any Debian package
 ferro-heavy drivers         # Install Mesa 3D, Vulkan & VA-API video decode for Intel / AMD
-ferro-heavy nvidia          # Build proprietary NVIDIA DKMS drivers + libcuda
+ferro-heavy nvidia          # NVIDIA's own driver, the version Debian lists for the card, + libcuda
 ferro-heavy enroll-key      # Let Secure Boot load that driver (MOK enrollment)
 ferro-heavy steam           # 32-bit architecture & Vulkan drivers, then Steam (Proton comes with Steam)
 ferro-heavy llm             # Python 3, venv & build tools; then shows the pip commands for PyTorch / llama.cpp
@@ -307,7 +307,8 @@ ferro-heavy wine            # Wine with 32-bit support for Windows programs and 
 ```
 
 - **Wi-Fi Cards**: Firmware included out of the box for Intel (`iwlwifi`), Realtek (`rtw88`/`rtw89`), MediaTek (`mt7921`/`mt7922`), Qualcomm Atheros (`ath10k`/`ath11k`), and Broadcom.
-- **Display Drivers**: Modesetting for Intel Gen1–Gen14, AMD Radeon (`amdgpu`), NVIDIA (`nouveau`), with universal UEFI GOP (`fbdev`) and VESA fallbacks.
+- **Display Drivers**: Modesetting for Intel Gen1–Gen14, AMD Radeon (`amdgpu`), NVIDIA (`nouveau`), with universal UEFI GOP (`fbdev`) and VESA fallbacks. Add Programs says which driver is for the cards in this computer.
+- **NVIDIA's Own Driver**: needs Secure Boot on. The kernel here loads only signed drivers, and trusts the key made on this computer only with Secure Boot on. `ferro-heavy nvidia` checks that first, then whether Debian has a driver for the card (`nvidia-detect`), and otherwise changes nothing and leaves the free driver in place.
 - **Audio**: No sound server: plain ALSA (`alsa-utils`), set up by `ferro-audio` for the output picked in the mixer, with Sound Open Firmware (`firmware-sof-signed`) for laptop internal speakers and digital microphone arrays.
 
 ---

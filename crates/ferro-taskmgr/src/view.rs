@@ -1,6 +1,7 @@
 //! What the Task Manager shows and where its parts are: a Processes tab
 //! (a list that sorts by any column, and End Process), a Performance tab
-//! (meters and a minute of history for the processor and memory) and a
+//! (meters and a minute of history for the processor, memory and each
+//! graphics card) and a
 //! Limits tab (the chosen program's priority, load and cores) and a Whole PC
 //! tab (the cores of programs and of the desktop, the load, the speed).
 //! The look is FerroOS's own Task Manager's. Pure geometry and pixels
@@ -8,6 +9,7 @@
 
 use crate::limits::{Change, Computer, Limits, KEEP_CORES, KEEP_MB, LOADS, PRIORITIES, SHARES, SPEEDS};
 use ferro_gfx::{color, ellipsize, text_width, Bevel, Rect, Scrollbar, Surface, SCROLLBAR_W};
+use ferro_sys::gpu::Gpu;
 use ferro_ui::{button, default_button, Key};
 use std::collections::VecDeque;
 
@@ -31,6 +33,9 @@ const GRID: u32 = 0x008040;
 const LIT: u32 = 0x00FF00;
 const UNLIT: u32 = 0x006000;
 const MEM_LINE: u32 = 0xFFFF00;
+const GPU_LINE: u32 = 0x00FFFF;
+/// The lowest a row of the Performance tab can be and still say something.
+const PERF_ROW_H: i32 = 60;
 
 /// One running program.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +80,10 @@ pub struct State {
     pub uptime_secs: Option<u64>,
     pub cpu_history: VecDeque<f32>,
     pub mem_history: VecDeque<f32>,
+    /// The graphics cards, while Performance shows, each with its history.
+    pub gpus: Vec<(Gpu, VecDeque<f32>)>,
+    /// With more cards than fit: the first one shown.
+    pub first_gpu: usize,
     /// A line in the status bar, e.g. why something couldn't be ended.
     pub message: crate::limits::Said,
     /// In-window modal dialog for setting RAM quota.
@@ -176,6 +185,8 @@ impl Default for State {
             uptime_secs: None,
             cpu_history: VecDeque::with_capacity(HISTORY_LEN),
             mem_history: VecDeque::with_capacity(HISTORY_LEN),
+            gpus: Vec::new(),
+            first_gpu: 0,
             message: "".into(),
             budget_dialog: None,
             context_menu: None,
@@ -301,6 +312,15 @@ impl State {
         push(&mut self.mem_history, mem.map_or(0.0, |(used, total)| used as f32 / total.max(1) as f32));
     }
 
+    /// Takes in what the graphics cards do now.
+    pub fn update_gpus(&mut self, now: Vec<Gpu>) {
+        self.gpus.resize_with(now.len(), Default::default);
+        for ((gpu, history), now) in self.gpus.iter_mut().zip(now) {
+            push(history, now.load.unwrap_or(0.0) / 100.0);
+            *gpu = now;
+        }
+    }
+
     /// A click on a column's header: sort by it, or turn the order round.
     pub fn sort_by(&mut self, col: usize) {
         if self.sort_col == col {
@@ -320,6 +340,9 @@ impl State {
 
     /// Moves the selection up or down the list, scrolling to keep it seen.
     pub fn step(&mut self, down: bool, w: i32, h: i32) {
+        if self.tab == 1 {
+            return self.scroll_by(if down { 1 } else { -1 }, w, h);
+        }
         if self.rows.is_empty() {
             return;
         }
@@ -339,6 +362,11 @@ impl State {
     }
 
     pub fn scroll_by(&mut self, lines: i32, w: i32, h: i32) {
+        if self.tab == 1 {
+            let (first, shown) = gpus_shown(layout(w, h, self).panel.inset(10), self);
+            self.first_gpu = first.saturating_add_signed(lines.signum() as isize).min(self.gpus.len() - shown);
+            return;
+        }
         let most = self.rows.len().saturating_sub(layout(w, h, self).visible);
         self.scroll = (self.scroll as i64 + i64::from(lines)).clamp(0, most as i64) as usize;
     }
@@ -1116,29 +1144,78 @@ fn draw_computer(s: &mut Surface, st: &State, p: Rect) {
     draw_limit_buttons(s, st, p);
 }
 
+/// How many graphics cards fit in the Performance tab, under the processor
+/// and memory, and the first one shown.
+fn gpus_shown(p: Rect, st: &State) -> (usize, usize) {
+    let fit = ((p.h - 28) / (PERF_ROW_H + 8) - 2).max(0) as usize;
+    let n = fit.min(st.gpus.len());
+    (st.first_gpu.min(st.gpus.len() - n), n)
+}
+
+/// What there is to say about a card, over its graph.
+fn about_gpu(g: &Gpu) -> Vec<String> {
+    if g.asleep {
+        return vec!["Switched off until something needs it.".into()];
+    }
+    let mem = g.mem.map(|(used, total)| format!("{} of {} MB", mb(used), mb(total)));
+    let shared = g.shared_kb.map(|kb| format!("{} MB shared", mb(kb)));
+    let temp = g.temp.map(|t| format!("{t} C"));
+    let mut lines = vec![[mem, shared, temp].into_iter().flatten().collect::<Vec<_>>().join(", ")];
+    // The others say it a second after they're first asked.
+    if g.load.is_none() && !["amdgpu", "nvidia", "i915", "xe"].contains(&g.driver.as_str()) {
+        lines.push("This driver can't tell how busy it is.".into());
+        if g.driver == "nouveau" {
+            lines.push("NVIDIA's own can: see Add Programs.".into());
+        }
+    }
+    lines.retain(|l| !l.is_empty());
+    lines
+}
+
 fn draw_performance(s: &mut Surface, st: &State, p: Rect) {
-    let row_h = (p.h - 44) / 2;
-    let cpu = st.cpu.map(|c| c / 100.0);
-    for (k, (meter, history)) in [("CPU Usage", "CPU Usage History"), ("MEM Usage", "Memory Usage History")].iter().enumerate() {
-        let y = p.y + 6 + k as i32 * (row_h + 8);
+    let (first, shown) = gpus_shown(p, st);
+    let rows = 2 + shown as i32;
+    let row_h = (p.h - 36 - 8 * (rows - 1)) / rows;
+    let mut y = p.y + 6;
+    let mut draw_row = |s: &mut Surface, meter: &str, title: &str, frac: Option<f32>, label: &str, history: &VecDeque<f32>, line: u32| {
         let meter_box = Rect::new(p.x, y, 92, row_h);
         let graph_box = Rect::new(p.x + 100, y, p.w - 100, row_h);
         s.group_box(meter_box, meter);
-        s.group_box(graph_box, history);
-        let (frac, label) = if k == 0 {
-            (cpu, cpu.map(|c| format!("{:.0} %", c * 100.0)))
-        } else {
-            (st.mem.map(|(u, t)| u as f32 / t.max(1) as f32), st.mem.map(|(u, _)| short(u)))
-        };
-        draw_meter(s, meter_box.inset(10), frac.unwrap_or(0.0), label.as_deref().unwrap_or("n/a"));
-        let (points, line) = if k == 0 { (&st.cpu_history, LIT) } else { (&st.mem_history, MEM_LINE) };
-        draw_graph(s, graph_box.inset(10), points, line);
+        s.group_box(graph_box, &ellipsize(title, ((graph_box.w - 24) / 8).max(0) as usize));
+        draw_meter(s, meter_box.inset(10), frac.unwrap_or(0.0), label);
+        draw_graph(s, graph_box.inset(10), history, line);
+        y += row_h + 8;
+        graph_box.inset(10)
+    };
+    let percent = |load: Option<f32>| load.map_or("n/a".into(), |l| format!("{l:.0} %"));
+    draw_row(s, "CPU Usage", "CPU Usage History", st.cpu.map(|c| c / 100.0), &percent(st.cpu), &st.cpu_history, LIT);
+    let used = st.mem.map(|(u, t)| u as f32 / t.max(1) as f32);
+    let label = st.mem.map_or("n/a".into(), |(u, _)| short(u));
+    draw_row(s, "MEM Usage", "Memory Usage History", used, &label, &st.mem_history, MEM_LINE);
+    for (k, (gpu, history)) in st.gpus.iter().enumerate().skip(first).take(shown) {
+        let meter = if st.gpus.len() == 1 { "GPU Usage".into() } else { format!("GPU {}", k + 1) };
+        let label = if gpu.asleep { "asleep".into() } else { percent(gpu.load) };
+        let none = VecDeque::new();
+        let history = if gpu.load.is_some() { history } else { &none };
+        let graph = draw_row(s, &meter, &gpu.name, gpu.load.map(|l| l / 100.0), &label, history, GPU_LINE);
+        for (i, text) in about_gpu(gpu).iter().enumerate() {
+            let r = Rect::new(graph.x, graph.y + i as i32 * 12, text_width(text) + 6, 12);
+            if r.bottom() <= graph.bottom() && r.w <= graph.w {
+                s.fill(r, GRAPH_BG);
+                s.text(r.x + 3, r.y + 2, text, LIT);
+            }
+        }
     }
     let ty = p.bottom() - 30;
     let uptime = st.uptime_secs.map_or("n/a".into(), |u| format!("{}:{:02}:{:02}", u / 3600, u / 60 % 60, u % 60));
     s.text(p.x, ty, &format!("Processes: {}    Up time: {uptime}", st.rows.len()), color::BLACK);
     let mem = st.mem.map_or("Memory: n/a".into(), |(u, t)| format!("Memory: {} of {} MB used", mb(u), mb(t)));
     s.text(p.x, ty + 14, &ellipsize(&mem, (p.w / 8).max(0) as usize), color::BLACK);
+    if shown > 0 && shown < st.gpus.len() {
+        let which = if shown == 1 { format!("{}", first + 1) } else { format!("{}-{}", first + 1, first + shown) };
+        let more = format!("GPU {which} of {} (scroll)", st.gpus.len());
+        s.text(p.right() - text_width(&more), ty + 14, &more, color::BLACK);
+    }
 }
 
 /// An LED bar meter: two columns of segments lit from the bottom.
@@ -1480,6 +1557,53 @@ mod tests {
         assert!(!p.contains(&false));
     }
 
+    fn card(name: &str, driver: &str, load: Option<f32>) -> Gpu {
+        Gpu { name: name.into(), driver: driver.into(), load, temp: Some(54), ..Gpu::default() }
+    }
+
+    #[test]
+    fn graphics_cards_in_performance() {
+        let mut st = state();
+        st.tab = 1;
+        let p = layout(W, H, &st).panel.inset(10);
+        assert_eq!(gpus_shown(p, &st), (0, 0));
+        for n in [1, 2, 8] {
+            st.update_gpus((0..n).map(|k| card("AMD Raphael", "amdgpu", Some(k as f32))).collect());
+            for (w, h) in [(W, H), (200, 120), (320, 200), (900, 700), (3000, 2000)] {
+                draw(&mut Surface::new(w as usize, h as usize), w, h, &st);
+            }
+        }
+        // Two fit; the wheel and the arrows bring the others, and stop at the ends.
+        assert_eq!(gpus_shown(p, &st), (0, 2));
+        st.scroll_by(3, W, H);
+        assert_eq!(gpus_shown(p, &st), (1, 2));
+        for _ in 0..20 {
+            st.step(true, W, H);
+        }
+        assert_eq!(gpus_shown(p, &st), (6, 2));
+        for _ in 0..20 {
+            st.scroll_by(-3, W, H);
+        }
+        assert_eq!(gpus_shown(p, &st), (0, 2));
+        // The list of programs stayed where it was.
+        assert_eq!(st.scroll, 0);
+        assert_eq!(st.gpus[7].1.len(), 1);
+    }
+
+    #[test]
+    fn says_what_a_card_can() {
+        let g = Gpu { mem: Some((812 << 10, 6144 << 10)), ..card("", "nvidia", None) };
+        assert_eq!(about_gpu(&g), ["812 of 6144 MB, 54 C"]);
+        let g = Gpu { shared_kb: Some(300 << 10), ..g };
+        assert_eq!(about_gpu(&g), ["812 of 6144 MB, 300 MB shared, 54 C"]);
+        assert_eq!(about_gpu(&card("", "nouveau", None)).len(), 3);
+        assert_eq!(about_gpu(&Gpu { asleep: true, ..g }), ["Switched off until something needs it."]);
+        // Each line fits beside the meter.
+        for g in [card("", "nouveau", None), Gpu { asleep: true, ..Gpu::default() }] {
+            assert!(about_gpu(&g).iter().all(|l| text_width(l) + 6 <= W - 144), "{g:?}");
+        }
+    }
+
     /// Pictures of a huge computer: FERRO_PICTURES=folder cargo test pictures
     #[test]
     fn pictures() {
@@ -1493,8 +1617,24 @@ mod tests {
         let programs: Vec<bool> = (0..n).map(|c| c < 992 && !(300..330).contains(&c)).collect();
         st.computer = Computer { desktop: programs.iter().map(|c| !c).collect(), programs, load: Some(90), speed: Some(0) };
         st.limits = Some(Limits { priority: 2, share: None, cores: (0..n).map(|c| c < 520).collect(), ..Default::default() });
-        for (name, tab, page) in [("whole-pc", 3, 0), ("one-page", 3, 11), ("one-program", 2, 0)] {
+        let nvidia = Gpu { mem: Some((812 << 10, 6144 << 10)), ..card("NVIDIA GeForce GTX 1660", "nvidia", Some(0.0)) };
+        let amd = Gpu { mem: Some((310 << 10, 512 << 10)), shared_kb: Some(420 << 10), ..card("AMD Raphael", "amdgpu", Some(0.0)) };
+        let old = card("NVIDIA GeForce GTX 1660", "nouveau", None);
+        let views =
+            [("whole-pc", 3, 0), ("one-page", 3, 11), ("one-program", 2, 0), ("gpu-0", 1, 0), ("gpu-1", 1, 1), ("gpu-2", 1, 2), ("gpu-8", 1, 8)];
+        for (name, tab, page) in views {
             (st.tab, st.page) = (tab, page);
+            if tab == 1 {
+                st.gpus.clear();
+                for k in 0..60 {
+                    let load = |by: f32| Some(50.0 + 45.0 * (k as f32 / by).sin());
+                    st.update(sample(), load(5.0), Some(((2 << 20) + k * 9_000, 6 << 20)), Some(3725));
+                    let first = if page == 2 { old.clone() } else { Gpu { load: load(9.0), ..nvidia.clone() } };
+                    st.update_gpus(
+                        (0..page).map(|n| if n == 0 { first.clone() } else { Gpu { load: load(3.0 + n as f32), ..amd.clone() } }).collect(),
+                    );
+                }
+            }
             let mut s = Surface::new(W as usize, H as usize);
             draw(&mut s, W, H, &st);
             let mut ppm = format!("P6 {W} {H} 255\n").into_bytes();
