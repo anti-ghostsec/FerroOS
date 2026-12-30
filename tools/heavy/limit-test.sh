@@ -37,7 +37,7 @@ U
 cat >$C/the-test.sh <<'T'
 check() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2', wanted '$3'"; fi; }
 L=/usr/local/sbin/ferro-limit
-as() { SUDO_UID=1000 $L "$@" 2>&1; }
+as() { (umask 077; SUDO_UID=1000 $L "$@" 2>&1); } # (FerroOS's umask, as sudo passes on.)
 person() { setpriv --reuid 1000 --regid 1000 --clear-groups "$@"; }
 G=/sys/fs/cgroup
 nice_of() { ps -o ni= -p "$1" | tr -d ' '; }
@@ -179,7 +179,7 @@ systemctl set-property --runtime user.slice MemoryHigh=$((1400 << 20)) MemoryMax
 systemd-run -q --slice=user-1000.slice --unit=mine --uid=1000 python3 /tmp/waits.py; sleep 1
 q=$(systemctl show -p MainPID --value mine)
 as keep memory 512 $q; as keep cores 1 $q
-check "noted, for the Task Manager" "$(cut -d' ' -f1,3 /run/ferro/kept/$(sed 's/.*\///' /proc/$q/cgroup))" "512 1"
+check "noted, for the Task Manager" "$(person cut -d' ' -f1,3 /run/ferro/kept/$(sed 's/.*\///' /proc/$q/cgroup))" "512 1"
 check "the others' memory is less by that" "$(($(cat $G/user.slice/user-1000.slice/memory.high) / 1024))" "$((1400 * 1024 - $(cat /run/ferro/kept/*.scope | cut -d' ' -f2)))"
 check "and their cores" "$(cat $G/user.slice/user-1000.slice/cpuset.cpus.effective) $(cat $G/system.slice/cpuset.cpus.effective)" "0 0"
 check "it has its own, and may use theirs" "$(awk '$1 == "Cpus_allowed_list:" { print $2 }' /proc/$q/status)" "0-$((n - 1))"

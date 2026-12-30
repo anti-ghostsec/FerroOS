@@ -4,7 +4,7 @@
 
 use crate::proto;
 use crate::win::{self, Win};
-use ferro_gfx::{color, ellipsize, icons, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, ellipsize, icons, Bands, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{button, default_button, Edit, Key, Res, TextEdit};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
@@ -16,6 +16,9 @@ const H: i32 = 548;
 const ROW_H: i32 = 32;
 const LIST: Rect = Rect::new(16, 56, W - 32, 12 * ROW_H + 6);
 const BAR_Y: i32 = LIST.y + LIST.h + 10;
+/// What takes up the room of a bigger window: the list.
+const ZONES: Zones = &[(0, &[(300, 560)]), (BAR_Y - 4, &[(200, 410)])];
+const BANDS: Bands = &[(LIST.y + 3, LIST.y + LIST.h - 3)];
 const START_BTN: Rect = Rect::new(W - 16 - 90, BAR_Y, 90, 24);
 const FIELD: Rect = Rect::new(150, BAR_Y + 1, W - 150 - 16 - 2 * 83, 22);
 const OK_BTN: Rect = Rect::new(W - 16 - 75 - 83, BAR_Y, 75, 24);
@@ -130,7 +133,7 @@ fn draw(s: &mut Surface, chosen: usize, typing: Option<&TextEdit>, status: &str)
     s.text(60, 14, "Choose what to add to this computer, then Start. Everything", color::BLACK);
     s.text(60, 28, "comes from Debian, its signatures checked, and is kept updated.", color::BLACK);
     win::list_box(s, LIST);
-    let cols = ((LIST.w - 20) / GLYPH_W) as usize;
+    let cols = ((s.place(LIST).w - 20) / GLYPH_W) as usize;
     for (i, item) in ITEMS.iter().enumerate() {
         let r = row(i);
         let (ink, sub) = if i == chosen {
@@ -139,8 +142,11 @@ fn draw(s: &mut Surface, chosen: usize, typing: Option<&TextEdit>, status: &str)
         } else {
             (color::BLACK, color::SHADOW)
         };
-        s.text_bold(r.x + 8, r.y + 5, item.name, ink);
-        s.text(r.x + 8, r.y + 7 + GLYPH_H + 3, &ellipsize(item.about, cols), sub);
+        // The two lines together, in the middle of a taller row.
+        s.kept(r, |s, k| {
+            s.text_bold(LIST.x + 11, k.y + 5, item.name, ink);
+            s.text(LIST.x + 11, k.y + 7 + GLYPH_H + 3, &ellipsize(item.about, cols), sub);
+        });
     }
     if let Some(edit) = typing {
         s.text(16, BAR_Y + 8, "Package's name:", color::BLACK);
@@ -149,15 +155,14 @@ fn draw(s: &mut Surface, chosen: usize, typing: Option<&TextEdit>, status: &str)
         default_button(s, OK_BTN, "Install", true);
         button(s, CANCEL_BTN, "Cancel", true);
     } else {
-        s.text(16, BAR_Y + 8, &ellipsize(status, ((START_BTN.x - 24) / GLYPH_W) as usize), color::BLACK);
+        s.text(16, BAR_Y + 8, &ellipsize(status, ((s.place(START_BTN).x - 24) / GLYPH_W) as usize), color::BLACK);
         default_button(s, START_BTN, "Start...", true);
     }
     button(s, CLOSE_BTN, "Close", true);
 }
 
 pub fn run() -> Res<()> {
-    let w = Win::open("Add Programs", W, H)?;
-    let mut s = Surface::new(W as usize, H as usize);
+    let w = Win::open("Add Programs", "ferro-programs", W, H)?;
     let (mut chosen, mut typing, mut status) = (0usize, None::<TextEdit>, String::new());
     let mut last_click: Option<(usize, Instant)> = None;
 
@@ -189,7 +194,7 @@ pub fn run() -> Res<()> {
     }
 
     loop {
-        let ev = w.conn.wait_for_event()?;
+        let ev = w.fit.event(w.conn.wait_for_event()?);
         match ev {
             Event::Expose(e) if e.count != 0 => continue,
             Event::Expose(_) => {}
@@ -203,7 +208,7 @@ pub fn run() -> Res<()> {
                 if typing.is_some() {
                     if FIELD.contains(x, y) {
                         if let Some(e) = typing.as_mut() {
-                            e.click(FIELD, x, false);
+                            e.click(w.fit.place(FIELD), w.fit.pointer().0, false);
                         }
                     } else if OK_BTN.contains(x, y) {
                         install_typed!();
@@ -244,6 +249,7 @@ pub fn run() -> Res<()> {
             }
             _ => continue,
         }
+        let mut s = w.fit.surface(ZONES, BANDS);
         draw(&mut s, chosen, typing.as_ref(), &status);
         w.show(&s)?;
     }

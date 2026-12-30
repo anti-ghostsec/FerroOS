@@ -21,7 +21,7 @@
 
 mod copy;
 
-use ferro_gfx::{color, ellipsize, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, ellipsize, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{Key, Keymap, Res};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
@@ -114,6 +114,9 @@ fn target(drive: &Path, folder: &str) -> PathBuf {
 
 /// The folder on the drive the copies are in: not named after the account.
 const HOME: &str = "Home";
+/// What takes up the room of a bigger window.
+const ZONES: Zones = &[(0, &[(190, 212), (400, 440)]), (132, &[(200, 400)]), (H - 50, &[(160, 300)])];
+const BANDS: Bands = &[(160, 256)];
 
 /// Backups made before were under the account's name: moved to `HOME`.
 fn unnamed(drive: &Path) {
@@ -283,7 +286,7 @@ fn draw(s: &mut Surface, c: &Choice, drives: &[(String, PathBuf)], state: &State
         s.text(
             r.x + 6,
             r.y + (r.h - GLYPH_H) / 2,
-            &ellipsize(name, ((r.w - 12) / GLYPH_W) as usize),
+            &ellipsize(name, ((s.place(r).w - 12) / GLYPH_W) as usize),
             if picked { color::WHITE } else { color::BLACK },
         );
     }
@@ -291,7 +294,7 @@ fn draw(s: &mut Surface, c: &Choice, drives: &[(String, PathBuf)], state: &State
     let said = match state {
         State::Idle(t) | State::Busy(t) => t.as_str(),
     };
-    s.text(14, H - 72, &ellipsize(said, ((W - 28) / GLYPH_W) as usize), color::BLACK);
+    s.text(14, H - 72, &ellipsize(said, ((s.place(auto_rect()).w + 20) / GLYPH_W) as usize), color::BLACK);
     let busy = matches!(state, State::Busy(_));
     let ready = !busy && c.drive.as_ref().is_some_and(|d| drives.iter().any(|(n, _)| n == d)) && !c.folders.is_empty();
     ferro_ui::button(s, go_button(), if busy { "Copying..." } else { "Back Up Now" }, ready);
@@ -322,8 +325,7 @@ fn window() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"Backup")?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, b"Backup")?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-backup\0ferro-backup\0")?;
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-backup", (W, H))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
@@ -332,9 +334,9 @@ fn window() -> Res<()> {
     let mut state = State::Idle("Copies new and changed files; what you delete goes from it too.".into());
     let mut working: Option<Receiver<Result<copy::Progress, copy::Done>>> = None;
     let paint = |c: &Choice, d: &[(String, PathBuf)], st: &State| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(ZONES, BANDS);
         draw(&mut s, c, d, st);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
     let mut ticks = 0u32;
     loop {
@@ -370,7 +372,7 @@ fn window() -> Res<()> {
             }
             continue;
         };
-        match event {
+        match fit.event(event) {
             Event::Expose(e) if e.count == 0 => paint(&choice, &found, &state)?,
             Event::ClientMessage(cm) if cm.data.as_data32()[0] == wm_delete => return Ok(()),
             Event::KeyPress(k) if keymap.typed(&k) == Key::Escape => return Ok(()),

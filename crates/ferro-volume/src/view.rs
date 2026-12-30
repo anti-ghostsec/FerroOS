@@ -3,7 +3,7 @@
 //! the microphone's volume (up to twice as loud) with how loud it hears you,
 //! and which speakers the sound comes out of (ferro-audio).
 
-use ferro_gfx::{color, icons, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, icons, Bands, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
 
 pub const COL_W: i32 = 94;
 pub const PAD_X: i32 = 8;
@@ -20,6 +20,9 @@ pub const TRACK_OFFSET_X: i32 = 44;
 pub const TRACK_Y: i32 = 42;
 pub const TRACK_H: i32 = 96;
 pub const TRACK_W: i32 = 6;
+/// What takes up the room of a higher window (a wider one spreads its
+/// columns): the sliders.
+pub const BANDS: Bands = &[(TRACK_Y, TRACK_Y + TRACK_H)];
 
 pub const KNOB_W: i32 = 24;
 pub const KNOB_H: i32 = 14;
@@ -148,11 +151,10 @@ fn fit(text: &str, w: i32) -> String {
 }
 
 pub fn col_x(i: usize, num_cols: usize, total_w: i32) -> i32 {
-    if num_cols <= 1 {
-        (total_w - COL_W) / 2
-    } else {
-        PAD_X + (i as i32) * (COL_W + GAP_X)
-    }
+    // Room over is shared out between them and at the ends.
+    let (i, n) = (i as i32, num_cols.max(1) as i32);
+    let over = (total_w - PAD_X * 2 - n * COL_W - (n - 1) * GAP_X).max(0);
+    PAD_X + i * (COL_W + GAP_X) + over * (i + 1) / (n + 1)
 }
 
 /// Where the knob is for `volume`, on a slider up to `max`.
@@ -252,8 +254,8 @@ pub fn echo_area(cx: i32) -> Rect {
     Rect::new(cx + 6, 198, COL_W - 12, 20)
 }
 
-pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
-    s.fill(Rect::new(0, 0, w, h), color::FACE);
+pub fn draw(s: &mut Surface, w: i32, state: &State) {
+    s.fill(Rect::new(0, 0, w, H), color::FACE);
     draw_output(s, w, state);
 
     let num_cols = state.channels.len();
@@ -308,31 +310,34 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         // How loud the microphone hears: green, then yellow, red where
         // it's too loud (clipped).
         if ch.kind == ChannelKind::Microphone {
-            let m = meter_rect(cx);
-            s.fill(m, color::BLACK);
-            s.bevel(m, Bevel::Sunken);
-            let inner = m.h - 4;
-            let lit = i32::from(if ch.muted { 0 } else { state.mic_level.min(100) }) * inner / 100;
-            for y in 0..lit {
-                let at = y * 100 / inner.max(1);
-                let c = if at >= 90 {
-                    color::RED
-                } else if at >= 70 {
-                    0xE0E000
-                } else {
-                    0x00C000
-                };
-                s.hline(m.x + 2, m.y + m.h - 3 - y, m.w - 4, c);
-            }
+            s.placed(meter_rect(cx), |s, m| {
+                s.fill(m, color::BLACK);
+                s.bevel(m, Bevel::Sunken);
+                let inner = m.h - 4;
+                let lit = i32::from(if ch.muted { 0 } else { state.mic_level.min(100) }) * inner / 100;
+                for y in 0..lit {
+                    let at = y * 100 / inner.max(1);
+                    let c = if at >= 90 {
+                        color::RED
+                    } else if at >= 70 {
+                        0xE0E000
+                    } else {
+                        0x00C000
+                    };
+                    s.hline(m.x + 2, m.y + m.h - 3 - y, m.w - 4, c);
+                }
+            });
         }
 
         // Knob
         let k_y = knob_y(ch.volume, ch.kind.max());
         let knob = Rect::new(track_x - (KNOB_W - TRACK_W) / 2, k_y, KNOB_W, KNOB_H);
-        s.fill(knob, color::FACE);
-        s.bevel(knob, Bevel::Raised);
-        // Ridge line on knob
-        s.hline(knob.x + 3, knob.y + KNOB_H / 2, KNOB_W - 6, color::SHADOW);
+        s.kept(knob, |s, knob| {
+            s.fill(knob, color::FACE);
+            s.bevel(knob, Bevel::Raised);
+            // Ridge line on knob
+            s.hline(knob.x + 3, knob.y + KNOB_H / 2, KNOB_W - 6, color::SHADOW);
+        });
 
         // Percentage display
         let pct_str = format!("{}%", ch.volume);
@@ -449,7 +454,7 @@ mod tests {
         state.mic_level = 95;
         let w = window_width(2);
         let mut s = Surface::new(w as usize, H as usize);
-        draw(&mut s, w, H, &state);
+        draw(&mut s, w, &state);
         assert_eq!(hit(cx + TRACK_OFFSET_X + 2, TRACK_Y, w, &state), Hit::Slider(1, 200));
     }
 
@@ -518,9 +523,9 @@ mod tests {
         let mut state = State::default();
         let w = window_width(1);
         let mut s = Surface::new(w as usize, H as usize);
-        draw(&mut s, w, H, &state);
+        draw(&mut s, w, &state);
         state.outputs = outputs(2);
         state.output = Some(1);
-        draw(&mut s, w, H, &state);
+        draw(&mut s, w, &state);
     }
 }

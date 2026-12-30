@@ -4,7 +4,7 @@
 //! off; this asks it for them (`dunstctl history`). Clear All forgets them;
 //! Do Not Disturb holds new ones back until it's turned off.
 
-use ferro_gfx::{color, ellipsize, text_width, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, ellipsize, text_width, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{Key, Keymap, Res};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -18,6 +18,11 @@ const W: i32 = 420;
 const H: i32 = 480;
 const ROW_H: i32 = 52;
 const LIST: Rect = Rect::new(10, 10, W - 20, H - 56);
+
+/// Where the notes go in it, and what takes up the room of a bigger window.
+const ROWS: Rect = Rect::new(LIST.x, LIST.y + 4, LIST.w, LIST.h - 4);
+const ZONES: Zones = &[(0, &[(200, 400)]), (H - 44, &[(292, 328)])];
+const BANDS: Bands = &[(100, 400)];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Note {
@@ -77,21 +82,22 @@ fn draw(s: &mut Surface, notes: &[Note], paused: bool, scroll: usize) {
     s.fill(Rect::new(0, 0, W, H), color::FACE);
     s.fill(LIST, color::WHITE);
     s.bevel(LIST, Bevel::Sunken);
-    let room = ((LIST.w - 20) / GLYPH_W) as usize;
+    let room = ((s.place(LIST).w - 20) / GLYPH_W) as usize;
     if notes.is_empty() {
         let said = "No new notifications";
-        s.text(LIST.x + (LIST.w - text_width(said)) / 2, LIST.y + 40, said, color::SHADOW);
+        s.placed(LIST, |s, r| s.text(r.x + (r.w - text_width(said)) / 2, r.y + 40, said, color::SHADOW));
     }
-    let rows = (LIST.h - 4) / ROW_H;
-    for (k, n) in notes.iter().skip(scroll).take(rows as usize).enumerate() {
-        let y = LIST.y + 4 + k as i32 * ROW_H;
-        let app = if n.app.is_empty() { "Notification" } else { &n.app };
-        s.text(LIST.x + 10, y + 4, &ellipsize(app, room), color::SHADOW);
-        s.text_bold(LIST.x + 10, y + 4 + GLYPH_H + 5, &ellipsize(&n.summary, room), color::BLACK);
-        let body = n.body.lines().next().unwrap_or("");
-        s.text(LIST.x + 10, y + 4 + 2 * (GLYPH_H + 5), &ellipsize(body, room), color::BLACK);
-        s.hline(LIST.x + 6, y + ROW_H - 3, LIST.w - 12, color::LIGHT);
-    }
+    s.rows(ROWS, ROW_H, |s, rows| {
+        for (k, n) in notes.iter().skip(scroll).take(rows).enumerate() {
+            let y = LIST.y + 4 + k as i32 * ROW_H;
+            let app = if n.app.is_empty() { "Notification" } else { &n.app };
+            s.text(LIST.x + 10, y + 4, &ellipsize(app, room), color::SHADOW);
+            s.text_bold(LIST.x + 10, y + 4 + GLYPH_H + 5, &ellipsize(&n.summary, room), color::BLACK);
+            let body = n.body.lines().next().unwrap_or("");
+            s.text(LIST.x + 10, y + 4 + 2 * (GLYPH_H + 5), &ellipsize(body, room), color::BLACK);
+            s.hline(LIST.x + 6, y + ROW_H - 3, LIST.w - 12, color::LIGHT);
+        }
+    });
     let (clear, dnd, close) = buttons();
     ferro_ui::button(s, clear, "Clear All", !notes.is_empty());
     ferro_ui::button(s, dnd, if paused { "[v] Do Not Disturb" } else { "[  ] Do Not Disturb" }, true);
@@ -125,22 +131,21 @@ fn main() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-notifications\0ferro-notifications\0")?;
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-notifications", (W, H))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
     let (mut notes, mut paused) = load();
     let mut scroll = 0usize;
-    let rows = ((LIST.h - 4) / ROW_H) as usize;
-
     let paint = |notes: &[Note], paused: bool, scroll: usize| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(ZONES, BANDS);
         draw(&mut s, notes, paused, scroll);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
     loop {
-        match conn.wait_for_event()? {
+        let event = fit.event(conn.wait_for_event()?);
+        let rows = fit.rows(ROWS, ROW_H);
+        match event {
             Event::Expose(e) if e.count == 0 => paint(&notes, paused, scroll)?,
             Event::ClientMessage(cm) if cm.data.as_data32()[0] == wm_delete => return Ok(()),
             Event::ButtonPress(b) => {

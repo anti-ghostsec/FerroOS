@@ -15,12 +15,12 @@ pub struct Win {
     pub depth: u8,
     pub delete: Atom,
     pub keymap: Keymap,
-    pub w: i32,
-    pub h: i32,
+    pub fit: ferro_ui::Fit,
 }
 
 impl Win {
-    pub fn open(title: &str, w: i32, h: i32) -> Res<Win> {
+    /// `called`: its name to the desktop, which keeps its size under it.
+    pub fn open(title: &str, called: &str, w: i32, h: i32) -> Res<Win> {
         let (conn, n) = RustConnection::connect(None)?;
         let screen = conn.setup().roots[n].clone();
         let (win, gc) = (conn.generate_id()?, conn.generate_id()?);
@@ -45,16 +45,15 @@ impl Win {
         conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
         conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
         conn.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[delete])?;
-        conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-programs\0ferro-programs\0")?;
-        ferro_ui::fixed_size(&conn, win, w, h)?;
+        let fit = ferro_ui::Fit::new(&conn, win, called, (w, h))?;
         conn.map_window(win)?;
         conn.flush()?;
         let keymap = Keymap::load(&conn)?;
-        Ok(Win { conn, win, gc, depth: screen.root_depth, delete, keymap, w, h })
+        Ok(Win { conn, win, gc, depth: screen.root_depth, delete, keymap, fit })
     }
 
     pub fn show(&self, s: &Surface) -> Res<()> {
-        ferro_ui::show(&self.conn, self.win, self.gc, self.depth, s, self.w, self.h)
+        self.fit.show(&self.conn, self.gc, self.depth, s)
     }
 
     pub fn focus(&self) -> Res<()> {
@@ -73,6 +72,10 @@ pub fn mods(state: KeyButMask) -> (bool, bool) {
 /// Windows 95's progress bar: a sunken box, filled with navy blocks as far
 /// as `fraction` (0 to 1).
 pub fn progress_bar(s: &mut Surface, r: Rect, fraction: f32) {
+    s.placed(r, |s, r| progress_bar_at(s, r, fraction));
+}
+
+fn progress_bar_at(s: &mut Surface, r: Rect, fraction: f32) {
     s.fill(r, color::WHITE);
     s.bevel(r, Bevel::Sunken);
     let inner = Rect::new(r.x + 3, r.y + 3, r.w - 6, r.h - 6);

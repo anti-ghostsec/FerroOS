@@ -4,7 +4,7 @@
 //! saving them asks for the password; the service (ferro-usbkill watch)
 //! picks them up at once.
 
-use ferro_gfx::{color, ellipsize, wrap, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, ellipsize, wrap, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{Key, Keymap, Res};
 use ferro_usbkill::{Action, Bus, Config, Device, Rule, When};
 use std::path::Path;
@@ -19,6 +19,9 @@ const H: i32 = 492;
 const ROWS: usize = 7;
 const ROW_H: i32 = 20;
 const LIST_Y: i32 = 222;
+/// What takes up the room of a bigger window: the devices.
+const ZONES: Zones = &[(0, &[(W - 45, W - 25)]), (200, &[(200, 430)]), (392, &[(300, 405)])];
+const BANDS: Bands = &[(LIST_Y, LIST_Y + ROWS as i32 * ROW_H)];
 const TOOL: &str = "/usr/local/sbin/ferro-usbkill";
 
 /// A device in the list: one plugged in now, or one on the lists that isn't.
@@ -103,6 +106,10 @@ fn controls(n: usize) -> Vec<(Rect, Ctl)> {
 }
 
 fn checkbox(s: &mut Surface, r: Rect, label: &str, on: bool, enabled: bool) {
+    s.placed(r, |s, r| checkbox_at(s, r, label, on, enabled));
+}
+
+fn checkbox_at(s: &mut Surface, r: Rect, label: &str, on: bool, enabled: bool) {
     let b = Rect::new(r.x, r.y + (r.h - 13) / 2, 13, 13);
     s.fill(b, if enabled { color::WHITE } else { color::FACE });
     s.bevel(b, Bevel::Sunken);
@@ -189,7 +196,7 @@ fn draw(s: &mut Surface, p: &Page) {
     for (i, e) in p.list.iter().take(ROWS).enumerate() {
         let r = row(i);
         let label = format!("{}  {}", e.name, e.rule);
-        let room = ((r.w - 172) / GLYPH_W) as usize;
+        let room = ((s.place(r).w - 172) / GLYPH_W) as usize;
         let y = r.y + (r.h - GLYPH_H) / 2;
         if e.present {
             s.text(r.x + 6, y, &ellipsize(&label, room), color::BLACK);
@@ -308,15 +315,14 @@ pub fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-settings\0ferro-settings\0")?;
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-settings-usbkill", (W, H))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
     let paint = |p: &Page| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(ZONES, BANDS);
         draw(&mut s, p);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
     let save_now = |page: &mut Page| {
         if let Some(warning) = needs_sure(page) {
@@ -330,7 +336,7 @@ pub fn run() -> Res<()> {
         }
     };
     loop {
-        match conn.wait_for_event()? {
+        match fit.event(conn.wait_for_event()?) {
             Event::Expose(e) if e.count == 0 => paint(&page)?,
             // Back from the rules file, or a device plugged in: as it is now
             // (unless there's something not yet saved).

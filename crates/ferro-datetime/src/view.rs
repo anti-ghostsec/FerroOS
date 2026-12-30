@@ -1,6 +1,6 @@
 //! Retro Windows 95 Date & Time Properties view and calendar math.
 
-use ferro_gfx::{color, icons, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, icons, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 
 pub const W: i32 = 340;
 pub const H: i32 = 330;
@@ -152,6 +152,12 @@ const CAL_GRID_Y: i32 = 72;
 const CELL_W: i32 = 22;
 const CELL_H: i32 = 18;
 
+/// What takes up the room of a bigger window: the calendar; OK and Cancel
+/// stay in the middle.
+pub const SPREAD: Zones =
+    &[(0, &[(W - 2, W)]), (20, &[(60, 130)]), (54, &[(CAL_GRID_X, CAL_GRID_X + 7 * CELL_W)]), (240, &[(45, 295)]), (290, &[(20, 80), (260, 320)])];
+pub const BANDS: Bands = &[(CAL_GRID_Y, CAL_GRID_Y + 6 * CELL_H)];
+
 const ZONE_GRP: Rect = Rect::new(10, 242, 320, 44);
 const ZONE_PREV: Rect = Rect::new(20, 258, 18, 18);
 const ZONE_NEXT: Rect = Rect::new(302, 258, 18, 18);
@@ -201,8 +207,8 @@ pub fn hit(x: i32, y: i32, state: &State) -> Hit {
     Hit::Nothing
 }
 
-pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
-    s.fill(Rect::new(0, 0, w, h), color::FACE);
+pub fn draw(s: &mut Surface, state: &State) {
+    s.fill(Rect::new(0, 0, W, H), color::FACE);
 
     // Tab Header
     let tab = Rect::new(10, 6, 90, 20);
@@ -223,8 +229,10 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
 
     let m_name = MONTH_NAMES.get((state.month.saturating_sub(1)) as usize).unwrap_or(&"Month");
     let header_str = format!("{} {}", m_name, state.year);
-    let hx = 42 + (110 - header_str.len() as i32 * GLYPH_W) / 2;
-    s.text(hx, 37, &header_str, color::BLACK);
+    let middle = |s: &mut Surface, r: Rect, text: &str, c: u32| {
+        s.placed(r, |s, r| s.text(r.x + (r.w - text.chars().count() as i32 * GLYPH_W) / 2, r.y + (r.h - GLYPH_H) / 2, text, c));
+    };
+    middle(s, Rect::new(42, 37, 110, GLYPH_H), &header_str, color::BLACK);
 
     s.button(NEXT_BTN, false);
     s.text(NEXT_BTN.x + 5, NEXT_BTN.y + 3, ">", color::BLACK);
@@ -232,8 +240,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
     // Day of week column headers
     let dows = ["S", "M", "T", "W", "T", "F", "S"];
     for (i, d) in dows.iter().enumerate() {
-        let cx = CAL_GRID_X + i as i32 * CELL_W + 7;
-        s.text(cx, 56, d, color::SHADOW);
+        middle(s, Rect::new(CAL_GRID_X + i as i32 * CELL_W, 56, CELL_W, GLYPH_H), d, color::SHADOW);
     }
     s.hline(CAL_GRID_X, 68, 7 * CELL_W, color::SHADOW);
 
@@ -248,14 +255,11 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         let r = Rect::new(CAL_GRID_X + col * CELL_W, CAL_GRID_Y + row * CELL_H, CELL_W, CELL_H);
 
         let d_str = format!("{d}");
-        let dx = r.x + (CELL_W - d_str.len() as i32 * GLYPH_W) / 2;
-        let dy = r.y + (CELL_H - GLYPH_H) / 2;
-
         if d == state.day {
             s.fill(r, color::NAVY);
-            s.text(dx, dy, &d_str, color::WHITE);
+            middle(s, r, &d_str, color::WHITE);
         } else {
-            s.text(dx, dy, &d_str, color::BLACK);
+            middle(s, r, &d_str, color::BLACK);
         }
     }
 
@@ -271,12 +275,12 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
 
     // Digital time display box
     let time_box = Rect::new(212, 115, 100, 26);
-    s.fill(time_box, color::WHITE);
-    s.bevel(time_box, Bevel::Sunken);
-
     let time_str = format!("{:02}:{:02}:{:02}", state.hour, state.min, state.sec);
-    let tx = time_box.x + (time_box.w - time_str.len() as i32 * GLYPH_W) / 2;
-    s.text_bold(tx, time_box.y + 7, &time_str, color::BLACK);
+    s.kept(time_box, |s, b| {
+        s.fill(b, color::WHITE);
+        s.bevel(b, Bevel::Sunken);
+        s.text_bold(b.x + (b.w - time_str.len() as i32 * GLYPH_W) / 2, b.y + 7, &time_str, color::BLACK);
+    });
 
     // How the clock is kept right.
     let (line1, line2) = match (state.auto, state.synced) {
@@ -296,10 +300,10 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
     s.text(ZONE_PREV.x + 5, ZONE_PREV.y + 5, "<", color::BLACK);
     s.button(ZONE_NEXT, false);
     s.text(ZONE_NEXT.x + 5, ZONE_NEXT.y + 5, ">", color::BLACK);
-    let room = ((ZONE_NEXT.x - ZONE_PREV.right() - 8) / GLYPH_W).max(1) as usize;
+    let between = Rect::new(ZONE_PREV.right(), ZONE_PREV.y, ZONE_NEXT.x - ZONE_PREV.right(), ZONE_PREV.h);
+    let room = ((s.place(between).w - 8) / GLYPH_W).max(1) as usize;
     let label: String = zone_label(&state.timezone).chars().take(room).collect();
-    let lx = ZONE_PREV.right() + (ZONE_NEXT.x - ZONE_PREV.right() - label.chars().count() as i32 * GLYPH_W) / 2;
-    s.text(lx, ZONE_PREV.y + 5, &label, color::BLACK);
+    middle(s, between, &label, color::BLACK);
 
     // Bottom buttons: OK, Cancel
     ferro_ui::default_button(s, OK_BTN, "OK", true);

@@ -1,6 +1,7 @@
 //! The taskbar and the Start menu: where their parts are and what they
 //! look like. Pure geometry and pixels (ferro-gfx), like `frame`.
 
+use crate::battery::Battery;
 use ferro_gfx::icons::{self, Icon};
 use ferro_gfx::{color, ellipsize, text_width, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
 use std::fs;
@@ -15,6 +16,9 @@ const TASK_W: i32 = 220;
 const TASK_ICON_MIN: i32 = 70;
 pub const CLOCK_W: i32 = 215;
 pub const TRAY_ICON_W: i32 = 18;
+/// The battery's place at the right end, after the clock, on a computer with
+/// one: the rest of the taskbar ends this much sooner (`rest_of`).
+const BATTERY_W: i32 = 62;
 /// Other programs' tray icons (Sunshine, Steam...): each a slot this wide,
 /// with the icon this big in it.
 const APP_SLOT_W: i32 = 20;
@@ -126,7 +130,11 @@ pub fn task_icon(class: &str) -> Option<Icon> {
         "ferro-network" => Some(icons::NETWORK),
         "ferro-taskmgr" => Some(icons::TASKMGR),
         "ferro-drives" => Some(icons::DRIVE),
-        "ferro-settings" | "ferro-info" | "ferro-programs" => Some(icons::COMPUTER),
+        "ferro-info" | "ferro-appearance" | "ferro-updates" => Some(icons::COMPUTER),
+        "ferro-properties" | "ferro-notifications" => Some(icons::FILE),
+        "ferro-datetime" => Some(icons::CLOCK),
+        "ferro-volume" | "ferro-enhancer" => Some(icons::SPEAKER),
+        _ if class.starts_with("ferro-settings") || class.starts_with("ferro-programs") => Some(icons::COMPUTER),
         "alacritty" | "lxterminal" | "xterm" => Some(icons::TERMINAL),
         "folio" | "leaflet" | "ferro-viewer" => Some(icons::FILE),
         "mpv" => Some(icons::SPEAKER),
@@ -200,6 +208,16 @@ pub enum BarPart {
     TrayRam,
     Tray,
     Nothing,
+}
+
+/// How far the taskbar's other parts go, on a screen `w` wide.
+pub fn rest_of(w: i32, battery: bool) -> i32 {
+    w - if battery { BATTERY_W } else { 0 }
+}
+
+/// Where the battery is, right of the clock.
+pub fn battery_rect(w: i32) -> Rect {
+    Rect::new(w - BATTERY_W - 4, 4, BATTERY_W, HEIGHT - 8)
 }
 
 pub fn clock_rect(w: i32) -> Rect {
@@ -336,7 +354,8 @@ pub fn hit(w: i32, count: usize, pinned_count: usize, apps: Apps, desks: Desks, 
     (0..count).find(|i| task_rect(w, count, *i, pinned_count, apps, desks).contains(x, y)).map_or(BarPart::Nothing, BarPart::Task)
 }
 
-/// Draws the taskbar, `w` wide.
+/// Draws the taskbar over the whole of `s`; `w`: how far all but the
+/// battery goes (`rest_of`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     s: &mut Surface,
@@ -349,10 +368,11 @@ pub fn draw(
     tray: &str,
     switches: Option<&ferro_sandbox::store::Switches>,
     in_use: (bool, bool, bool),
+    battery: Option<Battery>,
 ) {
-    s.fill(Rect::new(0, 0, w, HEIGHT), color::FACE);
-    s.hline(0, 0, w, color::FACE);
-    s.hline(0, 1, w, color::WHITE);
+    let whole = s.width as i32;
+    s.fill(Rect::new(0, 0, whole, HEIGHT), color::FACE);
+    s.hline(0, 1, whole, color::WHITE);
     s.button(START, start_open);
     let nudge = i32::from(start_open);
     s.text_bold(START.x + (START.w - text_width("Start")) / 2 + nudge, START.y + (START.h - GLYPH_H) / 2 + nudge, "Start", color::BLACK);
@@ -416,10 +436,14 @@ pub fn draw(
     // over its left end), then the network, volume, memory and clock.
     let c = clock_rect(w);
     let tray_box = apps_tray_rect(w, apps).map_or(c, |r| Rect::new(r.x, c.y, c.right() - r.x, c.h));
+    let tray_box = if battery.is_some() { Rect::new(tray_box.x, c.y, battery_rect(whole).right() - tray_box.x, c.h) } else { tray_box };
     s.bevel(tray_box, Bevel::Field);
     if let Some(r) = apps_more_rect(w, apps) {
         let label = if apps.open { ">" } else { "<" };
         s.text_bold(r.x + (r.w - text_width(label)) / 2, r.y + (r.h - GLYPH_H) / 2, label, color::BLACK);
+    }
+    if let Some(b) = battery {
+        draw_battery(s, battery_rect(whole), b);
     }
     let sw = switches.copied().unwrap_or_default();
     let icons = [(icons::NETWORK, sw.network), (icons::SPEAKER, true)];
@@ -466,6 +490,26 @@ pub fn draw(
         let draw_x = (text_x + offset).min(c.right() - text_width(tray) - 4);
         s.text(draw_x, c.y + (c.h - GLYPH_H) / 2, tray, color::BLACK);
     }
+}
+
+/// The battery, as full as it is, and how full in percent.
+fn draw_battery(s: &mut Surface, r: Rect, b: Battery) {
+    s.vline(r.x, r.y + 4, r.h - 8, color::SHADOW);
+    s.vline(r.x + 1, r.y + 4, r.h - 8, color::WHITE);
+    let (x, y) = (r.x + 6, r.y + (r.h - 16) / 2);
+    s.sprite(x, y, icons::BATTERY, 1);
+    let (rx, ry, rw, rh) = icons::BATTERY_ROOM;
+    let ink = if b.low() { color::RED } else { 0x008000 };
+    s.fill(Rect::new(x + rx, y + ry, (rw * b.percent + 50) / 100, rh), ink);
+    if b.charging {
+        // A bolt over it.
+        for (dx, dy, w) in [(7, 3, 2), (6, 4, 2), (5, 5, 2), (4, 6, 2), (3, 7, 7), (7, 8, 2), (6, 9, 2), (5, 10, 2), (4, 11, 2)] {
+            s.fill(Rect::new(x + dx - 1, y + dy, w + 2, 1), color::BLACK);
+            s.fill(Rect::new(x + dx, y + dy, w, 1), 0xFFFF00);
+        }
+    }
+    let label = format!("{}%", b.percent);
+    s.text(centred(x + 16, r.right() - 2, &label), r.y + (r.h - GLYPH_H) / 2, &label, if b.low() { color::RED } else { color::BLACK });
 }
 
 /// What the pointer is on, in a box of its own (it goes over the taskbar).
@@ -780,7 +824,7 @@ mod tests {
         let w = 1024;
         let bar = |tasks: &[Task]| {
             let mut s = Surface::new(w as usize, HEIGHT as usize);
-            draw(&mut s, w, tasks, &[], Apps::default(), Desks::default(), false, "512 MB  12:05 PM", None, (false, false, false));
+            draw(&mut s, w, tasks, &[], Apps::default(), Desks::default(), false, "512 MB  12:05 PM", None, (false, false, false), None);
             s
         };
         let title = "A title much longer than any button in the taskbar has room for";
@@ -798,6 +842,22 @@ mod tests {
         }
         // A tooltip wider than the screen is cut, not a crash.
         assert!(tip(&"x".repeat(400), 1000).width <= 1000);
+    }
+
+    #[test]
+    fn the_battery_is_right_of_the_clock() {
+        let w = 1366;
+        assert_eq!(rest_of(w, false), w);
+        let (rest, b) = (rest_of(w, true), battery_rect(w));
+        assert_eq!(clock_rect(rest).right(), b.x, "right against it");
+        assert!(b.right() <= w - 4);
+        assert_eq!(hit(rest, 0, 0, Apps::default(), Desks::default(), b.x + 5, 20), BarPart::Nothing);
+        // "100%" fits, and a low one is red.
+        assert!(b.x + 6 + 16 + text_width("100%") < b.right() - 2);
+        let mut s = Surface::new(w as usize, HEIGHT as usize);
+        let low = Battery { percent: 8, charging: false, plugged: false, minutes: None };
+        draw(&mut s, rest, &[], &[], Apps::default(), Desks::default(), false, "512 MB  12:05 PM", None, (false, false, false), Some(low));
+        assert!(s.pixels().contains(&color::RED));
     }
 
     #[test]

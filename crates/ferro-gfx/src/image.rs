@@ -402,6 +402,9 @@ pub fn encode_bmp(width: usize, height: usize, pixels: &[u32]) -> Vec<u8> {
 impl<'a> Surface<'a> {
     /// Draws an image onto the surface at 1:1 scale at `(x, y)`, respecting clipping.
     pub fn draw_image(&mut self, x: i32, y: i32, img: &DecodedImage) {
+        if self.grow.is_some() {
+            return self.placed(Rect::new(x, y, 1, 1), |s, r| s.draw_image(r.x, r.y, img));
+        }
         let img_rect = Rect::new(x, y, img.width as i32, img.height as i32);
         let clip = self.clip();
         let visible = img_rect.intersect(&clip);
@@ -423,6 +426,9 @@ impl<'a> Surface<'a> {
 
     /// Draws an image scaled to fill `dst` rectangle using nearest-neighbor sampling.
     pub fn draw_image_scaled(&mut self, dst: Rect, img: &DecodedImage) {
+        if self.grow.is_some() {
+            return self.placed(dst, |s, r| s.draw_image_scaled(r, img));
+        }
         let clip = self.clip();
         let visible = dst.intersect(&clip);
         if visible.w <= 0 || visible.h <= 0 || dst.w <= 0 || dst.h <= 0 || img.width == 0 || img.height == 0 {

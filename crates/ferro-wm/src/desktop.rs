@@ -5,19 +5,49 @@
 //! dragging icons across the desktop surface with persistence in
 //! `~/.config/ferro/desktop.conf`.
 
-use ferro_gfx::{color, icons, text_width, Rect, Surface, GLYPH_H};
+use ferro_gfx::{color, icons, text_width, Rect, Surface, GLYPH_H, GLYPH_W};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI32, Ordering};
 
-pub const ICON_W: i32 = 76;
-pub const ICON_H: i32 = 68;
-pub const ICON_SIZE: i32 = 32;
+/// How big the desktop's icons are (Display Properties, Screen): one of
+/// ICON_SIZES. The one desktop's, so the drawing and the hit tests agree.
+static ICON_SIZE: AtomicI32 = AtomicI32::new(32);
+pub const ICON_SIZES: [i32; 4] = [16, 32, 48, 64];
+
+pub fn icon_size() -> i32 {
+    ICON_SIZE.load(Ordering::Relaxed)
+}
+
+/// The size kept, before the desktop's icons are first read.
+pub fn start_with(size: i32) {
+    if ICON_SIZES.contains(&size) {
+        ICON_SIZE.store(size, Ordering::Relaxed);
+    }
+}
+
+/// An icon with its name under it: a name needs the width of the second
+/// smallest however small the icon is.
+pub fn icon_w() -> i32 {
+    (icon_size() + 44).max(76)
+}
+
+pub fn icon_h() -> i32 {
+    icon_size() + 36
+}
 
 pub const GRID_X: i32 = 20;
 pub const GRID_Y: i32 = 20;
-pub const GRID_STEP_Y: i32 = 76;
-pub const GRID_STEP_X: i32 = 84;
+
+/// From one place in the grid to the next.
+pub fn step_x() -> i32 {
+    icon_w() + 8
+}
+
+pub fn step_y() -> i32 {
+    icon_h() + 8
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemKind {
@@ -40,18 +70,18 @@ pub struct DesktopItem {
 
 impl DesktopItem {
     pub fn rect(&self) -> Rect {
-        Rect::new(self.x, self.y, ICON_W, ICON_H)
+        Rect::new(self.x, self.y, icon_w(), icon_h())
     }
 
     pub fn visual_rect(&self) -> Rect {
         let tw = text_width(&self.label);
         let tip_w = tw + 16;
         let tip_h = GLYPH_H + 8;
-        let tip_x_center = self.x + (ICON_W - tip_w) / 2;
+        let tip_x_center = self.x + (icon_w() - tip_w) / 2;
         let min_x = (self.x - 8).min(tip_x_center - 4).min(2);
-        let max_x = (self.x + ICON_W + 8).max(tip_x_center + tip_w + 4).max(self.x + tip_w);
+        let max_x = (self.x + icon_w() + 8).max(tip_x_center + tip_w + 4).max(self.x + tip_w);
         let min_y = (self.y - 6).max(0);
-        let max_y = self.y + ICON_H + tip_h + 12;
+        let max_y = self.y + icon_h() + tip_h + 12;
         Rect::new(min_x, min_y, max_x - min_x, max_y - min_y)
     }
 
@@ -118,13 +148,19 @@ pub struct DesktopManager {
     pending_place: Vec<(String, i32, i32, std::time::Instant)>,
 }
 
+/// Where an icon at a place goes when the grid's steps go from `was` to `now`.
+fn moved_place((x, y): Place, was: (i32, i32), now: (i32, i32)) -> Place {
+    let along = |v: i32, start: i32, was: i32, now: i32| start + (f64::from((v - start) * now) / f64::from(was)).round() as i32;
+    (along(x, GRID_X, was.0, now.0).max(0), along(y, GRID_Y, was.1, now.1).max(0))
+}
+
 impl DesktopManager {
     /// Files dropped from the file manager with the pointer at `(x, y)`:
     /// the first's icon goes there, the others below it.
     pub fn place_at(&mut self, names: &[String], x: i32, y: i32) {
         let now = std::time::Instant::now();
         for (k, name) in names.iter().enumerate() {
-            self.pending_place.push((name.clone(), (x - 36).max(0), (y - 20 + k as i32 * 76).max(0), now));
+            self.pending_place.push((name.clone(), (x - 36).max(0), (y - 20 + k as i32 * step_y()).max(0), now));
         }
     }
 
@@ -161,6 +197,28 @@ impl DesktopManager {
             self.save_positions();
         }
         placed
+    }
+
+    /// Icons of another size: each stays in its place in the grid, as far
+    /// along and down as the new steps make it.
+    pub fn set_icon_size(&mut self, size: i32, screen_w: i32, screen_h: i32) {
+        if size == icon_size() || !ICON_SIZES.contains(&size) {
+            return;
+        }
+        let was = (step_x(), step_y());
+        ICON_SIZE.store(size, Ordering::Relaxed);
+        let now = (step_x(), step_y());
+        let moved = |(x, y): Place| moved_place((x, y), was, now);
+        for it in &mut self.items {
+            (it.x, it.y) = moved((it.x, it.y));
+        }
+        for (own, meanwhile) in self.brought_in.values_mut() {
+            (*own, *meanwhile) = (moved(*own), moved(*meanwhile));
+        }
+        self.save_positions();
+        // Thumbnails anew, as sharp as they're shown.
+        self.thumbs_asked.clear();
+        self.refresh(screen_w, screen_h);
     }
 
     /// Takes the thumbnails made since last time; whether there were any.
@@ -220,17 +278,17 @@ pub fn desktop_dir() -> PathBuf {
 }
 
 pub fn find_free_slot_in_items(items: &[DesktopItem], target_x: i32, target_y: i32, screen_h: i32) -> (i32, i32) {
-    let max_rows = ((screen_h - 40 - GRID_Y) / GRID_STEP_Y).max(1);
-    let target_col = ((target_x - GRID_X + GRID_STEP_X / 2) / GRID_STEP_X).max(0);
-    let target_row = ((target_y - GRID_Y + GRID_STEP_Y / 2) / GRID_STEP_Y).max(0);
+    let max_rows = ((screen_h - 40 - GRID_Y) / step_y()).max(1);
+    let target_col = ((target_x - GRID_X + step_x() / 2) / step_x()).max(0);
+    let target_row = ((target_y - GRID_Y + step_y() / 2) / step_y()).max(0);
 
     let is_occupied = |x: i32, y: i32| -> bool {
-        let test_rect = Rect::new(x, y, ICON_W, ICON_H);
+        let test_rect = Rect::new(x, y, icon_w(), icon_h());
         items.iter().any(|it| it.rect().overlaps(&test_rect))
     };
 
-    let sx = GRID_X + target_col * GRID_STEP_X;
-    let sy = GRID_Y + target_row * GRID_STEP_Y;
+    let sx = GRID_X + target_col * step_x();
+    let sy = GRID_Y + target_row * step_y();
     if !is_occupied(sx, sy) {
         return (sx, sy);
     }
@@ -240,8 +298,8 @@ pub fn find_free_slot_in_items(items: &[DesktopItem], target_x: i32, target_y: i
 
     for col in 0..40 {
         for row in 0..max_rows {
-            let gx = GRID_X + col * GRID_STEP_X;
-            let gy = GRID_Y + row * GRID_STEP_Y;
+            let gx = GRID_X + col * step_x();
+            let gy = GRID_Y + row * step_y();
             if !is_occupied(gx, gy) {
                 let dx = i64::from(gx - target_x);
                 let dy = i64::from(gy - target_y);
@@ -299,12 +357,12 @@ impl DesktopManager {
 
     #[allow(dead_code)]
     pub fn find_free_slot(&self, target_x: i32, target_y: i32, exclude_idx: Option<usize>, screen_h: i32) -> (i32, i32) {
-        let max_rows = ((screen_h - 40 - GRID_Y) / GRID_STEP_Y).max(1);
-        let target_col = ((target_x - GRID_X + GRID_STEP_X / 2) / GRID_STEP_X).max(0);
-        let target_row = ((target_y - GRID_Y + GRID_STEP_Y / 2) / GRID_STEP_Y).max(0);
+        let max_rows = ((screen_h - 40 - GRID_Y) / step_y()).max(1);
+        let target_col = ((target_x - GRID_X + step_x() / 2) / step_x()).max(0);
+        let target_row = ((target_y - GRID_Y + step_y() / 2) / step_y()).max(0);
 
         let is_occupied = |x: i32, y: i32| -> bool {
-            let test_rect = Rect::new(x, y, ICON_W, ICON_H);
+            let test_rect = Rect::new(x, y, icon_w(), icon_h());
             for (i, it) in self.items.iter().enumerate() {
                 if Some(i) == exclude_idx {
                     continue;
@@ -316,8 +374,8 @@ impl DesktopManager {
             false
         };
 
-        let sx = GRID_X + target_col * GRID_STEP_X;
-        let sy = GRID_Y + target_row * GRID_STEP_Y;
+        let sx = GRID_X + target_col * step_x();
+        let sy = GRID_Y + target_row * step_y();
         if !is_occupied(sx, sy) {
             return (sx, sy);
         }
@@ -327,8 +385,8 @@ impl DesktopManager {
 
         for col in 0..40 {
             for row in 0..max_rows {
-                let gx = GRID_X + col * GRID_STEP_X;
-                let gy = GRID_Y + row * GRID_STEP_Y;
+                let gx = GRID_X + col * step_x();
+                let gy = GRID_Y + row * step_y();
                 if !is_occupied(gx, gy) {
                     let dx = i64::from(gx - target_x);
                     let dy = i64::from(gy - target_y);
@@ -443,7 +501,7 @@ impl DesktopManager {
         });
 
         // 2. My Computer underneath: (20, 96)
-        let (files_x, files_y) = positions.get("my computer").or_else(|| positions.get("files")).copied().unwrap_or((GRID_X, GRID_Y + GRID_STEP_Y));
+        let (files_x, files_y) = positions.get("my computer").or_else(|| positions.get("files")).copied().unwrap_or((GRID_X, GRID_Y + step_y()));
         new_items.push(DesktopItem {
             id: "My Computer".into(),
             label: "My Computer".into(),
@@ -456,7 +514,7 @@ impl DesktopManager {
         // 3. Wisp (the browser) underneath: (20, 172) (unless hidden, or
         // uninstalled). It keeps the place LibreWolf, the browser before it,
         // was moved to.
-        let mut next_slot_y = GRID_Y + 2 * GRID_STEP_Y;
+        let mut next_slot_y = GRID_Y + 2 * step_y();
         let mut next_slot_x = GRID_X;
 
         if !self.hidden.contains("wisp") && std::path::Path::new("/usr/local/bin/wisp").exists() {
@@ -469,7 +527,7 @@ impl DesktopManager {
                 y: wisp_y,
                 icon: icons::BROWSER,
             });
-            next_slot_y += GRID_STEP_Y;
+            next_slot_y += step_y();
         }
 
         // 4. Command Prompt underneath: (20, 248) (unless hidden)
@@ -483,7 +541,7 @@ impl DesktopManager {
                 y: term_y,
                 icon: icons::TERMINAL,
             });
-            next_slot_y += GRID_STEP_Y;
+            next_slot_y += step_y();
         }
 
         // 5. Scan ~/Desktop
@@ -519,7 +577,7 @@ impl DesktopManager {
                 }
 
                 let (x, y) = if let Some(&(px, py)) = positions.get(&id.to_lowercase()) {
-                    let rect = Rect::new(px, py, ICON_W, ICON_H);
+                    let rect = Rect::new(px, py, icon_w(), icon_h());
                     if new_items.iter().any(|it| it.rect().overlaps(&rect)) {
                         find_free_slot_in_items(&new_items, px, py, screen_h)
                     } else {
@@ -527,10 +585,10 @@ impl DesktopManager {
                     }
                 } else {
                     let (cur_x, cur_y) = find_free_slot_in_items(&new_items, next_slot_x, next_slot_y, screen_h);
-                    next_slot_y += GRID_STEP_Y;
-                    if next_slot_y + ICON_H > screen_h - 40 {
+                    next_slot_y += step_y();
+                    if next_slot_y + icon_h() > screen_h - 40 {
                         next_slot_y = GRID_Y;
-                        next_slot_x += GRID_STEP_X;
+                        next_slot_x += step_x();
                     }
                     (cur_x, cur_y)
                 };
@@ -575,9 +633,10 @@ impl DesktopManager {
             // Made aside: a big picture or a video takes a moment, and the
             // desktop mustn't wait for it. They arrive through take_thumbnails.
             let (tx, rx) = std::sync::mpsc::channel();
+            let size = icon_size().max(32) as _;
             std::thread::spawn(move || {
                 for (id, path) in thumb_jobs {
-                    if let Some(t) = ferro_associations::thumbs::thumbnail(&path, 32) {
+                    if let Some(t) = ferro_associations::thumbs::thumbnail(&path, size) {
                         if tx.send((id, t)).is_err() {
                             return;
                         }
@@ -603,18 +662,18 @@ impl DesktopManager {
     fn bring_in(&mut self, screen_w: i32, screen_h: i32) {
         for i in 0..self.items.len() {
             let (x, y) = (self.items[i].x, self.items[i].y);
-            if x + ICON_W / 2 <= screen_w && y + ICON_H / 2 <= screen_h - crate::bar::HEIGHT {
+            if x + icon_w() / 2 <= screen_w && y + icon_h() / 2 <= screen_h - crate::bar::HEIGHT {
                 continue;
             }
-            let last_col = ((screen_w - GRID_X - ICON_W) / GRID_STEP_X).max(0);
-            let last_row = ((screen_h - crate::bar::HEIGHT - GRID_Y) / GRID_STEP_Y - 1).max(0);
-            let near = (x.min(GRID_X + last_col * GRID_STEP_X), y.min(GRID_Y + last_row * GRID_STEP_Y));
+            let last_col = ((screen_w - GRID_X - icon_w()) / step_x()).max(0);
+            let last_row = ((screen_h - crate::bar::HEIGHT - GRID_Y) / step_y() - 1).max(0);
+            let near = (x.min(GRID_X + last_col * step_x()), y.min(GRID_Y + last_row * step_y()));
             let free = |cell: &(i32, i32)| {
-                let r = Rect::new(cell.0, cell.1, ICON_W, ICON_H);
+                let r = Rect::new(cell.0, cell.1, icon_w(), icon_h());
                 !self.items.iter().enumerate().any(|(j, it)| j != i && it.rect().overlaps(&r))
             };
             let far = |cell: &(i32, i32)| (cell.0 - near.0).pow(2) + (cell.1 - near.1).pow(2);
-            let cells = (0..=last_col).flat_map(|c| (0..=last_row).map(move |r| (GRID_X + c * GRID_STEP_X, GRID_Y + r * GRID_STEP_Y)));
+            let cells = (0..=last_col).flat_map(|c| (0..=last_row).map(move |r| (GRID_X + c * step_x(), GRID_Y + r * step_y())));
             // (With no room left at all, on top of another: still in reach.)
             let to = cells.filter(free).min_by_key(far).unwrap_or(near);
             (self.items[i].x, self.items[i].y) = to;
@@ -712,10 +771,10 @@ impl DesktopManager {
     /// Snaps all current items to grid coordinates.
     pub fn align_to_grid(&mut self, _screen_w: i32, _screen_h: i32) {
         for item in &mut self.items {
-            let col = ((item.x - GRID_X + GRID_STEP_X / 2) / GRID_STEP_X).max(0);
-            let row = ((item.y - GRID_Y + GRID_STEP_Y / 2) / GRID_STEP_Y).max(0);
-            item.x = GRID_X + col * GRID_STEP_X;
-            item.y = GRID_Y + row * GRID_STEP_Y;
+            let col = ((item.x - GRID_X + step_x() / 2) / step_x()).max(0);
+            let row = ((item.y - GRID_Y + step_y() / 2) / step_y()).max(0);
+            item.x = GRID_X + col * step_x();
+            item.y = GRID_Y + row * step_y();
         }
         self.save_positions();
     }
@@ -726,10 +785,10 @@ impl DesktopManager {
         for item in &mut self.items {
             item.x = cur_x;
             item.y = cur_y;
-            cur_y += GRID_STEP_Y;
-            if cur_y + ICON_H > screen_h - 40 {
+            cur_y += step_y();
+            if cur_y + icon_h() > screen_h - 40 {
                 cur_y = GRID_Y;
-                cur_x += GRID_STEP_X;
+                cur_x += step_x();
             }
         }
     }
@@ -754,8 +813,8 @@ impl DesktopManager {
     /// Moves an item to a new position and clamps to the desktop.
     pub fn move_item(&mut self, idx: usize, x: i32, y: i32, screen_w: i32, screen_h: i32) {
         if let Some(item) = self.items.get_mut(idx) {
-            item.x = x.clamp(0, (screen_w - ICON_W).max(0));
-            item.y = y.clamp(0, (screen_h - 32 - ICON_H).max(0));
+            item.x = x.clamp(0, (screen_w - icon_w()).max(0));
+            item.y = y.clamp(0, (screen_h - 32 - icon_h()).max(0));
         }
     }
 
@@ -799,34 +858,34 @@ impl DesktopManager {
         if self.align_to_grid {
             // Align anchor item to grid; shift all others by the exact same offset to preserve cluster layout
             if let Some(main_item) = self.items.get(main_idx) {
-                let target_col = ((main_item.x - GRID_X + GRID_STEP_X / 2) / GRID_STEP_X).max(0);
-                let target_row = ((main_item.y - GRID_Y + GRID_STEP_Y / 2) / GRID_STEP_Y).max(0);
-                let base_grid_x = GRID_X + target_col * GRID_STEP_X;
-                let base_grid_y = GRID_Y + target_row * GRID_STEP_Y;
+                let target_col = ((main_item.x - GRID_X + step_x() / 2) / step_x()).max(0);
+                let target_row = ((main_item.y - GRID_Y + step_y() / 2) / step_y()).max(0);
+                let base_grid_x = GRID_X + target_col * step_x();
+                let base_grid_y = GRID_Y + target_row * step_y();
                 let delta_x = base_grid_x - main_item.x;
                 let delta_y = base_grid_y - main_item.y;
 
                 if let Some(it) = self.items.get_mut(main_idx) {
-                    it.x = base_grid_x.clamp(0, (screen_w - ICON_W).max(0));
-                    it.y = base_grid_y.clamp(0, (screen_h - 32 - ICON_H).max(0));
+                    it.x = base_grid_x.clamp(0, (screen_w - icon_w()).max(0));
+                    it.y = base_grid_y.clamp(0, (screen_h - 32 - icon_h()).max(0));
                 }
                 for &(other_idx, _, _) in others {
                     if let Some(other_item) = self.items.get_mut(other_idx) {
-                        other_item.x = (other_item.x + delta_x).clamp(0, (screen_w - ICON_W).max(0));
-                        other_item.y = (other_item.y + delta_y).clamp(0, (screen_h - 32 - ICON_H).max(0));
+                        other_item.x = (other_item.x + delta_x).clamp(0, (screen_w - icon_w()).max(0));
+                        other_item.y = (other_item.y + delta_y).clamp(0, (screen_h - 32 - icon_h()).max(0));
                     }
                 }
             }
         } else {
             // Clamp group items to screen without scattering
             if let Some(main_item) = self.items.get_mut(main_idx) {
-                main_item.x = main_item.x.clamp(0, (screen_w - ICON_W).max(0));
-                main_item.y = main_item.y.clamp(0, (screen_h - 32 - ICON_H).max(0));
+                main_item.x = main_item.x.clamp(0, (screen_w - icon_w()).max(0));
+                main_item.y = main_item.y.clamp(0, (screen_h - 32 - icon_h()).max(0));
             }
             for &(other_idx, _, _) in others {
                 if let Some(other_item) = self.items.get_mut(other_idx) {
-                    other_item.x = other_item.x.clamp(0, (screen_w - ICON_W).max(0));
-                    other_item.y = other_item.y.clamp(0, (screen_h - 32 - ICON_H).max(0));
+                    other_item.x = other_item.x.clamp(0, (screen_w - icon_w()).max(0));
+                    other_item.y = other_item.y.clamp(0, (screen_h - 32 - icon_h()).max(0));
                 }
             }
         }
@@ -1225,7 +1284,7 @@ pub fn rename_rect(item: &DesktopItem, text: &str, screen_w: i32) -> Rect {
     let r = item.rect();
     let box_w = (text_width(text) + 16).clamp(64, 160);
     let box_x = (r.x + (r.w - box_w) / 2).clamp(2, (screen_w - box_w - 2).max(2));
-    Rect::new(box_x, r.y + ICON_SIZE + 4, box_w, GLYPH_H + 6)
+    Rect::new(box_x, r.y + icon_size() + 4, box_w, GLYPH_H + 6)
 }
 
 pub fn draw_item(
@@ -1244,14 +1303,14 @@ pub fn draw_item(
         s.bevel(hr, if selected { ferro_gfx::Bevel::Sunken } else { ferro_gfx::Bevel::Raised });
     }
 
-    // Draw 32x32 icon sprite centered or in-memory thumbnail
-    let icon_x = r.x + (r.w - ICON_SIZE) / 2;
+    // Its icon or thumbnail, in the middle
+    let icon_x = r.x + (r.w - icon_size()) / 2;
     let icon_y = r.y + 2;
     if let Some(thumb) = thumbnail {
-        s.draw_image_scaled(Rect::new(icon_x, icon_y, ICON_SIZE, ICON_SIZE), thumb);
-        s.bevel(Rect::new(icon_x - 1, icon_y - 1, ICON_SIZE + 2, ICON_SIZE + 2), ferro_gfx::Bevel::Sunken);
+        s.draw_image_scaled(Rect::new(icon_x, icon_y, icon_size(), icon_size()), thumb);
+        s.bevel(Rect::new(icon_x - 1, icon_y - 1, icon_size() + 2, icon_size() + 2), ferro_gfx::Bevel::Sunken);
     } else {
-        s.sprite(icon_x, icon_y, item.icon, 2);
+        s.sprite(icon_x, icon_y, item.icon, icon_size() / 16);
     }
 
     if let Some(ren) = renaming {
@@ -1261,9 +1320,9 @@ pub fn draw_item(
         return;
     }
 
-    // Format label into up to 2 wrapped lines (max 11 chars each so 66px <= 76px)
-    let lines = wrap_label(&item.label, 11);
-    let mut cur_y = r.y + ICON_SIZE + 4;
+    // Its name, in up to two lines.
+    let lines = wrap_label(&item.label, 11 + ((r.w - 76) / GLYPH_W) as usize);
+    let mut cur_y = r.y + icon_size() + 4;
     for line in &lines {
         let lw = text_width(line);
         let lx = r.x + (r.w - lw) / 2;
@@ -1283,7 +1342,7 @@ pub fn draw_item(
         let tip_w = text_width(&item.label) + 12;
         let tip_h = GLYPH_H + 6;
         let tip_x = (r.x + (r.w - tip_w) / 2).clamp(2, (s.width as i32 - tip_w - 2).max(2));
-        let tip_y = r.y + ICON_H + 2;
+        let tip_y = r.y + icon_h() + 2;
         let tip_rect = Rect::new(tip_x, tip_y, tip_w, tip_h);
         s.fill(tip_rect, 0xFFFFE1); // classic light yellow tooltip
         s.hline(tip_x, tip_y, tip_w, color::BLACK);
@@ -1353,7 +1412,7 @@ mod tests {
         };
         dm.align_to_grid(1024, 768);
         assert_eq!(dm.items[0].x, GRID_X);
-        assert_eq!(dm.items[0].y, GRID_Y + GRID_STEP_Y);
+        assert_eq!(dm.items[0].y, GRID_Y + step_y());
     }
 
     #[test]
@@ -1366,7 +1425,7 @@ mod tests {
         };
         dm.finish_move_item(0, 768);
         assert_eq!(dm.items[0].x, GRID_X);
-        assert_eq!(dm.items[0].y, GRID_Y + GRID_STEP_Y);
+        assert_eq!(dm.items[0].y, GRID_Y + step_y());
     }
 
     #[test]
@@ -1384,7 +1443,7 @@ mod tests {
         assert_eq!(dm.items[0].x, GRID_X);
         assert_eq!(dm.items[0].y, GRID_Y);
         assert_eq!(dm.items[1].x, GRID_X);
-        assert_eq!(dm.items[1].y, GRID_Y + GRID_STEP_Y);
+        assert_eq!(dm.items[1].y, GRID_Y + step_y());
     }
 
     #[test]
@@ -1401,6 +1460,17 @@ mod tests {
     }
 
     #[test]
+    fn icons_of_another_size_keep_their_places() {
+        // Third across, second down, whatever the size, and back again.
+        let (small, big) = ((84, 76), (116, 108));
+        let at = (GRID_X + 2 * 84, GRID_Y + 76);
+        assert_eq!(moved_place(at, small, big), (GRID_X + 2 * 116, GRID_Y + 108));
+        assert_eq!(moved_place(moved_place(at, small, big), big, small), at);
+        assert_eq!(moved_place((0, 0), small, big), (0, 0), "never off the screen");
+        assert_eq!((icon_w(), icon_h(), step_x(), step_y()), (76, 68, 84, 76), "as ever at 32");
+    }
+
+    #[test]
     fn a_smaller_screen_keeps_every_icon_in_reach() {
         let icon = |id: &str, x, y| DesktopItem { id: id.into(), label: id.into(), kind: ItemKind::Files, x, y, icon: icons::FILE };
         let items = vec![icon("Near", 20, 20), icon("Low", 20, 932), icon("Far", 1700, 932)];
@@ -1409,7 +1479,7 @@ mod tests {
         assert!(dm.brought_in.is_empty(), "there's room for all");
         dm.bring_in(1024, 768);
         for (i, a) in dm.items.iter().enumerate() {
-            assert!(a.x + ICON_W <= 1024 && a.y + ICON_H <= 768 - crate::bar::HEIGHT, "{} at {},{}", a.id, a.x, a.y);
+            assert!(a.x + icon_w() <= 1024 && a.y + icon_h() <= 768 - crate::bar::HEIGHT, "{} at {},{}", a.id, a.x, a.y);
             assert!(dm.items[..i].iter().all(|b| !b.rect().overlaps(&a.rect())), "{} on another", a.id);
         }
         assert_eq!((dm.items[0].x, dm.items[0].y), (20, 20));

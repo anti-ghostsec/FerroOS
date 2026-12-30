@@ -13,7 +13,7 @@
 //! selected), the same sheet shows them together and its changes (Read-only,
 //! Hidden, Restricted, Opens with) go to every one of them.
 
-use ferro_gfx::{color, icons, text_width, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, icons, text_width, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{button, default_button, dialog_answer, text_field_with_cursor, Key, Keymap, Res};
 use std::env;
 use std::fs;
@@ -38,6 +38,13 @@ const TAB_RECT: Rect = Rect::new(10, 8, 80, 22);
 const INFO_TAB: Rect = Rect::new(90, 10, 56, 20);
 const INFO_AREA: Rect = Rect::new(22, 42, W - 44, H - 92);
 
+/// What takes up the room of a bigger window: the values and the boxes, and
+/// going down the gaps between the groups (with a question over them, the
+/// question's own gap).
+const ZONES: Zones = &[(0, &[(W - 2, W)]), (29, &[(160, 188)]), (335, &[(300, 350)]), (H - 40, &[(92, 133)])];
+const BANDS: Bands = &[(84, 90), (138, 144), (240, 246), (300, 308)];
+const DLG_BANDS: Bands = &[(256, 276)];
+
 /// The two tabs, `info` the one in front.
 fn draw_tabs(s: &mut Surface, info: bool, with_info: bool) {
     let (front, back) =
@@ -57,7 +64,7 @@ fn draw_info(s: &mut Surface, panel: &ferro_info::Panel, applied: bool) {
     s.fill(Rect::new(0, 0, W, H), color::FACE);
     s.bevel(FRAME_RECT, Bevel::Raised);
     draw_tabs(s, true, true);
-    panel.draw(s, INFO_AREA);
+    s.placed(INFO_AREA, |s, area| panel.draw(s, area));
     default_button(s, OK_BTN, "OK", true);
     button(s, CANCEL_BTN, "Cancel", true);
     button(s, APPLY_BTN, "Apply", !applied);
@@ -945,7 +952,8 @@ fn draw(s: &mut Surface, v: &ViewState) {
 
     // Opens with
     s.text(26, 114, "Opens with:", color::SHADOW);
-    let opens_display = ferro_gfx::ellipsize(&props.opens_with, ((CHANGE_BTN.x - 126) / GLYPH_W).max(1) as usize);
+    let opens_display =
+        ferro_gfx::ellipsize(&props.opens_with, ((s.place(Rect::new(120, 114, CHANGE_BTN.x - 126, GLYPH_H)).w) / GLYPH_W).max(1) as usize);
     render_val(s, RowId::OpensWith, 114, &opens_display);
 
     if !props.any_dir {
@@ -957,7 +965,7 @@ fn draw(s: &mut Surface, v: &ViewState) {
     // Location
     s.text(26, 148, "Location:", color::SHADOW);
     let parent = props.location();
-    let loc = ferro_gfx::ellipsize(&parent, ((W - 140) / GLYPH_W).max(1) as usize);
+    let loc = ferro_gfx::ellipsize(&parent, ((s.place(Rect::new(120, 148, W - 140, GLYPH_H)).w) / GLYPH_W).max(1) as usize);
     render_val(s, RowId::Location, 148, &loc);
 
     // Size
@@ -1036,7 +1044,7 @@ fn draw(s: &mut Surface, v: &ViewState) {
             None => share_said,
         };
         let fg = if props.restrict_note.is_some() || props.share_note.is_some() { color::BLACK } else { color::SHADOW };
-        for (k, line) in ferro_gfx::wrap(&note, ((W - 48) / GLYPH_W) as usize).iter().take(2).enumerate() {
+        for (k, line) in ferro_gfx::wrap(&note, ((s.place(FRAME_RECT).w - 28) / GLYPH_W) as usize).iter().take(2).enumerate() {
             s.text(26, RES_NOTE_Y + k as i32 * (GLYPH_H + 2), line, fg);
         }
     }
@@ -1056,7 +1064,7 @@ fn draw(s: &mut Surface, v: &ViewState) {
         } else {
             String::new()
         };
-        for (k, line) in ferro_gfx::wrap(&note, ((W - 48) / GLYPH_W) as usize).iter().take(2).enumerate() {
+        for (k, line) in ferro_gfx::wrap(&note, ((s.place(FRAME_RECT).w - 28) / GLYPH_W) as usize).iter().take(2).enumerate() {
             s.text(26, RES_NOTE_Y + k as i32 * (GLYPH_H + 2), line, color::SHADOW);
         }
     }
@@ -1105,8 +1113,7 @@ fn draw(s: &mut Surface, v: &ViewState) {
     }
 }
 
-fn draw_drive_chart(s: &mut Surface, drive: &DriveProps) {
-    let (cx, cy) = (W / 2, 275);
+fn draw_drive_chart(s: &mut Surface, drive: &DriveProps, (cx, cy): (i32, i32)) {
     let rx = 72;
     let ry = 38;
     let depth = 14;
@@ -1161,7 +1168,7 @@ fn draw_drive_chart(s: &mut Surface, drive: &DriveProps) {
 
     let drive_label = format!("Drive {}:", drive.letter);
     let tw = text_width(&drive_label);
-    s.text((W - tw) / 2, cy + depth + ry + 12, &drive_label, color::BLACK);
+    s.text(cx - tw / 2, cy + depth + ry + 12, &drive_label, color::BLACK);
 }
 
 fn draw_drive(s: &mut Surface, drive: &DriveProps, label: &str, cursor: usize, sel: Option<(usize, usize)>, focused: bool) {
@@ -1220,7 +1227,7 @@ fn draw_drive(s: &mut Surface, drive: &DriveProps, label: &str, cursor: usize, s
     s.text(W - 85, 204, &cap_human, color::BLACK);
 
     // Pie chart
-    draw_drive_chart(s, drive);
+    s.kept(Rect::new(W / 2 - 80, 235, 160, 112), |s, r| draw_drive_chart(s, drive, (r.x + 80, r.y + 40)));
 
     // Buttons
     default_button(s, OK_BTN, "OK", true);
@@ -1283,20 +1290,20 @@ fn run() -> Res<()> {
         conn.create_gc(gc, win, &CreateGCAux::new())?;
 
         let keymap = Keymap::load(&conn)?;
-        ferro_ui::fixed_size(&conn, win, W, H)?;
+        let fit = ferro_ui::Fit::new(&conn, win, "ferro-properties", (W, H))?;
         conn.map_window(win)?;
         conn.flush()?;
 
         let repaint_drive = |label: &str, cursor: usize, sel: Option<(usize, usize)>, focused: bool| -> Res<()> {
-            let mut s = Surface::new(W as usize, H as usize);
+            let mut s = fit.surface(ZONES, BANDS);
             draw_drive(&mut s, &drive, label, cursor, sel, focused);
-            ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+            fit.show(&conn, gc, screen.root_depth, &s)
         };
 
         repaint_drive(&label_text, label_cursor, label_sel, label_focused)?;
 
         loop {
-            let event = conn.wait_for_event()?;
+            let event = fit.event(conn.wait_for_event()?);
             match event {
                 Event::Expose(e) if e.count == 0 => {
                     repaint_drive(&label_text, label_cursor, label_sel, label_focused)?;
@@ -1411,7 +1418,7 @@ fn run() -> Res<()> {
 
     let keymap = Keymap::load(&conn)?;
 
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-properties", (W, H))?;
     conn.map_window(win)?;
     conn.flush()?;
 
@@ -1424,10 +1431,10 @@ fn run() -> Res<()> {
                    copied_time: Option<Instant>,
                    dialog: Option<&OpenWithDialog>|
      -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(ZONES, if dialog.is_some() { DLG_BANDS } else { BANDS });
         let view = ViewState { props, name_text, name_cursor, name_sel, selected_row, select_all_details, copied_time, dialog };
         draw(&mut s, &view);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
 
     repaint(&props, &name_text, name_cursor, name_sel, selected_row, select_all_details, copied_time, dialog.as_ref())?;
@@ -1437,9 +1444,9 @@ fn run() -> Res<()> {
     let mut info_front = false;
     let mut last_click = 0u32;
     let repaint_info = |panel: &ferro_info::Panel, applied: bool| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(ZONES, BANDS);
         draw_info(&mut s, panel, applied);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
 
     // OK, Enter and Apply: one item's changes, or the several items' to each.
@@ -1456,7 +1463,7 @@ fn run() -> Res<()> {
     };
 
     loop {
-        let event = conn.wait_for_event()?;
+        let event = fit.event(conn.wait_for_event()?);
         // The Info tab in front: its events are the panel's, but for OK,
         // Cancel and Apply, which work as on General.
         if let (true, Some(panel)) = (info_front, info.as_mut()) {
@@ -1480,11 +1487,14 @@ fn run() -> Res<()> {
                     }
                     if FRAME_RECT.contains(x, y) {
                         let a = match e.detail {
-                            4 | 5 => panel.wheel(INFO_AREA, e.detail == 4),
+                            4 | 5 => panel.wheel(fit.place(INFO_AREA), e.detail == 4),
                             1 => {
                                 let double = e.time.wrapping_sub(last_click) < 400;
                                 last_click = e.time;
-                                panel.click(INFO_AREA, x, y, double)
+                                {
+                                    let (x, y) = fit.pointer();
+                                    panel.click(fit.place(INFO_AREA), x, y, double)
+                                }
                             }
                             _ => ferro_info::Action::None,
                         };
@@ -1496,7 +1506,7 @@ fn run() -> Res<()> {
                 }
                 Event::KeyPress(k) => {
                     let key = keymap.typed(k);
-                    let (taken, a) = panel.key(INFO_AREA, key);
+                    let (taken, a) = panel.key(fit.place(INFO_AREA), key);
                     if taken {
                         act(a, panel)?;
                         continue;
@@ -1674,7 +1684,7 @@ fn run() -> Res<()> {
                     if NAME_BOX.contains(x, y) && group.is_empty() {
                         selected_row = Some(RowId::Name);
                         select_all_details = false;
-                        let rel_x = x - (NAME_BOX.x + 5);
+                        let rel_x = fit.pointer().0 - (fit.place(NAME_BOX).x + 5);
                         let char_idx = (rel_x / GLYPH_W).max(0) as usize;
                         name_cursor = char_idx.min(name_text.len());
                         name_sel = None;

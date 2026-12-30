@@ -11,18 +11,34 @@ use x11rb::protocol::Event;
 
 const W: i32 = 680;
 const H: i32 = 500;
-const TEXT: Rect = Rect::new(12, 12, W - 24 - 16, H - 60);
-const SCROLL: Rect = Rect::new(TEXT.x + TEXT.w, TEXT.y, 16, TEXT.h);
 const LINE_H: i32 = GLYPH_H + 4;
-const CLOSE_BTN: Rect = Rect::new(W - 87, H - 36, 75, 24);
 
-fn rows() -> usize {
-    ((TEXT.h - 8) / LINE_H) as usize
+/// Where things are in a window `w` x `h` big.
+#[derive(Clone, Copy)]
+struct Places {
+    text: Rect,
+    scroll: Rect,
+    close: Rect,
+}
+
+impl Places {
+    fn new((w, h): (i32, i32)) -> Self {
+        let text = Rect::new(12, 12, w - 24 - 16, h - 60);
+        Self { text, scroll: Rect::new(text.x + text.w, text.y, 16, text.h), close: Rect::new(w - 87, h - 36, 75, 24) }
+    }
+
+    fn rows(&self) -> usize {
+        ((self.text.h - 8) / LINE_H) as usize
+    }
+
+    fn cols(&self) -> usize {
+        ((self.text.w - 12) / GLYPH_W) as usize
+    }
 }
 
 /// The scroll bar's thumb, for `top` of `total` lines with `rows` shown.
-fn thumb(top: usize, total: usize, rows: usize) -> Rect {
-    let track = Rect::new(SCROLL.x, SCROLL.y + 16, SCROLL.w, SCROLL.h - 32);
+fn thumb(scroll: Rect, top: usize, total: usize, rows: usize) -> Rect {
+    let track = Rect::new(scroll.x, scroll.y + 16, scroll.w, scroll.h - 32);
     if total <= rows {
         return track;
     }
@@ -41,39 +57,50 @@ fn arrow(s: &mut Surface, r: Rect, up: bool) {
     }
 }
 
-fn draw(s: &mut Surface, lines: &[String], top: usize) {
-    s.fill(Rect::new(0, 0, W, H), color::FACE);
-    s.fill(TEXT, color::WHITE);
-    s.bevel(Rect::new(TEXT.x, TEXT.y, TEXT.w + SCROLL.w, TEXT.h), Bevel::Sunken);
-    for (n, l) in lines.iter().skip(top).take(rows()).enumerate() {
-        s.text(TEXT.x + 6, TEXT.y + 5 + n as i32 * LINE_H, l, color::BLACK);
+fn draw(s: &mut Surface, lines: &[String], top: usize, at: &Places) {
+    let (text, scroll) = (at.text, at.scroll);
+    s.fill(Rect::new(0, 0, s.width as i32, s.height as i32), color::FACE);
+    s.fill(text, color::WHITE);
+    s.bevel(Rect::new(text.x, text.y, text.w + scroll.w, text.h), Bevel::Sunken);
+    for (n, l) in lines.iter().skip(top).take(at.rows()).enumerate() {
+        s.text(text.x + 6, text.y + 5 + n as i32 * LINE_H, l, color::BLACK);
     }
     // Windows 95's scroll bar: a dotted track, the thumb, an arrow each end.
-    let track = Rect::new(SCROLL.x, SCROLL.y + 16, SCROLL.w, SCROLL.h - 32);
+    let track = Rect::new(scroll.x, scroll.y + 16, scroll.w, scroll.h - 32);
     for y in track.y..track.bottom() {
         for x in track.x..track.right() {
             s.fill(Rect::new(x, y, 1, 1), if (x + y) % 2 == 0 { color::WHITE } else { color::LIGHT });
         }
     }
-    let t = thumb(top, lines.len(), rows());
+    let t = thumb(scroll, top, lines.len(), at.rows());
     s.fill(t, color::FACE);
     s.bevel(t, Bevel::Raised);
-    arrow(s, Rect::new(SCROLL.x, SCROLL.y, 16, 16), true);
-    arrow(s, Rect::new(SCROLL.x, SCROLL.bottom() - 16, 16, 16), false);
-    button(s, CLOSE_BTN, "Close", true);
+    arrow(s, Rect::new(scroll.x, scroll.y, 16, 16), true);
+    arrow(s, Rect::new(scroll.x, scroll.bottom() - 16, 16, 16), false);
+    button(s, at.close, "Close", true);
 }
 
 pub fn run(title: &str, file: &str) -> Res<()> {
     let text = std::fs::read_to_string(file).unwrap_or_else(|e| format!("{file} couldn't be read: {e}."));
-    let cols = ((TEXT.w - 12) / GLYPH_W) as usize;
-    let lines: Vec<String> = text.lines().flat_map(|l| proto::wrap(&proto::printable(l), cols)).collect();
-    let most = lines.len().saturating_sub(rows());
-    let w = Win::open(title, W, H)?;
-    let mut s = Surface::new(W as usize, H as usize);
+    let wrapped = |cols: usize| -> Vec<String> { text.lines().flat_map(|l| proto::wrap(&proto::printable(l), cols)).collect() };
+    let w = Win::open(title, "ferro-programs-text", W, H)?;
+    let mut cols = Places::new((W, H)).cols();
+    let mut lines = wrapped(cols);
     let mut top = 0usize;
     loop {
-        let before = top;
-        match w.conn.wait_for_event()? {
+        let ev = w.fit.event(w.conn.wait_for_event()?);
+        let at = Places::new(w.fit.size());
+        // Another width: the lines are broken anew, about where it was.
+        if at.cols() != cols {
+            cols = at.cols();
+            let was = lines.len().max(1);
+            lines = wrapped(cols);
+            top = top * lines.len() / was;
+        }
+        let most = lines.len().saturating_sub(at.rows());
+        top = top.min(most);
+        let (before, scroll) = (top, at.scroll);
+        match ev {
             Event::Expose(e) if e.count == 0 => {}
             Event::MapNotify(_) => {
                 w.focus()?;
@@ -85,17 +112,17 @@ pub fn run(title: &str, file: &str) -> Res<()> {
                 match b.detail {
                     4 => top = top.saturating_sub(3),
                     5 => top = (top + 3).min(most),
-                    1 if CLOSE_BTN.contains(x, y) => return Ok(()),
-                    1 if SCROLL.contains(x, y) => {
-                        let t = thumb(top, lines.len(), rows());
-                        top = if y < SCROLL.y + 16 {
+                    1 if at.close.contains(x, y) => return Ok(()),
+                    1 if scroll.contains(x, y) => {
+                        let t = thumb(scroll, top, lines.len(), at.rows());
+                        top = if y < scroll.y + 16 {
                             top.saturating_sub(1)
-                        } else if y >= SCROLL.bottom() - 16 {
+                        } else if y >= scroll.bottom() - 16 {
                             (top + 1).min(most)
                         } else if y < t.y {
-                            top.saturating_sub(rows())
+                            top.saturating_sub(at.rows())
                         } else if y >= t.bottom() {
-                            (top + rows()).min(most)
+                            (top + at.rows()).min(most)
                         } else {
                             top
                         };
@@ -115,10 +142,10 @@ pub fn run(title: &str, file: &str) -> Res<()> {
                     Key::Home => top = 0,
                     Key::End => top = most,
                     // Page Up / Page Down, and Space for a page on.
-                    Key::Char(' ') => top = (top + rows()).min(most),
+                    Key::Char(' ') => top = (top + at.rows()).min(most),
                     Key::Other => match k.detail {
-                        112 => top = top.saturating_sub(rows()),
-                        117 => top = (top + rows()).min(most),
+                        112 => top = top.saturating_sub(at.rows()),
+                        117 => top = (top + at.rows()).min(most),
                         _ => continue,
                     },
                     _ => continue,
@@ -129,7 +156,8 @@ pub fn run(title: &str, file: &str) -> Res<()> {
             }
             _ => continue,
         }
-        draw(&mut s, &lines, top);
+        let mut s = w.fit.surface(&[], &[]);
+        draw(&mut s, &lines, top, &at);
         w.show(&s)?;
     }
 }
@@ -140,10 +168,11 @@ mod tests {
 
     #[test]
     fn the_thumb_goes_from_top_to_bottom() {
-        let track_top = SCROLL.y + 16;
-        let track_bottom = SCROLL.bottom() - 16;
-        assert_eq!(thumb(0, 500, 30).y, track_top);
-        assert_eq!(thumb(470, 500, 30).bottom(), track_bottom);
-        assert_eq!(thumb(0, 10, 30).h, SCROLL.h - 32);
+        let scroll = Places::new((W, H)).scroll;
+        let track_top = scroll.y + 16;
+        let track_bottom = scroll.bottom() - 16;
+        assert_eq!(thumb(scroll, 0, 500, 30).y, track_top);
+        assert_eq!(thumb(scroll, 470, 500, 30).bottom(), track_bottom);
+        assert_eq!(thumb(scroll, 0, 10, 30).h, scroll.h - 32);
     }
 }

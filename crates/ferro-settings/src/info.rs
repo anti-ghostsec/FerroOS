@@ -205,7 +205,7 @@ fn draw(s: &mut Surface, rows: &[Row], copied: Option<bool>) {
     let list = Rect::new(10, TOP - 4, W - 20, n as i32 * ROW_H + 10);
     s.fill(list, color::WHITE);
     s.bevel(list, Bevel::Sunken);
-    let room = ((W - 20 - VALUE_X) / GLYPH_W) as usize;
+    let room = ((s.place(list).w - VALUE_X) / GLYPH_W) as usize;
     for (i, r) in rows.iter().enumerate() {
         let y = TOP + i as i32 * ROW_H + 8;
         s.text_bold(22, y, r.name, color::BLACK);
@@ -246,19 +246,18 @@ pub fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-settings\0ferro-settings\0")?;
-    ferro_ui::fixed_size(&conn, win, W, h)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-settings-info", (W, h))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
     let mut copied = None;
     let paint = |list: &[Row], copied: Option<bool>| -> Res<()> {
-        let mut s = Surface::new(W as usize, h as usize);
+        let mut s = fit.surface(&[(0, &[(260, 390)])], &[(TOP, TOP + list.len() as i32 * ROW_H)]);
         draw(&mut s, list, copied);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, h)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
     loop {
-        match conn.wait_for_event()? {
+        match fit.event(conn.wait_for_event()?) {
             Event::Expose(e) if e.count == 0 => paint(&list, copied)?,
             Event::FocusIn(_) => {
                 let new = rows(size);

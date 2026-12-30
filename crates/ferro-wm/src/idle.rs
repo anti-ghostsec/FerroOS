@@ -21,7 +21,7 @@ const EVERY: Duration = Duration::from_secs(10);
 /// What Display Properties chose.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Choice {
-    /// stars, matrix, rain, blank (a custom one runs as blank); None: no saver.
+    /// stars, matrix, rain, maze, blank (a custom one runs as blank); None: no saver.
     pub saver: Option<&'static str>,
     pub minutes: u64,
     pub lock: bool,
@@ -37,6 +37,7 @@ pub fn choice(text: &str) -> Choice {
         Some("stars") | None => Some("stars"),
         Some("matrix") => Some("matrix"),
         Some("rain") => Some("rain"),
+        Some("maze") => Some("maze"),
         Some("blank") | Some("custom") => Some("blank"),
         _ => None,
     };

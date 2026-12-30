@@ -6,7 +6,7 @@
 //!     ferro-info --via-desktop FILE   asks the desktop to open it (from
 //!                                     inside a sandbox that may start nothing)
 
-use ferro_gfx::{color, Rect, Surface};
+use ferro_gfx::{color, Rect};
 use ferro_info::{Action, Panel};
 use ferro_ui::{Key, Keymap, Res};
 use std::path::{Path, PathBuf};
@@ -66,8 +66,7 @@ fn run(conn: &RustConnection, screen: &Screen, path: &Path) -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-info\0ferro-info\0")?;
-    ferro_ui::fixed_size(conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(conn, win, "ferro-info", (W, H))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(conn)?;
@@ -75,10 +74,11 @@ fn run(conn: &RustConnection, screen: &Screen, path: &Path) -> Res<()> {
     let mut last_click = 0u32;
 
     let paint = |panel: &Panel| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        // The panel fits itself to the room there is.
+        let mut s = fit.surface(&[(0, &[(100, 600)])], &[(100, 400)]);
         s.fill(Rect::new(0, 0, W, H), color::FACE);
-        panel.draw(&mut s, AREA);
-        ferro_ui::show(conn, win, gc, screen.root_depth, &s, W, H)
+        s.placed(AREA, |s, area| panel.draw(s, area));
+        fit.show(conn, gc, screen.root_depth, &s)
     };
     let act = |a: Action, panel: &Panel| -> Res<()> {
         match a {
@@ -88,16 +88,19 @@ fn run(conn: &RustConnection, screen: &Screen, path: &Path) -> Res<()> {
     };
 
     loop {
-        match conn.wait_for_event()? {
+        let event = fit.event(conn.wait_for_event()?);
+        let area = fit.place(AREA);
+        match event {
             Event::Expose(e) if e.count == 0 => paint(&panel)?,
             Event::ClientMessage(cm) if cm.data.as_data32()[0] == wm_delete => return Ok(()),
             Event::ButtonPress(b) => {
                 let a = match b.detail {
-                    4 | 5 => panel.wheel(AREA, b.detail == 4),
+                    4 | 5 => panel.wheel(area, b.detail == 4),
                     1 => {
                         let double = b.time.wrapping_sub(last_click) < 400;
                         last_click = b.time;
-                        panel.click(AREA, i32::from(b.event_x), i32::from(b.event_y), double)
+                        let (x, y) = fit.pointer();
+                        panel.click(area, x, y, double)
                     }
                     _ => Action::None,
                 };
@@ -105,7 +108,7 @@ fn run(conn: &RustConnection, screen: &Screen, path: &Path) -> Res<()> {
             }
             Event::KeyPress(k) => {
                 let key = keymap.typed(&k);
-                let (taken, a) = panel.key(AREA, key);
+                let (taken, a) = panel.key(area, key);
                 if !taken && key == Key::Escape {
                     return Ok(());
                 }

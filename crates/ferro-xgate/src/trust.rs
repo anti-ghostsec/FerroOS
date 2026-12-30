@@ -58,7 +58,14 @@ const BUILT_IN: [(&str, bool, Args); 7] = [
     (
         "/usr/local/bin/ferro-screensaver",
         true,
-        Args::Only(&[&["--lock"], &["--stars", "--lock"], &["--matrix", "--lock"], &["--rain", "--lock"], &["--blank", "--lock"]]),
+        Args::Only(&[
+            &["--lock"],
+            &["--stars", "--lock"],
+            &["--matrix", "--lock"],
+            &["--rain", "--lock"],
+            &["--maze", "--lock"],
+            &["--blank", "--lock"],
+        ]),
     ),
     ("/usr/local/bin/ferro-logon", true, Args::Lock),
 ];

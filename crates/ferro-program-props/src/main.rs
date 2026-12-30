@@ -11,7 +11,7 @@
 #[allow(dead_code)]
 mod apps;
 
-use ferro_gfx::{color, ellipsize, icons, text_width, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, ellipsize, icons, text_width, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{button, default_button, dialog_answer, FocusKey, Key, Keymap, Res};
 use std::path::Path;
 use x11rb::connection::Connection;
@@ -26,6 +26,9 @@ const CANCEL_BTN: Rect = Rect::new(W - 165, H - 34, 72, 24);
 const APPLY_BTN: Rect = Rect::new(W - 85, H - 34, 72, 24);
 const UNINSTALL_BTN: Rect = Rect::new(12, H - 34, 96, 24);
 const FOLDERS_Y: i32 = 176;
+/// What takes up the room of a bigger window.
+const ZONES: Zones = &[(0, &[(200, 300)]), (FOLDERS_Y + 16, &[(150, 180), (320, 345)]), (H - 40, &[(110, 130)])];
+const BANDS: Bands = &[(145, 160), (274, 290)];
 
 /// The radio button for Start menu folder `i` (two columns of three).
 fn folder_rect(i: usize) -> Rect {
@@ -110,10 +113,10 @@ fn draw(s: &mut Surface, st: &State) {
     let frame = Rect::new(8, 8, W - 16, H - 52);
     s.bevel(frame, Bevel::Sunken);
     s.sprite(20, 20, icons::FERRO, 2);
-    s.text_bold(64, 30, &ellipsize(&st.app.name, 36), color::BLACK);
+    let room = ((s.place(Rect::new(110, 78, W - 120, GLYPH_H)).w) / GLYPH_W) as usize;
+    s.text_bold(64, 30, &ellipsize(&st.app.name, room + 4), color::BLACK);
     s.hline(18, 64, W - 36, color::SHADOW);
     s.hline(18, 65, W - 36, color::WHITE);
-    let room = ((W - 120) / GLYPH_W) as usize;
     let rows = [("Type:", "Program".to_string()), ("Starts:", st.app.exec.clone()), ("Installed:", st.installed.clone())];
     for (i, (label, value)) in rows.iter().enumerate() {
         let y = 78 + i as i32 * 22;
@@ -180,13 +183,14 @@ fn run(file: &str) -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
     conn.create_gc(gc, win, &CreateGCAux::new())?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-program-props", (W, H))?;
     conn.map_window(win)?;
     let keymap = Keymap::load(&conn)?;
 
     let paint = |st: &State| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(ZONES, BANDS);
         draw(&mut s, st);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
     let apply = |st: &mut State| -> Res<()> {
         if st.folder != st.saved {
@@ -201,7 +205,7 @@ fn run(file: &str) -> Res<()> {
     loop {
         let event = match pending.take() {
             Some(e) => e,
-            None => conn.wait_for_event()?,
+            None => fit.event(conn.wait_for_event()?),
         };
         match event {
             Event::Expose(e) if e.count == 0 => paint(&st)?,

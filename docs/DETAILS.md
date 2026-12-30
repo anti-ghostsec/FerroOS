@@ -127,7 +127,7 @@ FerroOS Heavy delivers a responsive, nostalgic Windows 95 user interface designe
   - **Smooth drawing (about 60 MB)**: Runs the `picom` compositor: VSync, no tearing, smooth dragging. Off by default to save memory.
   - **System sounds**: Turn the few soft system sounds (startup, errors, questions) on or off. Emptying the Recycle Bin is silent.
 - **Screen Saver Tab**:
-  - Choose between *Flying Stars*, *Phosphor Matrix*, *Digital Rain*, *Blank Screen*, or custom screensavers.
+  - Choose between *Flying Stars*, *Green Rain*, *Digital Rain*, *Creepy Maze*, *Blank Screen*, or custom screensavers.
   - **Browse... Custom Screensaver**: Easily browse and register any executable script or binary as a screensaver.
   - Adjust idle activation timeout (1–60 minutes) and toggle password protection on wake.
   - Full-screen **Preview** button and quick shortcut button to open the custom screensavers folder.
@@ -137,8 +137,9 @@ FerroOS Heavy delivers a responsive, nostalgic Windows 95 user interface designe
 
 ### Retro Screensavers & Screen Lock (`ferro-screensaver` / `Win+L`)
 - Authentic retro screensavers:
-  - **Flying Stars**: 3D starfield warp animation with depth perspective.
-  - **Phosphor Matrix**: Retro green phosphor cascading digital rain.
+  - **Flying Stars**: A flight through coloured stars that streak as they pass.
+  - **Green Rain**: Columns of green ones falling on black.
+  - **Creepy Maze**: A torchlit Halloween crypt, another one each time, with carved pumpkins, bats and ghosts.
   - **Digital Rain**: Green signs falling at three distances, glowing at the tip and fading behind it.
   - **Blank Screen**: Energy-saving power black display.
 - **Custom Screensavers**: Drop any executable or shell script into `~/.local/share/ferro/screensavers/` to automatically register it in the Appearance picker.

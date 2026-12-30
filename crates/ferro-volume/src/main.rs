@@ -6,7 +6,6 @@
 mod mpris;
 mod view;
 
-use ferro_gfx::Surface;
 use ferro_ui::Res;
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -301,6 +300,7 @@ fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
 
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-volume", (cur_w, H))?;
     conn.create_gc(gc, win, &CreateGCAux::new())?;
     conn.map_window(win)?;
     conn.flush()?;
@@ -332,16 +332,16 @@ fn run() -> Res<()> {
         }
     }
 
-    let repaint = |state: &State, w: i32| -> Res<()> {
-        let mut s = Surface::new(w as usize, H as usize);
-        draw(&mut s, w, H, state);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, w, H)
+    let repaint = |state: &State| -> Res<()> {
+        let mut s = fit.surface(&[], view::BANDS);
+        draw(&mut s, fit.size().0, state);
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
 
-    repaint(&state, cur_w)?;
+    repaint(&state)?;
 
     loop {
-        let event = conn.wait_for_event()?;
+        let event = fit.event(conn.wait_for_event()?);
         match event {
             Event::ClientMessage(e) => {
                 let data = e.data.as_data32();
@@ -352,7 +352,7 @@ fn run() -> Res<()> {
                     let now = level.load(Ordering::Relaxed);
                     if now != state.mic_level {
                         state.mic_level = now;
-                        repaint(&state, cur_w)?;
+                        repaint(&state)?;
                     }
                 }
                 if e.type_ == tick_atom && state.dragging.is_none() {
@@ -365,15 +365,20 @@ fn run() -> Res<()> {
                     refresh_channels(&mut state);
                     let next_len = state.channels.len();
                     if prev_len != next_len {
+                        // One made wider by hand stays so, if they fit.
+                        let (had, now) = (cur_w, fit.size().0);
                         cur_w = window_width(next_len);
-                        let new_wx = (sw - cur_w - 10).max(10);
-                        let _ = conn.configure_window(win, &ConfigureWindowAux::new().width(cur_w as u32).x(new_wx));
+                        fit.relaid(&conn, cur_w, H)?;
+                        if now == had || now < cur_w {
+                            let new_wx = (sw - cur_w - 10).max(10);
+                            let _ = conn.configure_window(win, &ConfigureWindowAux::new().width(cur_w as u32).x(new_wx));
+                        }
                     }
-                    repaint(&state, cur_w)?;
+                    repaint(&state)?;
                 }
             }
             Event::Expose(_) => {
-                repaint(&state, cur_w)?;
+                repaint(&state)?;
             }
             Event::KeyPress(e) => {
                 match e.detail {
@@ -382,12 +387,12 @@ fn run() -> Res<()> {
                     // Left arrow
                     113 => {
                         state.selected_col = state.selected_col.saturating_sub(1);
-                        repaint(&state, cur_w)?;
+                        repaint(&state)?;
                     }
                     // Right arrow
                     114 => {
                         state.selected_col = (state.selected_col + 1).min(state.channels.len().saturating_sub(1));
-                        repaint(&state, cur_w)?;
+                        repaint(&state)?;
                     }
                     // Up arrow (+5%), Down arrow (-5%), PgUp (+20%), PgDown (-20%)
                     111 | 116 | 112 | 117 => {
@@ -406,7 +411,7 @@ fn run() -> Res<()> {
                                     ch.muted = false;
                                 }
                                 apply_channel(ch);
-                                repaint(&state, cur_w)?;
+                                repaint(&state)?;
                             }
                         }
                     }
@@ -420,7 +425,7 @@ fn run() -> Res<()> {
                                 ch.volume = if ch.saved_volume > 0 { ch.saved_volume } else { 80 };
                             }
                             apply_channel(ch);
-                            repaint(&state, cur_w)?;
+                            repaint(&state)?;
                         }
                     }
                     _ => {}
@@ -428,7 +433,7 @@ fn run() -> Res<()> {
             }
             Event::ButtonPress(e) => {
                 let (x, y) = (i32::from(e.event_x), i32::from(e.event_y));
-                match hit(x, y, cur_w, &state) {
+                match hit(x, y, fit.size().0, &state) {
                     Hit::Slider(col, vol) => {
                         state.selected_col = col;
                         state.dragging = Some(col);
@@ -439,7 +444,7 @@ fn run() -> Res<()> {
                             }
                             apply_channel(ch);
                         }
-                        repaint(&state, cur_w)?;
+                        repaint(&state)?;
                     }
                     Hit::ToggleMute(col) => {
                         state.selected_col = col;
@@ -452,11 +457,11 @@ fn run() -> Res<()> {
                             }
                             apply_channel(ch);
                         }
-                        repaint(&state, cur_w)?;
+                        repaint(&state)?;
                     }
                     Hit::SelectCol(col) => {
                         state.selected_col = col;
-                        repaint(&state, cur_w)?;
+                        repaint(&state)?;
                     }
                     Hit::ToggleEcho => {
                         if let Some(on) = state.echo {
@@ -464,7 +469,7 @@ fn run() -> Res<()> {
                             state.echo = query_echo();
                             refresh_channels(&mut state);
                         }
-                        repaint(&state, cur_w)?;
+                        repaint(&state)?;
                     }
                     h @ (Hit::OutputPrev | Hit::OutputNext) => {
                         if let Some(i) = view::step_output(&state, h == Hit::OutputNext) {
@@ -472,7 +477,7 @@ fn run() -> Res<()> {
                             refresh_outputs(&mut state);
                             refresh_channels(&mut state);
                         }
-                        repaint(&state, cur_w)?;
+                        repaint(&state)?;
                     }
                     Hit::OutputTest => {
                         let _ = Command::new(FERRO_AUDIO).arg("test").spawn().map(|mut c| std::thread::spawn(move || c.wait()));
@@ -503,7 +508,7 @@ fn run() -> Res<()> {
                             if ch.kind != ChannelKind::Microphone {
                                 apply_channel(ch);
                             }
-                            repaint(&state, cur_w)?;
+                            repaint(&state)?;
                         }
                     }
                 }

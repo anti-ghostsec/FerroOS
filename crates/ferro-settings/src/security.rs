@@ -199,17 +199,20 @@ fn draw(s: &mut Surface, checks: &[Check], h: i32) {
     };
     s.text_bold(14, 14, &head, if bad == 0 { 0x008000 } else { color::RED });
     for (i, c) in checks.iter().enumerate() {
-        let r = row(i);
-        s.fill(r, color::WHITE);
-        s.bevel(r, Bevel::Sunken);
-        let mark = if c.ok { 0x008000 } else { color::RED };
-        s.fill(Rect::new(r.x + 10, r.y + (r.h - 12) / 2, 12, 12), mark);
-        s.text_bold(r.x + 32, r.y + 8, c.name, color::BLACK);
-        let room = ((r.w - 32 - 124) / GLYPH_W) as usize;
-        s.text(r.x + 32, r.y + 8 + GLYPH_H + 6, &ellipsize(&c.said, room), color::BLACK);
-        if let Some((label, _)) = c.fix {
-            ferro_ui::button(s, fix_button(i), label, true);
-        }
+        s.placed(row(i), |s, r| {
+            s.fill(r, color::WHITE);
+            s.bevel(r, Bevel::Sunken);
+            let mark = if c.ok { 0x008000 } else { color::RED };
+            s.fill(Rect::new(r.x + 10, r.y + (r.h - 12) / 2, 12, 12), mark);
+            let room = ((r.w - 32 - 124) / GLYPH_W) as usize;
+            // The two lines together, in the middle of a taller row.
+            let top = r.y + (r.h - (ROW_H - 4)) / 2;
+            s.text_bold(r.x + 32, top + 8, c.name, color::BLACK);
+            s.text(r.x + 32, top + 8 + GLYPH_H + 6, &ellipsize(&c.said, room), color::BLACK);
+            if let Some((label, _)) = c.fix {
+                ferro_ui::button(s, Rect::new(r.right() - 110, r.y + (r.h - 26) / 2, 100, 26), label, true);
+            }
+        });
     }
 }
 
@@ -241,18 +244,17 @@ pub fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-settings\0ferro-settings\0")?;
-    ferro_ui::fixed_size(&conn, win, W, h)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-settings-security", (W, h))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
     let paint = |list: &[Check]| -> Res<()> {
-        let mut s = Surface::new(W as usize, h as usize);
+        let mut s = fit.surface(&[(0, &[(300, 480)])], &[(row(0).y, row(list.len()).y)]);
         draw(&mut s, list, h);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, h)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
     loop {
-        match conn.wait_for_event()? {
+        match fit.event(conn.wait_for_event()?) {
             Event::Expose(e) if e.count == 0 => paint(&list)?,
             // Back from putting something right: how it is now.
             Event::FocusIn(_) => {

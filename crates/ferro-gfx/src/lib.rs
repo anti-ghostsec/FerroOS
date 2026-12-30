@@ -110,11 +110,20 @@ pub struct Surface<'a> {
     pixels: Pixels<'a>,
     /// Drawing outside this rectangle is skipped (damage-limited redraws).
     clip: Rect,
+    /// A window bigger than it was laid out for: where things go in it.
+    grow: Option<Grow>,
 }
 
 impl Surface<'static> {
     pub fn new(width: usize, height: usize) -> Self {
-        Self { width, height, stride: width, pixels: Pixels::Owned(vec![0; width * height]), clip: Rect::new(0, 0, width as i32, height as i32) }
+        Self {
+            width,
+            height,
+            stride: width,
+            pixels: Pixels::Owned(vec![0; width * height]),
+            clip: Rect::new(0, 0, width as i32, height as i32),
+            grow: None,
+        }
     }
 }
 
@@ -122,17 +131,67 @@ impl<'a> Surface<'a> {
     /// Draws directly into `buf`, so no private copy of the screen exists.
     pub fn borrowed(buf: &'a mut [u32], width: usize, height: usize, stride: usize) -> Self {
         assert!(stride >= width && buf.len() >= stride * (height.max(1) - 1) + width, "buffer too small");
-        Self { width, height, stride, pixels: Pixels::Borrowed(buf), clip: Rect::new(0, 0, width as i32, height as i32) }
+        Self { width, height, stride, pixels: Pixels::Borrowed(buf), clip: Rect::new(0, 0, width as i32, height as i32), grow: None }
     }
 
     /// Like [`Surface::borrowed`], for a 16-bit RGB565 buffer.
     pub fn borrowed_565(buf: &'a mut [u16], width: usize, height: usize, stride: usize) -> Self {
         assert!(stride >= width && buf.len() >= stride * (height.max(1) - 1) + width, "buffer too small");
-        Self { width, height, stride, pixels: Pixels::Borrowed565(buf), clip: Rect::new(0, 0, width as i32, height as i32) }
+        Self { width, height, stride, pixels: Pixels::Borrowed565(buf), clip: Rect::new(0, 0, width as i32, height as i32), grow: None }
+    }
+
+    /// From here on everything is drawn where `g` puts it.
+    pub fn set_grow(&mut self, g: Option<Grow>) {
+        self.grow = g;
+    }
+
+    /// Draws something of one piece: `f` gets `r` where it really is, and
+    /// draws there pixel for pixel (a label centred, a whole panel).
+    pub fn placed<R>(&mut self, r: Rect, f: impl FnOnce(&mut Self, Rect) -> R) -> R {
+        let g = self.grow.take();
+        let out = f(self, g.as_ref().map_or(r, |g| g.place(r)));
+        self.grow = g;
+        out
+    }
+
+    /// As `placed`, at the size laid out, in the middle of where it goes: a
+    /// knob, a clock's face, a tick box.
+    pub fn kept<R>(&mut self, r: Rect, f: impl FnOnce(&mut Self, Rect) -> R) -> R {
+        self.placed(r, |s, to| f(s, Rect::new(to.x + (to.w - r.w) / 2, to.y + (to.h - r.h) / 2, r.w, r.h)))
+    }
+
+    /// Draws a list's rows: from the top of `r` down one for one, so more of
+    /// them fit when it's higher; `f` is told how many of `row` pixels do.
+    pub fn rows<R>(&mut self, r: Rect, row: i32, f: impl FnOnce(&mut Self, usize) -> R) -> R {
+        let n = (self.place(r).h / row).max(0) as usize;
+        let g = self.grow.take();
+        self.grow = g.as_ref().map(|g| g.rows_from(r.y));
+        let out = f(self, n);
+        self.grow = g;
+        out
+    }
+
+    /// Draws what's laid out in `from` as big as goes in `r`, in proportion
+    /// and in the middle: a picture made of parts.
+    pub fn scaled<R>(&mut self, from: Rect, r: Rect, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.placed(r, |s, r| {
+            let (w, h) = if r.w * from.h <= r.h * from.w { (r.w, r.w * from.h / from.w) } else { (r.h * from.w / from.h, r.h) };
+            let (w, h) = (w.max(from.w), h.max(from.h));
+            s.grow = Some(Grow::scaled(from, Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h)));
+            let out = f(s);
+            s.grow = None;
+            out
+        })
+    }
+
+    /// Where `r` really is.
+    pub fn place(&self, r: Rect) -> Rect {
+        self.grow.as_ref().map_or(r, |g| g.place(r))
     }
 
     /// Restricts drawing to `r` (or the whole surface for `None`).
     pub fn set_clip(&mut self, r: Option<Rect>) {
+        let r = r.map(|r| self.place(r));
         let full = Rect::new(0, 0, self.width as i32, self.height as i32);
         self.clip = r.map_or(full, |r| r.intersect(&full));
     }
@@ -187,6 +246,7 @@ impl<'a> Surface<'a> {
 
     #[inline]
     pub fn put(&mut self, x: i32, y: i32, c: u32) {
+        let (x, y) = self.grow.as_ref().map_or((x, y), |g| g.point(x, y));
         if self.clip.contains(x, y) {
             let i = y as usize * self.stride + x as usize;
             match &mut self.pixels {
@@ -198,6 +258,7 @@ impl<'a> Surface<'a> {
     }
 
     pub fn fill(&mut self, r: Rect, c: u32) {
+        let r = self.place(r);
         let r = r.intersect(&self.clip);
         let x0 = r.x.max(0) as usize;
         let y0 = r.y.max(0) as usize;
@@ -228,6 +289,12 @@ impl<'a> Surface<'a> {
 
     /// Bresenham line, endpoints inclusive.
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: u32) {
+        if let Some(g) = self.grow.take() {
+            let ((x0, y0), (x1, y1)) = (g.point(x0, y0), g.point(x1, y1));
+            self.line(x0, y0, x1, y1, c);
+            self.grow = Some(g);
+            return;
+        }
         let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
         let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
         let (mut x, mut y, mut err) = (x0, y0, dx + dy);
@@ -257,6 +324,9 @@ impl<'a> Surface<'a> {
     }
 
     pub fn bevel(&mut self, r: Rect, style: Bevel) {
+        if self.grow.is_some() {
+            return self.placed(r, |s, r| s.bevel(r, style));
+        }
         let (outer, inner) = match style {
             Bevel::Raised => ((WHITE, BLACK), Some((LIGHT, SHADOW))),
             Bevel::Pressed => ((BLACK, WHITE), Some((SHADOW, LIGHT))),
@@ -290,6 +360,9 @@ impl<'a> Surface<'a> {
 
     /// Etched frame with a caption cut into its top edge.
     pub fn group_box(&mut self, r: Rect, label: &str) {
+        if self.grow.is_some() {
+            return self.placed(r, |s, r| s.group_box(r, label));
+        }
         self.edge(Rect::new(r.x + 1, r.y + 1, r.w - 1, r.h - 1), WHITE, WHITE);
         self.edge(Rect::new(r.x, r.y, r.w - 1, r.h - 1), SHADOW, SHADOW);
         let lw = text_width(label) + 4;
@@ -298,6 +371,14 @@ impl<'a> Surface<'a> {
     }
 
     pub fn scrollbar(&mut self, sb: &Scrollbar, up_held: bool, down_held: bool) {
+        if let Some(g) = self.grow.take() {
+            let up = g.place(sb.up);
+            let down = g.place(sb.down);
+            let at = Scrollbar { up, down, track: g.place(sb.track), thumb: g.place(sb.thumb) };
+            self.scrollbar(&at, up_held, down_held);
+            self.grow = Some(g);
+            return;
+        }
         // Track: the classic white/face checkerboard.
         let t = sb.track;
         for y in t.y.max(0)..t.bottom() {
@@ -317,6 +398,9 @@ impl<'a> Surface<'a> {
 
     /// Draws `s` with its top-left at (x, y); returns the advance in pixels.
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: u32) -> i32 {
+        if self.grow.is_some() {
+            return self.placed(Rect::new(x, y, 1, 1), |t, r| t.text(r.x, r.y, s, c));
+        }
         let mut cx = x;
         let clip = self.clip;
         for ch in s.chars() {
@@ -338,12 +422,18 @@ impl<'a> Surface<'a> {
     }
 
     pub fn text_bold(&mut self, x: i32, y: i32, s: &str, c: u32) -> i32 {
+        if self.grow.is_some() {
+            return self.placed(Rect::new(x, y, 1, 1), |t, r| t.text_bold(r.x, r.y, s, c));
+        }
         self.text(x + 1, y, s, c);
         self.text(x, y, s, c) + 1
     }
 
     /// Grayed-out text with the Win95 etched highlight.
     pub fn text_disabled(&mut self, x: i32, y: i32, s: &str) -> i32 {
+        if self.grow.is_some() {
+            return self.placed(Rect::new(x, y, 1, 1), |t, r| t.text_disabled(r.x, r.y, s));
+        }
         self.text(x + 1, y + 1, s, WHITE);
         self.text(x, y, s, SHADOW)
     }
@@ -351,6 +441,9 @@ impl<'a> Surface<'a> {
     /// Text rotated 90 degrees counter-clockwise, reading bottom to top,
     /// starting at (x, bottom). Used for the Start menu banner.
     pub fn text_vertical(&mut self, x: i32, bottom: i32, s: &str, c: u32) -> i32 {
+        if self.grow.is_some() {
+            return self.placed(Rect::new(x, bottom, 1, 1), |t, r| t.text_vertical(r.x, r.y, s, c));
+        }
         let mut cy = bottom;
         for ch in s.chars() {
             for (row, bits) in glyph(ch).iter().enumerate() {
@@ -367,6 +460,9 @@ impl<'a> Surface<'a> {
 
     /// Draws a character-art sprite (see [`icons`]) at `scale`x.
     pub fn sprite(&mut self, x: i32, y: i32, rows: &[&str], scale: i32) {
+        if self.grow.is_some() {
+            return self.placed(Rect::new(x, y, 1, 1), |t, r| t.sprite(r.x, r.y, rows, scale));
+        }
         let w = rows.first().map_or(0, |r| r.len() as i32);
         if !Rect::new(x, y, w * scale, rows.len() as i32 * scale).overlaps(&self.clip) {
             return;
@@ -382,6 +478,9 @@ impl<'a> Surface<'a> {
 
     /// Draws every non-transparent pixel of a sprite in a single color.
     pub fn sprite_mono(&mut self, x: i32, y: i32, rows: &[&str], c: u32) {
+        if self.grow.is_some() {
+            return self.placed(Rect::new(x, y, 1, 1), |t, r| t.sprite_mono(r.x, r.y, rows, c));
+        }
         for (j, row) in rows.iter().enumerate() {
             for (i, ch) in row.bytes().enumerate() {
                 if ch != b'.' {
@@ -389,6 +488,108 @@ impl<'a> Surface<'a> {
                 }
             }
         }
+    }
+}
+
+/// Where one direction's extra room goes: the stretches that take it up, in
+/// equal shares, and how far everything is moved besides.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Axis {
+    bands: Vec<(i32, i32)>,
+    more: i32,
+    moved: i32,
+}
+
+impl Axis {
+    fn new(more: i32, bands: &[(i32, i32)]) -> Self {
+        Self { bands: bands.to_vec(), more: if bands.is_empty() { 0 } else { more.max(0) }, moved: 0 }
+    }
+
+    fn at(&self, p: i32) -> i32 {
+        let n = self.bands.len() as i32;
+        let mut out = p + self.moved;
+        for (i, &(a, b)) in self.bands.iter().enumerate() {
+            let share = self.more / n + i32::from((i as i32) < self.more % n);
+            let len = (b - a).max(1);
+            out += (i64::from(share) * i64::from((p - a).clamp(0, len)) / i64::from(len)) as i32;
+        }
+        out
+    }
+
+    /// The place laid out that ends up at `q` (the last one at or before).
+    fn back(&self, q: i32) -> i32 {
+        let q0 = q - self.moved;
+        let (mut lo, mut hi) = (q0 - self.more, q0);
+        while lo < hi {
+            let mid = lo + (hi - lo + 1).div_euclid(2);
+            if self.at(mid) <= q {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    }
+}
+
+/// The stretches of one direction that take up extra room, as (start, end).
+pub type Bands<'a> = &'a [(i32, i32)];
+/// Those across, for each part of a window going down: (its top, the
+/// stretches). A row of buttons and the list above it seldom share them.
+pub type Zones<'a> = &'a [(i32, Bands<'a>)];
+
+/// A window laid out for one size, shown at a bigger one. The stretches
+/// named take up the room: what lies across one gets longer, what's after it
+/// moves along, and text and icons keep their size.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Grow {
+    x: Vec<(i32, Axis)>,
+    y: Axis,
+}
+
+impl Grow {
+    /// `more`: how much wider and higher than laid out.
+    pub fn new(more: (i32, i32), xs: Zones, ys: Bands) -> Self {
+        Self { x: xs.iter().map(|&(top, b)| (top, Axis::new(more.0, b))).collect(), y: Axis::new(more.1, ys) }
+    }
+
+    /// What's laid out in `from`, bigger, in `to`.
+    pub fn scaled(from: Rect, to: Rect) -> Self {
+        let axis = |a: i32, len: i32, b: i32, now: i32| Axis { moved: b - a, ..Axis::new(now - len, &[(a, a + len)]) };
+        Self { x: vec![(i32::MIN, axis(from.x, from.w, to.x, to.w))], y: axis(from.y, from.h, to.y, to.h) }
+    }
+
+    fn across(&self, y: i32, x: i32) -> i32 {
+        self.zone(y).map_or(x, |a| a.at(x))
+    }
+
+    fn zone(&self, y: i32) -> Option<&Axis> {
+        self.x.iter().rev().find(|(top, _)| y >= *top).or(self.x.first()).map(|(_, a)| a)
+    }
+
+    /// Where a point laid out at (x, y) is.
+    pub fn point(&self, x: i32, y: i32) -> (i32, i32) {
+        (self.across(y, x), self.y.at(y))
+    }
+
+    /// Where a box is. Lines stay a pixel thick.
+    pub fn place(&self, r: Rect) -> Rect {
+        let (x, right) = (self.across(r.y, r.x), self.across(r.y, r.right()));
+        let (y, bottom) = (self.y.at(r.y), self.y.at(r.bottom()));
+        Rect::new(x, y, if r.w <= 1 { r.w } else { right - x }, if r.h <= 1 { r.h } else { bottom - y })
+    }
+
+    /// What's at (x, y) of the window, as laid out: for a click.
+    pub fn back(&self, x: i32, y: i32) -> (i32, i32) {
+        let y = self.y.back(y);
+        (self.zone(y).map_or(x, |a| a.back(x)), y)
+    }
+
+    /// The same across, but going down one for one from `y`: rows of a list.
+    fn rows_from(&self, y: i32) -> Self {
+        // (One part across: the list's, however far down its rows go.)
+        let x = self.zone(y).map(|a| (i32::MIN, a.clone())).into_iter().collect();
+        Self { x, y: Axis { moved: self.y.at(y) - y, ..Axis::default() } }
     }
 }
 
@@ -545,5 +746,54 @@ mod tests {
         assert_eq!(buf[3 * 8 + 5], 0x001F);
         assert_eq!(buf[0], 0);
         assert_eq!(buf[6], 0, "stride padding untouched");
+    }
+
+    #[test]
+    fn a_bigger_window_is_filled() {
+        // A list, and under it a button at the left and one at the right.
+        let (list, left, right) = (Rect::new(10, 10, 180, 60), Rect::new(10, 76, 40, 20), Rect::new(150, 76, 40, 20));
+        let g = Grow::new((100, 50), &[(0, &[(30, 180)]), (74, &[(60, 140)])], &[(20, 60)]);
+        assert_eq!(g.place(Rect::new(0, 0, 200, 100)), Rect::new(0, 0, 300, 150));
+        assert_eq!(g.place(list), Rect::new(10, 10, 280, 110));
+        assert_eq!(g.place(left), Rect::new(10, 126, 40, 20));
+        assert_eq!(g.place(right), Rect::new(250, 126, 40, 20));
+        // A click comes back to what it was on, all over.
+        for r in [list, left, right] {
+            let p = g.place(r);
+            for (x, y) in [(p.x, p.y), (p.right() - 1, p.bottom() - 1), (p.x + p.w / 2, p.y + p.h / 2)] {
+                let (x, y) = g.back(x, y);
+                assert!(r.contains(x, y), "{r:?} {x} {y}");
+            }
+            let (x, y) = g.back(p.right(), p.y);
+            assert!(!r.contains(x, y));
+        }
+        // As laid out, nothing moves; smaller, nothing does either.
+        for more in [(0, 0), (-20, -20)] {
+            let g = Grow::new(more, &[(0, &[(30, 180)])], &[(20, 60)]);
+            assert_eq!(g.place(list), list);
+            assert_eq!(g.back(33, 44), (33, 44));
+        }
+    }
+
+    #[test]
+    fn rows_and_pieces_keep_their_size() {
+        let mut s = Surface::new(300, 150);
+        s.set_grow(Some(Grow::new((100, 50), &[(0, &[(30, 180)])], &[(20, 60)])));
+        let list = Rect::new(10, 10, 180, 60);
+        s.rows(list, 10, |s, n| {
+            assert_eq!(n, 11);
+            assert_eq!(s.place(Rect::new(10, 100, 180, 10)), Rect::new(10, 100, 280, 10));
+        });
+        s.kept(Rect::new(100, 30, 20, 20), |s, r| {
+            assert_eq!((r.w, r.h), (20, 20));
+            assert_eq!(s.place(r), r);
+        });
+        s.scaled(Rect::new(100, 30, 20, 10), list, |s| {
+            assert_eq!(s.place(Rect::new(100, 30, 20, 10)), Rect::new(40, 10, 220, 110));
+        });
+        assert_eq!(s.place(list).w, 280, "back as it was");
+        // A line is still one pixel, a button's edges too.
+        s.hline(10, 40, 180, 0xFF0000);
+        assert_eq!(s.pixels().iter().filter(|&&p| p & 0xFF_FFFF == 0xFF0000).count(), 280);
     }
 }

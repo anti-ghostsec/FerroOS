@@ -25,11 +25,24 @@ pub struct Appearance {
     pub title_color: Option<u32>,
     /// The window border's colour; None is the theme's grey.
     pub border_color: Option<u32>,
+    /// How big the desktop's icons are, in pixels.
+    pub icon_size: i32,
+    /// How big other programs' text is, in percent.
+    pub text_size: i32,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { desktop_color: COLOR_CLASSIC_TEAL, dark_mode: false, wallpaper: None, logon_wallpaper: None, title_color: None, border_color: None }
+        Self {
+            desktop_color: COLOR_CLASSIC_TEAL,
+            dark_mode: false,
+            wallpaper: None,
+            logon_wallpaper: None,
+            title_color: None,
+            border_color: None,
+            icon_size: 32,
+            text_size: 100,
+        }
     }
 }
 
@@ -85,6 +98,8 @@ impl Appearance {
                             app.wallpaper = None;
                         }
                     }
+                    "icon_size" => app.icon_size = val.parse().unwrap_or(32),
+                    "text_size" => app.text_size = val.parse().ok().filter(|p| (50..=400).contains(p)).unwrap_or(100),
                     "title_color" => app.title_color = parse_hex(val),
                     "border_color" => app.border_color = parse_hex(val),
                     "logon_wallpaper" => {

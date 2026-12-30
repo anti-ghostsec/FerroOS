@@ -8,7 +8,7 @@
 //! those); deleting one, or going back to it, asks for it. While it works
 //! the window says so, and afterwards what came of it.
 
-use ferro_gfx::{color, ellipsize, icons, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, ellipsize, icons, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{admin, button, default_button, Edit, Key, Keymap, Res, TextEdit};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -39,6 +39,9 @@ const CLOSE_BTN: Rect = Rect::new(W - 91, H - 36, 75, 24);
 const FIELD: Rect = Rect::new(120, BAR_Y + 1, W - 120 - 16 - 2 * 83, 22);
 const OK_BTN: Rect = Rect::new(W - 16 - 75 - 83, BAR_Y, 75, 24);
 const CANCEL_BTN: Rect = Rect::new(W - 16 - 75, BAR_Y, 75, 24);
+/// What takes up the room of a bigger window: the list.
+const ZONES: Zones = &[(0, &[(200, 560)]), (BAR_Y - 4, &[(322, 417)]), (H - 44, &[(400, 500)])];
+const BANDS: Bands = &[(120, 310)];
 const MENU_W: i32 = 120;
 const MENU: [&str; 3] = ["Restore...", "Rename...", "Delete"];
 
@@ -130,17 +133,10 @@ fn last_said() -> String {
     std::fs::read_to_string(log_path()).unwrap_or_default().lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_owned()
 }
 
-fn row_at(points: &[Point], x: i32, y: i32) -> Option<usize> {
-    if !ROWS.contains(x, y) {
-        return None;
-    }
-    let i = ((y - ROWS.y) / ROW_H) as usize;
-    (i < points.len()).then_some(i)
-}
-
-fn menu_rect(x: i32, y: i32) -> Rect {
+/// Where the menu goes for a right-click at (x, y) of a window `size` big.
+fn menu_rect(x: i32, y: i32, (w, h_all): (i32, i32)) -> Rect {
     let h = MENU.len() as i32 * ROW_H + 6;
-    Rect::new(x.min(W - MENU_W - 2), y.min(H - h - 2), MENU_W, h)
+    Rect::new(x.min(w - MENU_W - 2), y.min(h_all - h - 2), MENU_W, h)
 }
 
 fn draw(s: &mut Surface, points: &[Point], selected: Option<usize>, mode: &Mode, status: &str) {
@@ -161,19 +157,21 @@ fn draw(s: &mut Surface, points: &[Point], selected: Option<usize>, mode: &Mode,
     if points.is_empty() {
         s.text(ROWS.x + 6, ROWS.y + 8, "No restore points yet. Create makes one now.", color::SHADOW);
     }
-    let room = ((ROWS.w - 150) / GLYPH_W).max(1) as usize;
-    for (i, p) in points.iter().enumerate().take((ROWS.h / ROW_H) as usize) {
-        let r = Rect::new(ROWS.x, ROWS.y + i as i32 * ROW_H, ROWS.w, ROW_H);
-        let ink = if selected == Some(i) {
-            s.fill(r, color::NAVY);
-            color::WHITE
-        } else {
-            color::BLACK
-        };
-        let ty = r.y + (ROW_H - GLYPH_H) / 2;
-        s.text(r.x + 4, ty, &p.when(), ink);
-        s.text(r.x + 144, ty, &ellipsize(&p.why, room), ink);
-    }
+    let room = ((s.place(ROWS).w - 150) / GLYPH_W).max(1) as usize;
+    s.rows(ROWS, ROW_H, |s, fit| {
+        for (i, p) in points.iter().enumerate().take(fit) {
+            let r = Rect::new(ROWS.x, ROWS.y + i as i32 * ROW_H, ROWS.w, ROW_H);
+            let ink = if selected == Some(i) {
+                s.fill(r, color::NAVY);
+                color::WHITE
+            } else {
+                color::BLACK
+            };
+            let ty = r.y + (ROW_H - GLYPH_H) / 2;
+            s.text(r.x + 4, ty, &p.when(), ink);
+            s.text(r.x + 144, ty, &ellipsize(&p.why, room), ink);
+        }
+    });
 
     let chosen = selected.is_some_and(|i| i < points.len());
     match mode {
@@ -201,11 +199,13 @@ fn draw(s: &mut Surface, points: &[Point], selected: Option<usize>, mode: &Mode,
             default_button(s, RESTORE_BTN, "Restore...", chosen);
         }
     }
-    s.text(16, H - 28, &ellipsize(status, ((W - 120) / GLYPH_W) as usize), color::BLACK);
+    s.text(16, H - 28, &ellipsize(status, ((s.place(Rect::new(16, H - 28, W - 120, 8)).w) / GLYPH_W) as usize), color::BLACK);
     button(s, CLOSE_BTN, "Close", true);
 
     if let Mode::Menu(x, y, _) = mode {
-        let m = menu_rect(*x, *y);
+        // Where the click really was, at its own size.
+        s.set_grow(None);
+        let m = menu_rect(*x, *y, (s.width as i32, s.height as i32));
         s.fill(m, color::FACE);
         s.bevel(m, Bevel::Window);
         for (n, label) in MENU.iter().enumerate() {
@@ -240,8 +240,7 @@ pub fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-settings\0ferro-settings\0")?;
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-settings-restore", (W, H))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
@@ -250,11 +249,11 @@ pub fn run() -> Res<()> {
     let mut selected = (!points.is_empty()).then_some(0);
     let mut mode = Mode::List;
     let mut status = String::new();
-    let mut s = Surface::new(W as usize, H as usize);
     macro_rules! paint {
         () => {{
+            let mut s = fit.surface(ZONES, BANDS);
             draw(&mut s, &points, selected, &mode, &status);
-            ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)?;
+            fit.show(&conn, gc, screen.root_depth, &s)?;
         }};
     }
     // What's there now, the same one chosen if it's still there.
@@ -280,6 +279,7 @@ pub fn run() -> Res<()> {
                         break st.success();
                     }
                     while let Some(ev) = conn.poll_for_event()? {
+                        let ev = fit.event(ev);
                         if matches!(ev, Event::Expose(ref e) if e.count == 0) {
                             paint!();
                         }
@@ -344,7 +344,7 @@ pub fn run() -> Res<()> {
     }
 
     loop {
-        match conn.wait_for_event()? {
+        match fit.event(conn.wait_for_event()?) {
             Event::Expose(e) if e.count == 0 => paint!(),
             Event::MapNotify(_) => {
                 let _ = conn.set_input_focus(InputFocus::PARENT, win, x11rb::CURRENT_TIME);
@@ -360,7 +360,8 @@ pub fn run() -> Res<()> {
                 let (x, y) = (i32::from(b.event_x), i32::from(b.event_y));
                 if let Mode::Menu(mx, my, i) = mode {
                     mode = Mode::List;
-                    let m = menu_rect(mx, my);
+                    let (x, y) = fit.pointer();
+                    let m = menu_rect(mx, my, fit.size());
                     if b.detail == 1 && m.contains(x, y) {
                         match ((y - m.y - 3) / ROW_H).max(0) {
                             0 => ask_restore!(i),
@@ -378,7 +379,7 @@ pub fn run() -> Res<()> {
                     Mode::Typing(which, edit) => {
                         let which = *which;
                         if FIELD.contains(x, y) {
-                            edit.click(FIELD, x, false);
+                            edit.click(fit.place(FIELD), fit.pointer().0, false);
                             paint!();
                         } else if OK_BTN.contains(x, y) {
                             let typed = edit.text().to_owned();
@@ -399,9 +400,10 @@ pub fn run() -> Res<()> {
                         }
                     }
                     Mode::List | Mode::Menu(..) => {
-                        if let Some(i) = row_at(&points, x, y) {
+                        if let Some(i) = fit.row(ROWS, ROW_H).filter(|&i| i < points.len()) {
                             selected = Some(i);
                             if b.detail == 3 {
+                                let (x, y) = fit.pointer();
                                 mode = Mode::Menu(x, y, i);
                             }
                             paint!();

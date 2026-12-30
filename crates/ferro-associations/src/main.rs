@@ -1,8 +1,7 @@
 //! ferro-associations: Retro Windows 95 File Types & Associations Manager.
 
 use ferro_associations::config::{default_associations, load_associations, save_associations, AssociationEntry};
-use ferro_associations::view::{cycle_preset, draw, hit, DialogState, Hit, State, CONTROLS, DLG_OK_BTN, H, VISIBLE_ROWS, W};
-use ferro_gfx::Surface;
+use ferro_associations::view::{self, cycle_preset, draw, hit, DialogState, Hit, State, CONTROLS, DLG_OK_BTN, H, LIST_RECT, ROW_H, W};
 use ferro_ui::{FocusKey, Key, Keymap, Res};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -40,7 +39,8 @@ fn run() -> Res<()> {
     } else {
         0
     };
-    let scroll = if selected >= VISIBLE_ROWS { selected - VISIBLE_ROWS + 1 } else { 0 };
+    let visible = (view::ROWS.h / ROW_H) as usize;
+    let scroll = if selected >= visible { selected - visible + 1 } else { 0 };
     let mut state = State { entries, selected, scroll, applied: true, dialog, focus: None };
     let keymap = Keymap::load(&conn)?;
 
@@ -71,14 +71,15 @@ fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
 
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-associations", (W, H))?;
     conn.create_gc(gc, win, &CreateGCAux::new())?;
     conn.map_window(win)?;
     conn.flush()?;
 
     let repaint = |state: &State| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
-        draw(&mut s, W, H, state);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        let mut s = fit.surface(view::ZONES, view::BANDS);
+        draw(&mut s, state);
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
 
     repaint(&state)?;
@@ -88,8 +89,9 @@ fn run() -> Res<()> {
     loop {
         let event = match pending.take() {
             Some(e) => e,
-            None => conn.wait_for_event()?,
+            None => fit.event(conn.wait_for_event()?),
         };
+        let visible = fit.rows(view::ROWS, ROW_H);
         match event {
             Event::ClientMessage(_) => break,
             Event::Expose(_) => {
@@ -167,8 +169,8 @@ fn run() -> Res<()> {
                 // Keep the chosen row in sight.
                 if state.selected < state.scroll {
                     state.scroll = state.selected;
-                } else if state.selected >= state.scroll + VISIBLE_ROWS {
-                    state.scroll = state.selected + 1 - VISIBLE_ROWS;
+                } else if state.selected >= state.scroll + visible {
+                    state.scroll = state.selected + 1 - visible;
                 }
                 repaint(&state)?;
             }
@@ -180,7 +182,7 @@ fn run() -> Res<()> {
                     }
                     continue;
                 } else if e.detail == 5 {
-                    if state.scroll + VISIBLE_ROWS < state.entries.len() {
+                    if state.scroll + visible < state.entries.len() {
                         state.scroll += 1;
                         repaint(&state)?;
                     }
@@ -188,7 +190,18 @@ fn run() -> Res<()> {
                 }
 
                 let (x, y) = (i32::from(e.event_x), i32::from(e.event_y));
-                match hit(x, y, &state) {
+                let on = match fit.row(view::ROWS, ROW_H) {
+                    Some(row) if state.dialog.is_none() && LIST_RECT.contains(x, y) => {
+                        let i = state.scroll + row;
+                        if i < state.entries.len() {
+                            Hit::Select(i)
+                        } else {
+                            Hit::Nothing
+                        }
+                    }
+                    _ => hit(x, y, &state),
+                };
+                match on {
                     Hit::Select(idx) => {
                         state.selected = idx;
                         repaint(&state)?;

@@ -18,6 +18,9 @@
 # program uses needs no root: the Task Manager sets that itself.
 
 set -u
+# What it notes is for the Task Manager to read, whatever the person's own
+# umask is (FerroOS's is 077, and sudo passes it on).
+umask 022
 
 KEPT=/var/lib/ferro/cores
 DESKTOP=/var/lib/ferro/desktop-cores
@@ -395,7 +398,7 @@ case "$what" in
         if [ $((mb + cores)) = 0 ]; then
             rm -f "${KEEP:?}/${scope:?}"
         else
-            echo "$mb $left $cores" >"$KEEP/$scope"
+            echo "$mb $left $cores" >"$KEEP/$scope" && chmod 644 "$KEEP/$scope"
         fi
         share_out || { say "couldn't be set"; exit 1; }
         ;;

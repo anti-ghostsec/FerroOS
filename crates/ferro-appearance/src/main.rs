@@ -84,8 +84,9 @@ pub fn scan_screensavers() -> Vec<ScreensaverItem> {
     let mut list = vec![
         ScreensaverItem { name: "(None)".into(), mode: "none".into(), exec: None },
         ScreensaverItem { name: "Flying Stars".into(), mode: "stars".into(), exec: None },
-        ScreensaverItem { name: "Phosphor Matrix".into(), mode: "matrix".into(), exec: None },
+        ScreensaverItem { name: "Green Rain".into(), mode: "matrix".into(), exec: None },
         ScreensaverItem { name: "Digital Rain".into(), mode: "rain".into(), exec: None },
+        ScreensaverItem { name: "Creepy Maze".into(), mode: "maze".into(), exec: None },
         ScreensaverItem { name: "Blank Screen".into(), mode: "blank".into(), exec: None },
     ];
 
@@ -464,6 +465,9 @@ fn preview_current_screensaver(state: &State) {
             "matrix" => {
                 let _ = Command::new("ferro-screensaver").arg("--matrix").spawn();
             }
+            "maze" => {
+                let _ = Command::new("ferro-screensaver").arg("--maze").spawn();
+            }
             "blank" => {
                 let _ = Command::new("ferro-screensaver").arg("--blank").spawn();
             }
@@ -491,7 +495,7 @@ fn main() {
                     println!("  --set-color <hex>         Set desktop background color (e.g. 0x008080)");
                     println!("  --set-wallpaper <path>    Set desktop wallpaper image (.bmp/.ppm)");
                     println!("  --set-logon-wallpaper <p> Set logon screen wallpaper image");
-                    println!("  --set-screensaver <mode>  Set screensaver ('stars', 'matrix', 'rain', 'blank', 'none')");
+                    println!("  --set-screensaver <mode>  Set screensaver ('stars', 'matrix', 'rain', 'maze', 'blank', 'none')");
                     println!("  --set-theme <name>        Set theme ('classic' or 'dark')");
                     println!("  --status                  Show current appearance settings");
                     return;

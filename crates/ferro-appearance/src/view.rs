@@ -167,8 +167,9 @@ impl Default for State {
             screensavers: vec![
                 ScreensaverItem { name: "(None)".into(), mode: "none".into(), exec: None },
                 ScreensaverItem { name: "Flying Stars".into(), mode: "stars".into(), exec: None },
-                ScreensaverItem { name: "Phosphor Matrix".into(), mode: "matrix".into(), exec: None },
+                ScreensaverItem { name: "Green Rain".into(), mode: "matrix".into(), exec: None },
                 ScreensaverItem { name: "Digital Rain".into(), mode: "rain".into(), exec: None },
+                ScreensaverItem { name: "Creepy Maze".into(), mode: "maze".into(), exec: None },
                 ScreensaverItem { name: "Blank Screen".into(), mode: "blank".into(), exec: None },
             ],
             selected_screensaver: 1, // default to Flying Stars
@@ -596,6 +597,25 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
             s.text(MONITOR_SCREEN.x + 40, MONITOR_SCREEN.y + 25, "1 0 1", 0x00FF33);
             s.text(MONITOR_SCREEN.x + 70, MONITOR_SCREEN.y + 45, "0 1 0", 0x00AA22);
             s.text(MONITOR_SCREEN.x + 100, MONITOR_SCREEN.y + 65, "1 1 0", 0x005511);
+        } else if ss_item.is_some_and(|s| s.mode == "maze") {
+            // A way into the dark, with something in it.
+            let m = MONITOR_SCREEN.inset(2);
+            let far = Rect::new(m.x + 60, m.y + 30, m.w - 120, m.h - 56);
+            for (x, y, fx, fy) in [
+                (m.x, m.y, far.x, far.y),
+                (m.right() - 1, m.y, far.right() - 1, far.y),
+                (m.x, m.bottom() - 1, far.x, far.bottom() - 1),
+                (m.right() - 1, m.bottom() - 1, far.right() - 1, far.bottom() - 1),
+            ] {
+                s.line(x, y, fx, fy, 0x7A5AA0);
+            }
+            s.hline(far.x, far.y, far.w, 0x7A5AA0);
+            s.hline(far.x, far.bottom() - 1, far.w, 0x7A5AA0);
+            s.vline(far.x, far.y, far.h, 0x7A5AA0);
+            s.vline(far.right() - 1, far.y, far.h, 0x7A5AA0);
+            for x in [far.x + far.w / 2 - 9, far.x + far.w / 2 + 4] {
+                s.fill(Rect::new(x, far.y + far.h / 2 - 3, 5, 4), 0xFF8000);
+            }
         } else if ss_item.is_some_and(|s| s.mode == "rain") {
             // Falls of short strokes, each from dark down to nearly white.
             for (x, y, len) in [(18, 8, 5), (40, 30, 7), (62, 14, 4), (84, 38, 6), (106, 6, 8), (128, 26, 5)] {

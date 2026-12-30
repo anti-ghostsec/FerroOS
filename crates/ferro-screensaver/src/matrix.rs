@@ -1,4 +1,4 @@
-//! Retro Green Phosphor Digital Rain simulation.
+//! Green Rain: columns of ones falling, green on black.
 
 use ferro_gfx::{color, Rect, Surface, GLYPH_H, GLYPH_W};
 

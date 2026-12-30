@@ -128,22 +128,26 @@ pub(crate) fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, wm_name, utf8, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, protocols, AtomEnum::ATOM, &[delete])?;
-    ferro_ui::fixed_size(&conn, win, W, h)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-updates", (W, h))?;
     conn.map_window(win)?;
     conn.flush()?;
 
     let keymap = Keymap::load(&conn)?;
-    let mut s = Surface::new(W as usize, h as usize);
-    let room = ((W - 60) / GLYPH_W).max(1) as usize;
     let check_box = |s: &mut Surface, r: Rect, on: bool| {
-        let check = Rect::new(r.x, r.y + 3, 14, 14);
-        s.fill(check, color::WHITE);
-        s.bevel(check, Bevel::Sunken);
-        if on {
-            s.text_bold(check.x + 3, check.y + 3, "x", color::BLACK);
-        }
+        s.placed(r, |s, r| {
+            let check = Rect::new(r.x, r.y + (r.h - 14) / 2, 14, 14);
+            s.fill(check, color::WHITE);
+            s.bevel(check, Bevel::Sunken);
+            if on {
+                s.text_bold(check.x + 3, check.y + 3, "x", color::BLACK);
+            }
+        });
     };
-    let paint = |s: &mut Surface, ticked: &[bool], auto: bool| -> Res<()> {
+    let paint = |ticked: &[bool], auto: bool| -> Res<()> {
+        let rows = if parts.is_empty() { (ROWS_Y + 2, ROWS_Y + 4) } else { (ROWS_Y, ROWS_Y + parts.len() as i32 * ROW_H) };
+        let mut drawn = fit.surface(&[(0, &[(300, W - 20)]), (h - 44, &[(130, 310)])], &[rows]);
+        let s = &mut drawn;
+        let room = ((s.place(AUTO_ROW).w - 28) / GLYPH_W).max(1) as usize;
         s.fill(Rect::new(0, 0, W, h), color::FACE);
         s.sprite(16, 14, icons::FERRO, 2);
         s.text(56, 16, "Update now brings Debian's packages and FerroOS's", color::BLACK);
@@ -163,12 +167,12 @@ pub(crate) fn run() -> Res<()> {
         button(s, update_btn, "Update now", true);
         default_button(s, ok_btn, "OK", true);
         button(s, cancel_btn, "Cancel", true);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, s, W, h)
+        fit.show(&conn, gc, screen.root_depth, &drawn)
     };
-    paint(&mut s, &ticked, auto)?;
+    paint(&ticked, auto)?;
     loop {
-        match conn.wait_for_event()? {
-            Event::Expose(_) => paint(&mut s, &ticked, auto)?,
+        match fit.event(conn.wait_for_event()?) {
+            Event::Expose(_) => paint(&ticked, auto)?,
             Event::MapNotify(_) => {
                 let _ = conn.set_input_focus(InputFocus::PARENT, win, x11rb::CURRENT_TIME);
                 conn.flush()?;
@@ -178,10 +182,10 @@ pub(crate) fn run() -> Res<()> {
                 let (x, y) = (i32::from(bp.event_x), i32::from(bp.event_y));
                 if AUTO_ROW.contains(x, y) {
                     auto = !auto;
-                    paint(&mut s, &ticked, auto)?;
+                    paint(&ticked, auto)?;
                 } else if let Some(i) = (0..parts.len()).find(|&i| row_rect(i).contains(x, y)) {
                     ticked[i] = !ticked[i];
-                    paint(&mut s, &ticked, auto)?;
+                    paint(&ticked, auto)?;
                 } else if ok_btn.contains(x, y) {
                     crate::set_automatic(auto);
                     apply(&parts, &ticked);

@@ -22,7 +22,6 @@ mod view;
 
 use ferro_archive::create::{free_archive_name, suggested_stem, Level, NewFormat};
 use ferro_archive::{archive_stem, extract_here, free_name, human_size, is_runnable_name, open, Error, Listing, Progress};
-use ferro_gfx::Surface;
 use ferro_ui::{Edit, FocusKey, Key, Keymap, Res, TextEdit};
 use std::fs;
 use std::io::Write;
@@ -396,6 +395,13 @@ struct App {
     want_paste: Option<Hit>,
     /// The box the copied text is on its way to, and the kind asked for.
     paste_to: Option<(Hit, Atom)>,
+    /// How the window's spread out, how many rows fit its lists, and where
+    /// in it the click being seen to was, and on which row.
+    grow: ferro_gfx::Grow,
+    rows: usize,
+    pick_rows: usize,
+    pointer: Option<(i32, i32)>,
+    on_row: Option<usize>,
 }
 
 impl App {
@@ -423,6 +429,11 @@ impl App {
             menu: None,
             want_paste: None,
             paste_to: None,
+            grow: ferro_gfx::Grow::default(),
+            rows: VISIBLE,
+            pick_rows: PICK_VISIBLE,
+            pointer: None,
+            on_row: None,
         };
         if let Some(p) = path {
             app.show_archive(p, None);
@@ -452,13 +463,19 @@ impl App {
             status: &self.status,
             dialog: self.dialog.as_ref(),
             menu: self.menu.map(|(x, y, _)| (x, y)),
+            rows: self.rows,
+            pick_rows: self.pick_rows,
+            on_row: self.on_row,
         }
     }
 
     /// A right-click: over a text box, the Paste menu (and the box gets
     /// the typing).
     fn right_click(&mut self, x: i32, y: i32) {
-        self.menu = view::field_at(x, y, &self.view()).map(|f| (x, y, f));
+        self.menu = view::field_at(x, y, &self.view()).map(|f| {
+            let (x, y) = self.pointer.unwrap_or((x, y));
+            (x, y, f)
+        });
         if let (Some((_, _, Hit::AddField(i))), Some(Dialog::Add { field, .. })) = (self.menu, &mut self.dialog) {
             *field = i;
         }
@@ -931,7 +948,7 @@ impl App {
 
     fn scroll_by(&mut self, d: isize) {
         let total = self.selected.len();
-        let max = total.saturating_sub(VISIBLE);
+        let max = total.saturating_sub(self.rows);
         self.scroll = (self.scroll as isize + d).clamp(0, max as isize) as usize;
     }
 
@@ -939,8 +956,8 @@ impl App {
     fn follow(&mut self) {
         if self.cursor < self.scroll {
             self.scroll = self.cursor;
-        } else if self.cursor >= self.scroll + VISIBLE {
-            self.scroll = self.cursor + 1 - VISIBLE;
+        } else if self.cursor >= self.scroll + self.rows {
+            self.scroll = self.cursor + 1 - self.rows;
         }
     }
 
@@ -965,21 +982,21 @@ impl App {
             }
             Hit::ScrollUp => self.scroll_by(-1),
             Hit::ScrollDown => self.scroll_by(1),
-            Hit::PageUp => self.scroll_by(-(VISIBLE as isize)),
-            Hit::PageDown => self.scroll_by(VISIBLE as isize),
+            Hit::PageUp => self.scroll_by(-(self.rows as isize)),
+            Hit::PageDown => self.scroll_by(self.rows as isize),
             Hit::DialogOk => self.dialog_ok(),
             Hit::DialogCancel => self.dialog_cancel(),
             Hit::DialogField => {
                 if let Some(Dialog::Folder { edit, .. }) = &mut self.dialog {
-                    edit.click(view::DLG_FIELD.inset(2), x, shift);
+                    edit.click(self.grow.place(view::DLG_FIELD.inset(2)), self.pointer.map_or(x, |p| p.0), shift);
                 }
             }
             Hit::AddField(i) => {
                 if let Some(Dialog::Add { files, dest, field, .. }) = &mut self.dialog {
                     *field = i;
                     match i {
-                        0 => files.click(ADD_FIELDS[0].inset(2), x, shift),
-                        1 => dest.click(ADD_FIELDS[1].inset(2), x, shift),
+                        0 => files.click(self.grow.place(ADD_FIELDS[0].inset(2)), self.pointer.map_or(x, |p| p.0), shift),
+                        1 => dest.click(self.grow.place(ADD_FIELDS[1].inset(2)), self.pointer.map_or(x, |p| p.0), shift),
                         _ => {}
                     }
                 }
@@ -1016,7 +1033,7 @@ impl App {
             }
             Hit::PickScroll(d) => {
                 if let Some(Dialog::Pick(p)) = &mut self.dialog {
-                    let max = p.items.len().saturating_sub(PICK_VISIBLE);
+                    let max = p.items.len().saturating_sub(self.pick_rows);
                     p.scroll = (p.scroll as isize + d).clamp(0, max as isize) as usize;
                 }
             }
@@ -1109,8 +1126,8 @@ impl App {
                         }
                         if p.cursor < p.scroll {
                             p.scroll = p.cursor;
-                        } else if p.cursor >= p.scroll + PICK_VISIBLE {
-                            p.scroll = p.cursor + 1 - PICK_VISIBLE;
+                        } else if p.cursor >= p.scroll + self.pick_rows {
+                            p.scroll = p.cursor + 1 - self.pick_rows;
                         }
                     }
                     _ => {}
@@ -1221,17 +1238,16 @@ fn run(path: Option<PathBuf>, add: Option<Vec<PathBuf>>, opener: Option<Opener>)
     };
     set_title(&app.name)?;
     let mut titled = app.name.clone();
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-archive\0Ferro-archive\0")?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-archive", (W, H))?;
     conn.create_gc(gc, win, &CreateGCAux::new())?;
     conn.map_window(win)?;
     conn.flush()?;
 
     let repaint = |app: &App, conn: &RustConnection| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(view::ZONES, view::BANDS);
         view::draw(&mut s, &app.view());
-        ferro_ui::show(conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(conn, gc, screen.root_depth, &s)
     };
     repaint(&app, &conn)?;
 
@@ -1247,10 +1263,11 @@ fn run(path: Option<PathBuf>, add: Option<Vec<PathBuf>>, opener: Option<Opener>)
             set_title(&app.name)?;
             titled = app.name.clone();
         }
+        let handed_on = pending.is_some();
         let event = match pending.take() {
             Some(e) => Some(e),
             None if app.running.is_some() => {
-                let e = conn.poll_for_event()?;
+                let e = conn.poll_for_event()?.map(|e| fit.event(e));
                 if e.is_none() {
                     std::thread::sleep(Duration::from_millis(50));
                     if app.poll() {
@@ -1259,9 +1276,19 @@ fn run(path: Option<PathBuf>, add: Option<Vec<PathBuf>>, opener: Option<Opener>)
                 }
                 e
             }
-            None => Some(conn.wait_for_event()?),
+            None => Some(fit.event(conn.wait_for_event()?)),
         };
         let Some(event) = event else { continue };
+        app.grow = fit.grow();
+        app.rows = fit.rows(view::ROWS, view::ROW_H);
+        app.pick_rows = fit.rows(view::PICK_ROWS, view::ROW_H);
+        // A real click (one handed on is only ever a button's); below the
+        // last whole row is on none.
+        app.pointer = (!handed_on).then(|| fit.pointer());
+        app.on_row = (!handed_on).then(|| {
+            let list = if app.dialog.is_some() { view::PICK_ROWS } else { view::ROWS };
+            fit.row(list, view::ROW_H).unwrap_or(usize::MAX / 2)
+        });
         let close = match event {
             // What's copied, for a paste: into its box, and the copy read
             // here wiped. Nothing in the UTF-8 kind: the older one, once.
@@ -1308,7 +1335,7 @@ fn run(path: Option<PathBuf>, add: Option<Vec<PathBuf>>, opener: Option<Opener>)
                     5 if app.dialog.is_none() => app.scroll_by(3),
                     4 | 5 if matches!(app.dialog, Some(Dialog::Pick(_))) => {
                         if let Some(Dialog::Pick(p)) = &mut app.dialog {
-                            let max = p.items.len().saturating_sub(PICK_VISIBLE) as isize;
+                            let max = p.items.len().saturating_sub(app.pick_rows) as isize;
                             p.scroll = (p.scroll as isize + if e.detail == 4 { -3 } else { 3 }).clamp(0, max) as usize;
                         }
                     }
@@ -1316,7 +1343,7 @@ fn run(path: Option<PathBuf>, add: Option<Vec<PathBuf>>, opener: Option<Opener>)
                     // other click just closes it.
                     1 if app.menu.is_some() => {
                         let (mx, my, f) = app.menu.take().unwrap();
-                        if view::menu_rect(mx, my).contains(i32::from(e.event_x), i32::from(e.event_y)) {
+                        if view::menu_rect(mx, my, fit.size()).contains(fit.pointer().0, fit.pointer().1) {
                             app.paste_into(f);
                         }
                     }

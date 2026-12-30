@@ -1,12 +1,14 @@
-//! ferro-screensaver: Retro Windows 95 Screensavers (Starfield, Matrix, Digital Rain, Blank).
+//! ferro-screensaver: Retro Windows 95 Screensavers (Flying Stars, Green Rain, Digital Rain, Creepy Maze, Blank).
 
 mod matrix;
+mod maze;
 mod rain;
 mod stars;
 
 use ferro_gfx::Surface;
 use ferro_ui::Res;
 use matrix::MatrixRain;
+use maze::Maze;
 use rain::Rain;
 use stars::Starfield;
 use std::process::Command;
@@ -22,6 +24,7 @@ enum Mode {
     Stars,
     Matrix,
     Rain,
+    Maze,
     Blank,
 }
 
@@ -70,6 +73,7 @@ fn main() {
         match args[i].as_str() {
             "--matrix" | "matrix" => mode = Mode::Matrix,
             "--rain" | "rain" => mode = Mode::Rain,
+            "--maze" | "maze" => mode = Mode::Maze,
             "--blank" | "blank" => mode = Mode::Blank,
             "--stars" | "stars" => mode = Mode::Stars,
             "--lock" => lock = true,
@@ -129,10 +133,11 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
         return Ok(());
     }
 
-    let mut starfield = Starfield::default();
     let mut matrix_rain = MatrixRain::new(w);
-    // Another rain each time.
+    // Another rain, another maze each time.
     let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.subsec_nanos());
+    let mut starfield = Starfield::new(w, h, seed);
+    let mut maze = (mode == Mode::Maze).then(|| Maze::new(seed));
     let mut rain = (mode == Mode::Rain).then(|| Rain::new(w, h, seed));
 
     let mut surface = Surface::new(w as usize, h as usize);
@@ -145,6 +150,7 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
     // Nothing moves on a blank screen: it's painted when it has to be.
     let mut painted = false;
 
+    let mut frame = std::time::Instant::now();
     loop {
         // Poll for input events
         while let Some(event) = conn.poll_for_event()? {
@@ -188,6 +194,7 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
             painted = false;
             surface = Surface::new(w as usize, h as usize);
             matrix_rain = MatrixRain::new(w);
+            starfield = Starfield::new(w, h, seed);
             rain = rain.map(|_| Rain::new(w, h, seed));
         }
 
@@ -201,7 +208,7 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
         match mode {
             Mode::Stars => {
                 starfield.tick();
-                starfield.draw(&mut surface, w, h);
+                starfield.draw(&mut surface);
             }
             Mode::Matrix => {
                 matrix_rain.tick(h);
@@ -213,6 +220,12 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
                     rain.draw(&mut surface);
                 }
             }
+            Mode::Maze => {
+                if let Some(maze) = &mut maze {
+                    maze.tick();
+                    maze.draw(&mut surface);
+                }
+            }
             Mode::Blank => {
                 surface.fill(ferro_gfx::Rect::new(0, 0, w, h), ferro_gfx::color::BLACK);
             }
@@ -221,7 +234,11 @@ fn run(mode: Mode, lock: bool, preview: Option<(i32, i32)>) -> Res<()> {
         ferro_ui::show(&conn, win, gc, screen.root_depth, &surface, w, h)?;
         conn.flush()?;
 
-        sleep(Duration::from_millis(33)); // ~30 fps
+        // Thirty a second, however long this one took to draw; a computer
+        // that can't keep up still gets a rest between them.
+        let took = frame.elapsed();
+        sleep(Duration::from_micros(33_333).saturating_sub(took).max(Duration::from_millis(5)));
+        frame = std::time::Instant::now();
     }
 }
 

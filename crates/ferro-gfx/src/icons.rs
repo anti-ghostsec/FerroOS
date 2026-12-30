@@ -391,6 +391,28 @@ pub const SPEAKER: Icon = &[
     "................",
 ];
 
+/// A battery lying down; what's in it is drawn over it (`BATTERY_ROOM`).
+pub const BATTERY: Icon = &[
+    "................",
+    "................",
+    "................",
+    "kkkkkkkkkkkkkk..",
+    "kwwwwwwwwwwwwk..",
+    "kwggggggggggdkkk",
+    "kwggggggggggdkdk",
+    "kwggggggggggdkdk",
+    "kwggggggggggdkdk",
+    "kwggggggggggdkdk",
+    "kwggggggggggdkkk",
+    "kddddddddddddk..",
+    "kkkkkkkkkkkkkk..",
+    "................",
+    "................",
+    "................",
+];
+/// The inside of BATTERY: x, y, width, height.
+pub const BATTERY_ROOM: (i32, i32, i32, i32) = (2, 5, 10, 6);
+
 pub const CLOCK: Icon = &[
     ".....kkkkkk.....",
     "...kkwwwwwwkk...",

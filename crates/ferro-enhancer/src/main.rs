@@ -11,7 +11,6 @@
 mod view;
 
 use ferro_dsp::settings::{Settings, PRESETS};
-use ferro_gfx::Surface;
 use ferro_ui::Res;
 use std::path::PathBuf;
 use std::process::Command;
@@ -106,22 +105,21 @@ fn run() -> Res<()> {
     let wm_protocols = conn.intern_atom(false, b"WM_PROTOCOLS")?.reply()?.atom;
     let wm_delete = conn.intern_atom(false, b"WM_DELETE_WINDOW")?.reply()?.atom;
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"Sound Enhancer")?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-enhancer\0FerroEnhancer\0")?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-enhancer", (W, H))?;
     conn.create_gc(gc, win, &CreateGCAux::new())?;
     conn.map_window(win)?;
     conn.flush()?;
 
     let repaint = |state: &State| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(view::ZONES, view::BANDS);
         draw(&mut s, state);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
     repaint(&state)?;
 
     loop {
-        let changed = match conn.wait_for_event()? {
+        let changed = match fit.event(conn.wait_for_event()?) {
             Event::ClientMessage(e) if e.type_ == wm_protocols && e.data.as_data32()[0] == wm_delete => break,
             Event::Expose(e) if e.count == 0 => {
                 repaint(&state)?;

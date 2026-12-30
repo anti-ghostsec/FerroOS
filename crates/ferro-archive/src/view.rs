@@ -3,11 +3,15 @@
 
 use ferro_archive::create::{Level, NewFormat};
 use ferro_archive::{format_time, human_size, Listing};
-use ferro_gfx::{color, ellipsize, icons, text_width, wrap, Bevel, Rect, Scrollbar, Surface, GLYPH_H, GLYPH_W, SCROLLBAR_W};
+use ferro_gfx::{color, ellipsize, icons, text_width, wrap, Bands, Bevel, Rect, Scrollbar, Surface, Zones, GLYPH_H, GLYPH_W, SCROLLBAR_W};
 use ferro_ui::TextEdit;
 
 pub const W: i32 = 640;
 pub const H: i32 = 440;
+
+/// What takes up the room of a bigger window: the names in the lists.
+pub const ZONES: Zones = &[(0, &[(400, 480)]), (LIST.y - 2, &[(200, 280)])];
+pub const BANDS: Bands = &[(288, 330)];
 
 pub const TB_ALL: Rect = Rect::new(8, 6, 112, 24);
 pub const TB_SEL: Rect = Rect::new(124, 6, 152, 24);
@@ -22,6 +26,7 @@ pub const HEADER: Rect = Rect::new(INNER.x, INNER.y, INNER.w - SCROLLBAR_W, 18);
 pub const ROWS: Rect = Rect::new(INNER.x, HEADER.y + HEADER.h, HEADER.w, INNER.h - HEADER.h);
 pub const SCROLL: Rect = Rect::new(INNER.x + INNER.w - SCROLLBAR_W, INNER.y, SCROLLBAR_W, INNER.h);
 pub const ROW_H: i32 = 18;
+/// (As laid out; more fit a higher window.)
 pub const VISIBLE: usize = (ROWS.h / ROW_H) as usize;
 pub const STATUS: Rect = Rect::new(4, H - 26, W - 8, 22);
 
@@ -114,6 +119,7 @@ pub const PICK_LIST: Rect = Rect::new(PICK.x + 12, PICK.y + 58, PICK.w - 24, 250
 const PICK_INNER: Rect = PICK_LIST.inset(2);
 pub const PICK_ROWS: Rect = Rect::new(PICK_INNER.x, PICK_INNER.y, PICK_INNER.w - SCROLLBAR_W, PICK_INNER.h);
 pub const PICK_SCROLL: Rect = Rect::new(PICK_INNER.x + PICK_INNER.w - SCROLLBAR_W, PICK_INNER.y, SCROLLBAR_W, PICK_INNER.h);
+/// (As laid out; more fit a higher window.)
 pub const PICK_VISIBLE: usize = (PICK_ROWS.h / ROW_H) as usize;
 pub const PICK_OK: Rect = Rect::new(PICK.x + PICK.w - 172, PICK.y + PICK.h - 34, 75, 24);
 pub const PICK_CANCEL: Rect = Rect::new(PICK.x + PICK.w - 87, PICK.y + PICK.h - 34, 75, 24);
@@ -127,17 +133,24 @@ pub struct View<'a> {
     pub focus: Option<usize>,
     pub status: &'a str,
     pub dialog: Option<&'a Dialog>,
-    /// The right-click menu over a text box: where it was opened.
+    /// The right-click menu over a text box: where it was opened, in the
+    /// window as it is.
     pub menu: Option<(i32, i32)>,
+    /// How many rows fit, in the archive's list and the picker's.
+    pub rows: usize,
+    pub pick_rows: usize,
+    /// Which row down a click on a list was on, where that's known.
+    pub on_row: Option<usize>,
 }
 
 /// The one thing the right-click menu over a text box does.
 pub const MENU_W: i32 = 96;
 pub const MENU_H: i32 = 24;
 
-/// Where the menu goes for a right-click at (x, y): there, kept inside the window.
-pub fn menu_rect(x: i32, y: i32) -> Rect {
-    Rect::new(x.clamp(0, W - MENU_W - 2), y.clamp(0, H - MENU_H - 2), MENU_W, MENU_H)
+/// Where the menu goes for a right-click at (x, y): there, kept inside the
+/// window (`w` x `h`).
+pub fn menu_rect(x: i32, y: i32, (w, h): (i32, i32)) -> Rect {
+    Rect::new(x.clamp(0, w - MENU_W - 2), y.clamp(0, h - MENU_H - 2), MENU_W, MENU_H)
 }
 
 /// Which of the box's text fields is at (x, y), for a right-click: a
@@ -187,21 +200,21 @@ pub fn hit(x: i32, y: i32, v: &View) -> Hit {
                 return Hit::PickUp;
             }
             if PICK_SCROLL.contains(x, y) {
-                let sb = Scrollbar::layout(PICK_SCROLL, p.scroll, PICK_VISIBLE, p.items.len());
+                let sb = Scrollbar::layout(PICK_SCROLL, p.scroll, v.pick_rows, p.items.len());
                 return if sb.up.contains(x, y) {
                     Hit::PickScroll(-1)
                 } else if sb.down.contains(x, y) {
                     Hit::PickScroll(1)
                 } else if y < sb.thumb.y {
-                    Hit::PickScroll(-(PICK_VISIBLE as isize))
+                    Hit::PickScroll(-(v.pick_rows as isize))
                 } else if y >= sb.thumb.bottom() && sb.thumb.h > 0 {
-                    Hit::PickScroll(PICK_VISIBLE as isize)
+                    Hit::PickScroll(v.pick_rows as isize)
                 } else {
                     Hit::Nothing
                 };
             }
             if PICK_ROWS.contains(x, y) {
-                let i = p.scroll + ((y - PICK_ROWS.y) / ROW_H) as usize;
+                let i = p.scroll + v.on_row.unwrap_or(((y - PICK_ROWS.y) / ROW_H) as usize);
                 if i < p.items.len() {
                     return Hit::PickRow(i);
                 }
@@ -257,7 +270,7 @@ pub fn hit(x: i32, y: i32, v: &View) -> Hit {
     }
     let total = v.listing.map_or(0, |l| l.entries.len());
     if SCROLL.contains(x, y) {
-        let sb = Scrollbar::layout(SCROLL, v.scroll, VISIBLE, total);
+        let sb = Scrollbar::layout(SCROLL, v.scroll, v.rows, total);
         return if sb.up.contains(x, y) {
             Hit::ScrollUp
         } else if sb.down.contains(x, y) {
@@ -271,7 +284,7 @@ pub fn hit(x: i32, y: i32, v: &View) -> Hit {
         };
     }
     if ROWS.contains(x, y) {
-        let i = v.scroll + ((y - ROWS.y) / ROW_H) as usize;
+        let i = v.scroll + v.on_row.unwrap_or(((y - ROWS.y) / ROW_H) as usize);
         if i < total {
             return Hit::Row(i);
         }
@@ -304,41 +317,43 @@ pub fn draw(s: &mut Surface, v: &View) {
         s.text(r.x + 5, r.y + (r.h - GLYPH_H) / 2, label, color::BLACK);
     }
     let total = v.listing.map_or(0, |l| l.entries.len());
-    let sb = Scrollbar::layout(SCROLL, v.scroll, VISIBLE, total);
+    let sb = Scrollbar::layout(SCROLL, v.scroll, v.rows, total);
     s.scrollbar(&sb, false, false);
 
     if let Some(l) = v.listing {
         s.set_clip(Some(ROWS));
-        for (row, e) in l.entries.iter().enumerate().skip(v.scroll).take(VISIBLE) {
-            let y = ROWS.y + (row - v.scroll) as i32 * ROW_H;
-            let sel = v.selected.get(row).copied().unwrap_or(false);
-            let fg = if sel { color::WHITE } else { color::BLACK };
-            let ty = y + (ROW_H - GLYPH_H) / 2;
-            let name_w = COLS[0].2 - 24;
-            let shown = ellipsize(e.name.trim_end_matches('/'), (name_w / GLYPH_W) as usize);
-            s.sprite(ROWS.x + 3, y + 1, if e.is_dir { icons::FOLDER } else { icons::FILE }, 1);
-            let label_x = ROWS.x + 22;
-            if sel {
-                s.fill(Rect::new(label_x - 2, y + 1, text_width(&shown) + 4, ROW_H - 2), color::NAVY);
-            }
-            s.text(label_x, ty, &shown, fg);
-            if row == v.cursor && v.dialog.is_none() {
-                ferro_ui::focus_rect(s, Rect::new(label_x - 2, y + 1, text_width(&shown) + 4, ROW_H - 2));
-            }
-            let mut extra = String::new();
-            if e.encrypted {
-                extra.push('*');
-            }
-            if !e.is_dir {
-                text_right(s, ROWS.x + COLS[1].1 + COLS[1].2 - 6, ty, &format!("{}{extra}", human_size(e.size)), color::BLACK);
-                if e.packed > 0 {
-                    text_right(s, ROWS.x + COLS[2].1 + COLS[2].2 - 6, ty, &human_size(e.packed), color::BLACK);
+        let name_w = s.place(Rect::new(HEADER.x, HEADER.y, COLS[0].2, HEADER.h)).w - 24;
+        s.rows(ROWS, ROW_H, |s, fit| {
+            for (row, e) in l.entries.iter().enumerate().skip(v.scroll).take(fit) {
+                let y = ROWS.y + (row - v.scroll) as i32 * ROW_H;
+                let sel = v.selected.get(row).copied().unwrap_or(false);
+                let fg = if sel { color::WHITE } else { color::BLACK };
+                let ty = y + (ROW_H - GLYPH_H) / 2;
+                let shown = ellipsize(e.name.trim_end_matches('/'), (name_w / GLYPH_W) as usize);
+                s.sprite(ROWS.x + 3, y + 1, if e.is_dir { icons::FOLDER } else { icons::FILE }, 1);
+                let label_x = ROWS.x + 22;
+                if sel {
+                    s.fill(Rect::new(label_x - 2, y + 1, text_width(&shown) + 4, ROW_H - 2), color::NAVY);
+                }
+                s.text(label_x, ty, &shown, fg);
+                if row == v.cursor && v.dialog.is_none() {
+                    ferro_ui::focus_rect(s, Rect::new(label_x - 2, y + 1, text_width(&shown) + 4, ROW_H - 2));
+                }
+                let mut extra = String::new();
+                if e.encrypted {
+                    extra.push('*');
+                }
+                if !e.is_dir {
+                    text_right(s, ROWS.x + COLS[1].1 + COLS[1].2 - 6, ty, &format!("{}{extra}", human_size(e.size)), color::BLACK);
+                    if e.packed > 0 {
+                        text_right(s, ROWS.x + COLS[2].1 + COLS[2].2 - 6, ty, &human_size(e.packed), color::BLACK);
+                    }
+                }
+                if let Some(t) = e.modified {
+                    s.text(ROWS.x + COLS[3].1 + 5, ty, &format_time(t), color::BLACK);
                 }
             }
-            if let Some(t) = e.modified {
-                s.text(ROWS.x + COLS[3].1 + 5, ty, &format_time(t), color::BLACK);
-            }
-        }
+        });
         s.set_clip(None);
     } else if v.dialog.is_none() {
         s.text(ROWS.x + 10, ROWS.y + 10, "No archive is open.", color::SHADOW);
@@ -346,14 +361,15 @@ pub fn draw(s: &mut Surface, v: &View) {
 
     // The status bar.
     s.bevel(STATUS, Bevel::Field);
-    let room = ((STATUS.w - 12) / GLYPH_W) as usize;
+    let room = ((s.place(STATUS).w - 12) / GLYPH_W) as usize;
     s.text(STATUS.x + 6, STATUS.y + (STATUS.h - GLYPH_H) / 2, &ellipsize(v.status, room), color::BLACK);
 
     if let Some(d) = v.dialog {
-        draw_dialog(s, d, v.name);
+        draw_dialog(s, d, v);
     }
     if let Some((x, y)) = v.menu {
-        let r = menu_rect(x, y);
+        s.set_grow(None);
+        let r = menu_rect(x, y, (s.width as i32, s.height as i32));
         s.fill(r, color::FACE);
         s.bevel(r, Bevel::Raised);
         let item = r.inset(3);
@@ -430,7 +446,7 @@ fn draw_add(s: &mut Surface, d: &Dialog) {
     s.text(AX, ADD.y + 222, note, color::BLACK);
     s.text(AX, ADD.y + 236, "Only names, contents and times go in: no owners.", color::BLACK);
     if let Some(e) = error {
-        for (i, line) in wrap(e, ((ADD.w - 24) / GLYPH_W) as usize).iter().take(2).enumerate() {
+        for (i, line) in wrap(e, ((s.place(ADD).w - 24) / GLYPH_W) as usize).iter().take(2).enumerate() {
             s.text(AX, ADD.y + 256 + i as i32 * 12, line, color::RED);
         }
     }
@@ -438,14 +454,14 @@ fn draw_add(s: &mut Surface, d: &Dialog) {
     ferro_ui::button(s, ADD_CANCEL, "Cancel", true);
 }
 
-fn draw_pick(s: &mut Surface, p: &Picker) {
+fn draw_pick(s: &mut Surface, p: &Picker, rows: usize) {
     s.fill(PICK, color::FACE);
     s.bevel(PICK, Bevel::Window);
     let bar = Rect::new(PICK.x + 3, PICK.y + 3, PICK.w - 6, 18);
     s.fill(bar, color::NAVY);
     s.text_bold(bar.x + 4, bar.y + 5, "Add to archive: pick files and folders", color::WHITE);
     s.text(PICK.x + 12, PICK_PATH.y + 7, "Look in:", color::BLACK);
-    let room = ((PICK_PATH.w - 12) / GLYPH_W) as usize;
+    let room = ((s.place(PICK_PATH).w - 12) / GLYPH_W) as usize;
     // The end of a long folder name is the part that tells them apart.
     let n = p.shown.chars().count();
     let shown = if n > room { format!("...{}", p.shown.chars().skip(n + 3 - room).collect::<String>()) } else { p.shown.clone() };
@@ -453,27 +469,30 @@ fn draw_pick(s: &mut Surface, p: &Picker) {
     ferro_ui::button(s, PICK_UP, "Up", p.dir.parent().is_some());
     s.fill(PICK_LIST, color::WHITE);
     s.bevel(PICK_LIST, Bevel::Sunken);
-    let sb = Scrollbar::layout(PICK_SCROLL, p.scroll, PICK_VISIBLE, p.items.len());
+    let sb = Scrollbar::layout(PICK_SCROLL, p.scroll, rows, p.items.len());
     s.scrollbar(&sb, false, false);
     s.set_clip(Some(PICK_ROWS));
-    for (row, it) in p.items.iter().enumerate().skip(p.scroll).take(PICK_VISIBLE) {
-        let y = PICK_ROWS.y + (row - p.scroll) as i32 * ROW_H;
-        let ty = y + (ROW_H - GLYPH_H) / 2;
-        let sel = p.selected.get(row).copied().unwrap_or(false);
-        s.sprite(PICK_ROWS.x + 3, y + 1, if it.is_dir { icons::FOLDER } else { icons::FILE }, 1);
-        let name = ellipsize(&it.name, ((PICK_ROWS.w - 22 - 96) / GLYPH_W) as usize);
-        let label_x = PICK_ROWS.x + 22;
-        if sel {
-            s.fill(Rect::new(label_x - 2, y + 1, text_width(&name) + 4, ROW_H - 2), color::NAVY);
+    let name_w = s.place(PICK_ROWS).w - 22 - 96;
+    s.rows(PICK_ROWS, ROW_H, |s, fit| {
+        for (row, it) in p.items.iter().enumerate().skip(p.scroll).take(fit) {
+            let y = PICK_ROWS.y + (row - p.scroll) as i32 * ROW_H;
+            let ty = y + (ROW_H - GLYPH_H) / 2;
+            let sel = p.selected.get(row).copied().unwrap_or(false);
+            s.sprite(PICK_ROWS.x + 3, y + 1, if it.is_dir { icons::FOLDER } else { icons::FILE }, 1);
+            let name = ellipsize(&it.name, (name_w / GLYPH_W) as usize);
+            let label_x = PICK_ROWS.x + 22;
+            if sel {
+                s.fill(Rect::new(label_x - 2, y + 1, text_width(&name) + 4, ROW_H - 2), color::NAVY);
+            }
+            s.text(label_x, ty, &name, if sel { color::WHITE } else { color::BLACK });
+            if row == p.cursor {
+                ferro_ui::focus_rect(s, Rect::new(label_x - 2, y + 1, text_width(&name) + 4, ROW_H - 2));
+            }
+            if !it.is_dir {
+                text_right(s, PICK_ROWS.right() - 6, ty, &human_size(it.size), color::BLACK);
+            }
         }
-        s.text(label_x, ty, &name, if sel { color::WHITE } else { color::BLACK });
-        if row == p.cursor {
-            ferro_ui::focus_rect(s, Rect::new(label_x - 2, y + 1, text_width(&name) + 4, ROW_H - 2));
-        }
-        if !it.is_dir {
-            text_right(s, PICK_ROWS.right() - 6, ty, &human_size(it.size), color::BLACK);
-        }
-    }
+    });
     s.set_clip(None);
     if let Some(note) = &p.note {
         s.text(PICK_ROWS.x + 8, PICK_ROWS.y + 8, &ellipsize(note, ((PICK_ROWS.w - 16) / GLYPH_W) as usize), color::SHADOW);
@@ -489,12 +508,13 @@ fn draw_pick(s: &mut Surface, p: &Picker) {
     ferro_ui::button(s, PICK_CANCEL, "Cancel", true);
 }
 
-fn draw_dialog(s: &mut Surface, d: &Dialog, name: &str) {
+fn draw_dialog(s: &mut Surface, d: &Dialog, v: &View) {
+    let name = v.name;
     if let Dialog::Add { .. } = d {
         return draw_add(s, d);
     }
     if let Dialog::Pick(p) = d {
-        return draw_pick(s, p);
+        return draw_pick(s, p, v.pick_rows);
     }
     s.fill(DLG, color::FACE);
     s.bevel(DLG, Bevel::Window);
@@ -507,7 +527,7 @@ fn draw_dialog(s: &mut Surface, d: &Dialog, name: &str) {
         Dialog::Add { .. } | Dialog::Pick(_) => "Add to archive",
     };
     s.text_bold(bar.x + 4, bar.y + 5, title, color::WHITE);
-    let (x, room) = (DLG.x + 12, ((DLG.w - 24) / GLYPH_W) as usize);
+    let (x, room) = (DLG.x + 12, ((s.place(DLG).w - 24) / GLYPH_W) as usize);
     match d {
         Dialog::Folder { edit, which } => {
             let what = match which {
@@ -557,6 +577,10 @@ fn draw_dialog(s: &mut Surface, d: &Dialog, name: &str) {
 
 /// Windows 95's progress bar: navy blocks filling a sunken box.
 pub fn progress_bar(s: &mut Surface, r: Rect, percent: u32) {
+    s.placed(r, |s, r| progress_bar_at(s, r, percent));
+}
+
+fn progress_bar_at(s: &mut Surface, r: Rect, percent: u32) {
     s.fill(r, color::WHITE);
     s.bevel(r, Bevel::Sunken);
     let inner = r.inset(3);
@@ -589,7 +613,20 @@ mod tests {
     }
 
     fn view<'a>(l: Option<&'a Listing>, sel: &'a [bool], d: Option<&'a Dialog>) -> View<'a> {
-        View { name: "a.zip", listing: l, selected: sel, cursor: 0, scroll: 0, focus: None, status: "", dialog: d, menu: None }
+        View {
+            name: "a.zip",
+            listing: l,
+            selected: sel,
+            cursor: 0,
+            scroll: 0,
+            focus: None,
+            status: "",
+            dialog: d,
+            menu: None,
+            rows: VISIBLE,
+            pick_rows: PICK_VISIBLE,
+            on_row: None,
+        }
     }
 
     #[test]
@@ -707,7 +744,20 @@ mod add_tests {
             into: Some(("a.zip".into(), NewFormat::Zip)),
             use_into: true,
         };
-        let v = View { name: "", listing: None, selected: &[], cursor: 0, scroll: 0, focus: None, status: "", dialog: Some(&d), menu: None };
+        let v = View {
+            name: "",
+            listing: None,
+            selected: &[],
+            cursor: 0,
+            scroll: 0,
+            focus: None,
+            status: "",
+            dialog: Some(&d),
+            menu: None,
+            rows: VISIBLE,
+            pick_rows: PICK_VISIBLE,
+            on_row: None,
+        };
         assert_eq!(hit(ADD_ZIP.x + 3, ADD_ZIP.y + 3, &v), Hit::AddFormat(NewFormat::Zip));
         assert_eq!(hit(ADD_MAX.x + 3, ADD_MAX.y + 3, &v), Hit::AddLevel(Level::Maximum));
         assert_eq!(hit(ADD_PW.x + 3, ADD_PW.y + 3, &v), Hit::AddField(2));
@@ -739,7 +789,20 @@ mod pick_tests {
             note: None,
         };
         let d = Dialog::Pick(p);
-        let v = View { name: "", listing: None, selected: &[], cursor: 0, scroll: 0, focus: None, status: "", dialog: Some(&d), menu: None };
+        let v = View {
+            name: "",
+            listing: None,
+            selected: &[],
+            cursor: 0,
+            scroll: 0,
+            focus: None,
+            status: "",
+            dialog: Some(&d),
+            menu: None,
+            rows: VISIBLE,
+            pick_rows: PICK_VISIBLE,
+            on_row: None,
+        };
         assert_eq!(hit(PICK_ROWS.x + 30, PICK_ROWS.y + ROW_H + 2, &v), Hit::PickRow(1));
         assert_eq!(hit(PICK_UP.x + 3, PICK_UP.y + 3, &v), Hit::PickUp);
         assert_eq!(hit(PICK_OK.x + 3, PICK_OK.y + 3, &v), Hit::DialogOk);

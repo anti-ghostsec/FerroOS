@@ -12,7 +12,7 @@
 
 use crate::proto::{self, Said};
 use crate::win::{self, Win};
-use ferro_gfx::{color, ellipsize, icons, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, ellipsize, icons, Bands, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{button, default_button, text_field, Edit, Key, Res, TextEdit};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -33,6 +33,14 @@ const CLOSE_BTN: Rect = Rect::new(W - 91, H - 36, 75, 24);
 const YES_BTN: Rect = Rect::new(CLOSE_BTN.x - 2 * 83, CLOSE_BTN.y, 75, 24);
 const NO_BTN: Rect = Rect::new(CLOSE_BTN.x - 83, CLOSE_BTN.y, 75, 24);
 const FIELD: Rect = Rect::new(16, BOTTOM_Y + 16, W - 32, 22);
+/// Where the lines go in Details, and what's chosen from.
+const LINES: Rect = LOG.inset(3);
+const OPTIONS: Rect = Rect::new(LOG.x + 3, LOG.y + 22, LOG.w - 6, LOG.h - 24);
+const OPTION_H: i32 = 18;
+/// What takes up the room of a bigger window: Details.
+const ZONES: Zones = &[(0, &[(100, 440)]), (CLOSE_BTN.y - 6, &[(20, 290)])];
+const BANDS: Bands = &[(LOG.y + 30, LOG.y + LOG.h - 30)];
+
 /// The most kept for Details (an update can say a great deal).
 const KEEP: usize = 4000;
 
@@ -56,14 +64,10 @@ struct State {
     said_fail: Option<String>,
 }
 
-fn log_rows() -> usize {
-    ((LOG.h - 6) / LOG_ROW) as usize
-}
-
 fn draw(s: &mut Surface, st: &State) {
     s.fill(Rect::new(0, 0, W, H), color::FACE);
     s.sprite(16, 12, icons::FERRO, 2);
-    s.text_bold(60, 16, &ellipsize(&st.title, ((W - 76) / GLYPH_W) as usize), color::BLACK);
+    s.text_bold(60, 16, &ellipsize(&st.title, ((s.place(BAR).w - 44) / GLYPH_W) as usize), color::BLACK);
     let step = match &st.result {
         Some((true, _)) => "Finished.".to_owned(),
         Some((false, _)) => "Stopped.".to_owned(),
@@ -71,7 +75,7 @@ fn draw(s: &mut Surface, st: &State) {
         None if st.step.is_empty() => "Starting...".to_owned(),
         None => st.step.clone(),
     };
-    s.text(60, 34, &ellipsize(&step, ((W - 76) / GLYPH_W) as usize), color::BLACK);
+    s.text(60, 34, &ellipsize(&step, ((s.place(BAR).w - 44) / GLYPH_W) as usize), color::BLACK);
     let fraction = match (&st.result, st.progress) {
         (Some((true, _)), _) => 1.0,
         (_, Some(p)) => p / 100.0,
@@ -85,33 +89,33 @@ fn draw(s: &mut Surface, st: &State) {
 
     s.text(16, LOG.y - 14, "Details:", color::BLACK);
     win::list_box(s, LOG);
-    let cols = ((LOG.w - 10) / GLYPH_W) as usize;
+    let cols = ((s.place(LOG).w - 10) / GLYPH_W) as usize;
     if let Some(Ask::Choose { title, options, chosen }) = &st.ask {
         // The list to choose from, where Details are.
         s.text_bold(LOG.x + 6, LOG.y + 6, &ellipsize(title, cols), color::BLACK);
-        for (i, o) in options.iter().enumerate() {
-            let r = Rect::new(LOG.x + 3, LOG.y + 22 + i as i32 * 18, LOG.w - 6, 18);
-            if r.bottom() > LOG.bottom() - 2 {
-                break;
+        s.rows(OPTIONS, OPTION_H, |s, fit| {
+            for (i, o) in options.iter().take(fit).enumerate() {
+                let r = Rect::new(OPTIONS.x, OPTIONS.y + i as i32 * OPTION_H, OPTIONS.w, OPTION_H);
+                let ink = if i == *chosen {
+                    s.fill(r, color::NAVY);
+                    color::WHITE
+                } else {
+                    color::BLACK
+                };
+                s.text(r.x + 6, r.y + 5, &ellipsize(o, cols - 1), ink);
             }
-            let ink = if i == *chosen {
-                s.fill(r, color::NAVY);
-                color::WHITE
-            } else {
-                color::BLACK
-            };
-            s.text(r.x + 6, r.y + 5, &ellipsize(o, cols - 1), ink);
-        }
+        });
     } else {
-        let rows = log_rows();
-        let end = st.log.len().saturating_sub(st.scroll);
-        let start = end.saturating_sub(rows);
-        for (n, line) in st.log[start..end].iter().enumerate() {
-            s.text(LOG.x + 5, LOG.y + 4 + n as i32 * LOG_ROW, &ellipsize(line, cols), color::BLACK);
-        }
+        s.rows(LINES, LOG_ROW, |s, rows| {
+            let end = st.log.len().saturating_sub(st.scroll);
+            let start = end.saturating_sub(rows);
+            for (n, line) in st.log[start..end].iter().enumerate() {
+                s.text(LOG.x + 5, LOG.y + 4 + n as i32 * LOG_ROW, &ellipsize(line, cols), color::BLACK);
+            }
+        });
     }
 
-    let words = ((W - 32) / GLYPH_W) as usize;
+    let words = (s.place(BAR).w / GLYPH_W) as usize;
     match (&st.ask, &st.result) {
         (Some(Ask::YesNo(lines)), _) => {
             for (n, l) in lines.iter().take(3).enumerate() {
@@ -197,7 +201,7 @@ fn answer(stdin: &mut Option<ChildStdin>, text: &str) {
 }
 
 pub fn run(title: &str, root: bool, argv: &[String]) -> Res<()> {
-    let w = Win::open(title, W, H)?;
+    let w = Win::open(title, "ferro-programs-progress", W, H)?;
     let mut st = State {
         title: title.to_owned(),
         step: String::new(),
@@ -209,7 +213,6 @@ pub fn run(title: &str, root: bool, argv: &[String]) -> Res<()> {
         said_done: None,
         said_fail: None,
     };
-    let mut s = Surface::new(W as usize, H as usize);
     let (mut child, rx) = match start(root, title, argv) {
         Ok((c, rx)) => (Some(c), rx),
         Err(e) => {
@@ -250,7 +253,7 @@ pub fn run(title: &str, root: bool, argv: &[String]) -> Res<()> {
 
     loop {
         while let Some(ev) = w.conn.poll_for_event()? {
-            match ev {
+            match w.fit.event(ev) {
                 Event::Expose(e) if e.count == 0 => dirty = true,
                 Event::MapNotify(_) => w.focus()?,
                 Event::ClientMessage(cm) if cm.data.as_data32()[0] == w.delete => {
@@ -267,7 +270,7 @@ pub fn run(title: &str, root: bool, argv: &[String]) -> Res<()> {
                     let (x, y) = (i32::from(b.event_x), i32::from(b.event_y));
                     match b.detail {
                         4 | 5 if st.ask.is_none() => {
-                            let most = st.log.len().saturating_sub(log_rows());
+                            let most = st.log.len().saturating_sub(w.fit.rows(LINES, LOG_ROW));
                             st.scroll = if b.detail == 4 { (st.scroll + 3).min(most) } else { st.scroll.saturating_sub(3) };
                             dirty = true;
                         }
@@ -276,14 +279,13 @@ pub fn run(title: &str, root: bool, argv: &[String]) -> Res<()> {
                         1 if st.ask.is_some() && NO_BTN.contains(x, y) => decide!(false),
                         1 => match &mut st.ask {
                             Some(Ask::Choose { options, chosen, .. }) => {
-                                let i = (y - LOG.y - 22).div_euclid(18);
-                                if LOG.contains(x, y) && i >= 0 && (i as usize) < options.len() {
-                                    *chosen = i as usize;
+                                if let Some(i) = w.fit.row(OPTIONS, OPTION_H).filter(|&i| i < options.len()) {
+                                    *chosen = i;
                                     dirty = true;
                                 }
                             }
                             Some(Ask::Text { edit, secret: false, .. }) if FIELD.contains(x, y) => {
-                                edit.click(FIELD, x, false);
+                                edit.click(w.fit.place(FIELD), w.fit.pointer().0, false);
                                 dirty = true;
                             }
                             _ => {}
@@ -388,6 +390,7 @@ pub fn run(title: &str, root: bool, argv: &[String]) -> Res<()> {
         }
 
         if dirty {
+            let mut s = w.fit.surface(ZONES, BANDS);
             draw(&mut s, &st);
             w.show(&s)?;
             dirty = false;
@@ -440,6 +443,6 @@ pub(crate) mod tests {
     fn fits() {
         assert!(BOTTOM_Y + 3 * (GLYPH_H + 4) < CLOSE_BTN.y && FIELD.bottom() < CLOSE_BTN.y);
         assert!(YES_BTN.x > 16 + 60 * GLYPH_W / 2 && NO_BTN.right() < CLOSE_BTN.x);
-        assert!(log_rows() >= 10);
+        const { assert!(LINES.h / LOG_ROW >= 10) };
     }
 }

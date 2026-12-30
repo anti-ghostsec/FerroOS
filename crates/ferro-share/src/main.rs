@@ -324,6 +324,9 @@ fn hand_over(plan: Plan) {
         0 => {
             // SAFETY: setsid has no preconditions; out of the sharer's session.
             unsafe { libc::setsid() };
+            // Watched before anything can read it: a program that's done with
+            // it in a moment would leave it lying there otherwise.
+            let watch = dir.as_deref().map(watch);
             let children: Vec<Child> = commands
                 .iter()
                 .filter_map(|c| {
@@ -333,8 +336,8 @@ fn hand_over(plan: Plan) {
                     cmd.spawn().ok()
                 })
                 .collect();
-            if let Some(d) = dir {
-                watch_then_remove(&d, children);
+            if let (Some(d), Some(w)) = (dir, watch) {
+                watch_then_remove(&d, w, children);
             }
             std::process::exit(0);
         }
@@ -342,16 +345,21 @@ fn hand_over(plan: Plan) {
     }
 }
 
+/// Watches a folder for its files being opened and closed; none if it can't.
+fn watch(dir: &Path) -> Option<i32> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: plain inotify calls on a descriptor of our own.
+    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    let ok = fd >= 0 && unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_OPEN | libc::IN_CLOSE_NOWRITE | libc::IN_CLOSE_WRITE) } >= 0;
+    ok.then_some(fd)
+}
+
 /// Waits until what was shared has been read and nothing is reading it
 /// (and the program has closed, or long enough has gone by), then deletes
 /// it. Unread, it goes ten minutes after the program closes.
-fn watch_then_remove(dir: &Path, mut children: Vec<Child>) {
-    use std::os::unix::ffi::OsStrExt;
-    // SAFETY: plain inotify calls on a descriptor of our own.
-    let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
-    let watched = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok().is_some_and(|c| {
-        fd >= 0 && unsafe { libc::inotify_add_watch(fd, c.as_ptr(), libc::IN_OPEN | libc::IN_CLOSE_NOWRITE | libc::IN_CLOSE_WRITE) } >= 0
-    });
+fn watch_then_remove(dir: &Path, watch: Option<i32>, mut children: Vec<Child>) {
+    let (watched, fd) = (watch.is_some(), watch.unwrap_or(-1));
     let (mut opens, mut closes) = (0u64, 0u64);
     let mut last_close = Instant::now();
     let mut gone_at: Option<Instant> = None;
@@ -545,9 +553,10 @@ mod tests {
     fn copies_go_once_read_and_the_program_is_done() {
         let root = share_root().unwrap_or_else(|| std::env::temp_dir().join("ferro-share-test"));
         let (dir, paths) = ferro_share::stage(&root.join(format!("test-{}", std::process::id())), &[Item::new("a.txt", b"hello".to_vec())]).unwrap();
+        let w = watch(&dir);
         let out = Command::new("cat").arg(&paths[0]).stdout(Stdio::null()).spawn().unwrap();
         let started = Instant::now();
-        watch_then_remove(&dir, vec![out]);
+        watch_then_remove(&dir, w, vec![out]);
         assert!(!dir.exists());
         assert!(started.elapsed() < Duration::from_secs(5), "gone as soon as it was read");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());

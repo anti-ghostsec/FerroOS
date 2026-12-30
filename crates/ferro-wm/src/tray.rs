@@ -154,7 +154,7 @@ impl Wm {
     /// The icons in their places, the shown ones mapped; the taskbar redrawn
     /// round them.
     pub(crate) fn tray_layout(&mut self) -> Res<()> {
-        let apps = self.tray.apps();
+        let (apps, w) = (self.tray.apps(), self.bar_w());
         let size = bar::APP_ICON as u32;
         let mut k = 0;
         for icon in self.tray.icons.iter_mut() {
@@ -164,7 +164,7 @@ impl Wm {
                 k += 1;
             }
             if on_bar {
-                let (x, y) = bar::app_icon_at(self.screen_w, apps, k - 1);
+                let (x, y) = bar::app_icon_at(w, apps, k - 1);
                 self.conn.configure_window(icon.win, &ConfigureWindowAux::new().x(x).y(y).width(size).height(size).stack_mode(StackMode::ABOVE))?;
                 self.conn.map_window(icon.win)?;
                 icon.mapped = true;

@@ -70,17 +70,20 @@ const LAYERS: [(f32, f32, (f32, f32), f32); 3] = [(13.0, 0.36, (5.0, 11.0), 34.0
 const FPS: f32 = 30.0;
 
 /// A small random number generator (xorshift): looks are all it's for.
-struct Dice(u32);
+pub(crate) struct Dice(u32);
 
 impl Dice {
-    fn next(&mut self) -> u32 {
+    pub(crate) fn new(seed: u32) -> Self {
+        Self(seed.wrapping_mul(2_654_435_769) | 1)
+    }
+    pub(crate) fn next(&mut self) -> u32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 17;
         self.0 ^= self.0 << 5;
         self.0
     }
     /// Between `a` and `b`.
-    fn between(&mut self, a: f32, b: f32) -> f32 {
+    pub(crate) fn between(&mut self, a: f32, b: f32) -> f32 {
         a + (b - a) * (self.next() >> 8) as f32 / (1 << 24) as f32
     }
     fn sign(&mut self) -> u8 {

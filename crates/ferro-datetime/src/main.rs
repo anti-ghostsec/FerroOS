@@ -7,7 +7,6 @@
 
 mod view;
 
-use ferro_gfx::Surface;
 use ferro_ui::{FocusKey, Keymap, Res};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
@@ -130,14 +129,15 @@ fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
 
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-datetime", (W, H))?;
     conn.create_gc(gc, win, &CreateGCAux::new())?;
     conn.map_window(win)?;
     conn.flush()?;
 
     let repaint = |state: &State| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
-        draw(&mut s, W, H, state);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        let mut s = fit.surface(view::SPREAD, view::BANDS);
+        draw(&mut s, state);
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
 
     repaint(&state)?;
@@ -150,7 +150,7 @@ fn run() -> Res<()> {
         // The clock ticks: once a second, the time shown moves on.
         let Some(event) = (match pending.take() {
             Some(e) => Some(e),
-            None => conn.poll_for_event()?,
+            None => conn.poll_for_event()?.map(|e| fit.event(e)),
         }) else {
             if last_tick.elapsed() >= Duration::from_secs(1) {
                 last_tick = Instant::now();

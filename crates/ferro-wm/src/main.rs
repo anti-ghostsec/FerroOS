@@ -17,6 +17,7 @@
 mod appearance;
 mod apps;
 mod bar;
+mod battery;
 mod desktop;
 mod frame;
 mod idle;
@@ -179,6 +180,8 @@ struct Managed {
     /// It says it's one size only (its smallest and largest the same):
     /// opened at that size, never resized or maximized.
     fixed: bool,
+    /// The smallest its frame gets: it said how small it can be.
+    least: (i32, i32),
     /// Unmaps we caused ourselves (reparenting, minimizing), not the program closing its window.
     ignore_unmaps: u32,
     urgent: bool,
@@ -347,6 +350,8 @@ struct Wm {
     folders_published: String,
     bin_count: usize,
     last_tray_text: String,
+    /// The computer's battery, if it has one.
+    battery: Option<battery::Battery>,
     /// The programs using the microphone and the camera right now, shown
     /// in the tray while they do.
     in_use: (Option<String>, Option<String>),
@@ -672,6 +677,12 @@ fn glob_dirs(dir: &str, prefix: &str, then: &[&str], suffix: &str) -> Vec<String
         }
     }
     out
+}
+
+/// Tells other programs (GTK, Qt, the browser) how big to make their text, as
+/// dots to the inch: 96 is as ever. They go by it from their next start.
+fn text_in_programs(percent: i32) {
+    launch(&format!("echo 'Xft.dpi: {}' | xrdb -nocpp -merge -", 96 * percent / 100));
 }
 
 /// The system tray text: true memory footprint (in MB) and clock, as on Lite.
@@ -1089,6 +1100,8 @@ fn run() -> Res<()> {
 
     let keymap = ferro_ui::Keymap::load(&conn)?;
     let pinned_apps = bar::load_pinned();
+    let icon_size = Appearance::load().icon_size;
+    desktop::start_with(icon_size);
     let desktop_mgr = desktop::DesktopManager::new(screen_w, screen_h);
     let window_store = WindowStore::load();
 
@@ -1175,6 +1188,7 @@ fn run() -> Res<()> {
         folders_published: String::new(),
         bin_count: desktop::count_trash_items(),
         last_tray_text: tray_text(),
+        battery: battery::read(),
         in_use: (None, None),
         screen_seen_by: None,
         last_clock_text: clock_text(),
@@ -1221,6 +1235,9 @@ fn run() -> Res<()> {
     }
     wm.paint_desktop()?;
     wm.conn.flush()?;
+    if wm.appearance.text_size != 100 {
+        text_in_programs(wm.appearance.text_size);
+    }
     // The screen saver (and the lock) when the computer's been left.
     idle::start();
     // Screens plugged in from now on.
@@ -1344,7 +1361,7 @@ impl Wm {
         let in_use = (self.in_use.0.is_some(), self.in_use.1.is_some(), self.screen_seen_by.is_some());
         bar::draw(
             &mut s,
-            self.screen_w,
+            self.bar_w(),
             &tasks,
             &self.pinned_apps,
             self.tray.apps(),
@@ -1353,8 +1370,14 @@ impl Wm {
             &self.last_tray_text,
             Some(&self.store.switches),
             in_use,
+            self.battery,
         );
         self.blit(self.bar, &s, self.screen_w, (0, 0, self.screen_w, bar::HEIGHT))
+    }
+
+    /// How far the taskbar goes, but for the battery at its end.
+    pub(crate) fn bar_w(&self) -> i32 {
+        bar::rest_of(self.screen_w, self.battery.is_some())
     }
 
     /// Says what the pointer is on in the taskbar, just over it; none: away.
@@ -2654,7 +2677,7 @@ impl Wm {
     fn bar_click(&mut self, x: i32, y: i32, detail: u8) -> Res<()> {
         mark_launch();
         let shown = self.shown_tasks();
-        match bar::hit(self.screen_w, shown.len(), self.pinned_apps.len(), self.tray.apps(), self.desks(false), x, y) {
+        match bar::hit(self.bar_w(), shown.len(), self.pinned_apps.len(), self.tray.apps(), self.desks(false), x, y) {
             BarPart::Start => self.open_menu()?,
             BarPart::Desk(i) => match detail {
                 // The wheel goes from desktop to desktop.
@@ -2696,11 +2719,11 @@ impl Wm {
             // Over the tray, as Windows has them: the network panel and the
             // volume slider (the full windows are a click further).
             BarPart::TrayIcon(0) => {
-                let r = bar::tray_icon_rect(self.screen_w, 0);
+                let r = bar::tray_icon_rect(self.bar_w(), 0);
                 launch(&format!("ferro-flyout network {}", r.x + r.w / 2));
             }
             BarPart::TrayIcon(1) if detail == 1 => {
-                let r = bar::tray_icon_rect(self.screen_w, 1);
+                let r = bar::tray_icon_rect(self.bar_w(), 1);
                 launch(&format!("ferro-flyout volume {}", r.x + r.w / 2));
             }
             BarPart::TrayIcon(1) => match detail {
@@ -3181,13 +3204,18 @@ impl Wm {
         let geo = self.conn.get_geometry(client)?.reply()?;
         let hints = x11rb::properties::WmSizeHints::get_normal_hints(&self.conn, client).ok().and_then(|c| c.reply().ok()).flatten();
         let fixed = hints.is_some_and(|h| h.min_size.is_some() && h.min_size == h.max_size);
+        // (Never more than there's room for: a program may say anything.)
+        let least = hints.and_then(|h| h.min_size).map_or((MIN_W, MIN_H), |(w, h)| {
+            let (w, h) = frame::outer(w.clamp(1, 16384), h.clamp(1, 16384));
+            (w.min(self.screen_w).max(MIN_W), h.min(self.work_h()).max(MIN_H))
+        });
 
         let ((w, h), (x, y)) = if !is_dialog {
             let (saved_x, saved_y, saved_w, saved_h) = self.window_store.get(&class).unwrap_or((0, 0, 0, 0));
             self.window_store.touch(&class);
             // One size only: that one, whatever size it was left at before.
             let (w, h) = if saved_w >= 100 && saved_h >= 100 && !fixed {
-                (saved_w, saved_h)
+                (saved_w.max(least.0), saved_h.max(least.1))
             } else {
                 frame::outer(i32::from(geo.width), i32::from(geo.height))
             };
@@ -3300,6 +3328,7 @@ impl Wm {
             is_dialog,
             parent: transient_for,
             fixed,
+            least,
             // Reparenting a window that's already shown unmaps it once.
             ignore_unmaps: u32::from(already_mapped),
             urgent: false,
@@ -3508,7 +3537,7 @@ impl Wm {
     /// Moves and sizes a frame, and the program's window inside it.
     fn place(&mut self, frame_win: Window, x: i32, y: i32, w: i32, h: i32) -> Res<()> {
         let Some(m) = self.windows.get_mut(&frame_win) else { return Ok(()) };
-        let (w, h) = if m.fullscreen { (w, h) } else { (w.max(MIN_W), h.max(MIN_H)) };
+        let (w, h) = if m.fullscreen { (w, h) } else { (w.max(m.least.0), h.max(m.least.1)) };
         let resized = (w, h) != (m.w, m.h);
         (m.x, m.y, m.w, m.h) = (x, y, w, h);
         let (client, fullscreen) = (m.client, m.fullscreen);
@@ -4141,7 +4170,12 @@ impl Wm {
                         self.appearance.logon_wallpaper = app.logon_wallpaper;
                         self.appearance.title_color = app.title_color;
                         self.appearance.border_color = app.border_color;
+                        if app.text_size != self.appearance.text_size {
+                            text_in_programs(app.text_size);
+                        }
+                        (self.appearance.icon_size, self.appearance.text_size) = (app.icon_size, app.text_size);
                     }
+                    self.desktop.set_icon_size(self.appearance.icon_size, self.screen_w, self.screen_h);
                     self.reload_wallpaper();
                     self.paint_desktop()?;
                     let frames: Vec<Window> = self.windows.keys().copied().collect();
@@ -4404,6 +4438,18 @@ impl Wm {
                 if now != self.in_use {
                     self.in_use = now;
                     self.bar_stale = true;
+                }
+            }
+            // Five seconds, so a charger pulled out is seen soon.
+            if self.flash_tick.is_multiple_of(10) {
+                let now = battery::read();
+                if now != self.battery {
+                    let moved = now.is_some() != self.battery.is_some();
+                    self.battery = now;
+                    self.bar_stale = true;
+                    if moved {
+                        self.tray_layout()?;
+                    }
                 }
             }
             if has_urgent || clock_changed || check_mem {
@@ -4884,7 +4930,7 @@ impl Wm {
                 }
                 // The buttons shown are this desktop's: those two swap places.
                 let shown = self.shown_tasks();
-                let hit = bar::hit(self.screen_w, shown.len(), self.pinned_apps.len(), self.tray.apps(), self.desks(false), rx, bar::HEIGHT / 2);
+                let hit = bar::hit(self.bar_w(), shown.len(), self.pinned_apps.len(), self.tray.apps(), self.desks(false), rx, bar::HEIGHT / 2);
                 if let BarPart::Task(target_i) = hit {
                     let at = |f: Window| self.tasks.iter().position(|t| *t == f);
                     if let (true, Some(a), Some(b)) =
@@ -4955,7 +5001,7 @@ impl Wm {
                             let thumb = if others.is_empty() { self.desktop.thumbnails.get(&it.id) } else { None };
                             let screen = self.conn.setup().roots[0].clone();
                             // The icon sits in the middle of the item, at the top.
-                            let icon_x = origin.0 + (desktop::ICON_W - desktop::ICON_SIZE) / 2;
+                            let icon_x = origin.0 + (desktop::icon_w() - desktop::icon_size()) / 2;
                             let grab = (start.0 - icon_x, start.1 - (origin.1 + 2));
                             self.drag_icon = Some(ferro_ui::DragIcon::new(&self.conn, &screen, it.icon, thumb, &label, (rx, ry), grab)?);
                         }
@@ -5001,21 +5047,22 @@ impl Wm {
                 let y = (ry - dy).clamp(0, self.work_h() - frame::TOP);
                 self.place_move(f, x, y)?;
             }
-            Some(Drag::Resize { sides: (l, t, r, b), start, origin, outline, .. }) => {
+            Some(Drag::Resize { frame, sides: (l, t, r, b), start, origin, outline, .. }) => {
                 let (dx, dy) = (rx - start.0, ry - start.1);
                 let (mut x, mut y, mut w, mut h) = origin;
+                let (min_w, min_h) = self.windows.get(&frame).map_or((MIN_W, MIN_H), |m| m.least);
                 if r {
-                    w = (origin.2 + dx).max(MIN_W);
+                    w = (origin.2 + dx).max(min_w);
                 }
                 if b {
-                    h = (origin.3 + dy).max(MIN_H);
+                    h = (origin.3 + dy).max(min_h);
                 }
                 if l {
-                    w = (origin.2 - dx).max(MIN_W);
+                    w = (origin.2 - dx).max(min_w);
                     x = origin.0 + origin.2 - w;
                 }
                 if t {
-                    h = (origin.3 - dy).max(MIN_H);
+                    h = (origin.3 - dy).max(min_h);
                     y = origin.1 + origin.3 - h;
                 }
                 self.outline_show(&outline, (x, y, w, h))?;
@@ -5026,7 +5073,7 @@ impl Wm {
             None => {
                 if ry >= self.work_h() {
                     let hit = bar::hit(
-                        self.screen_w,
+                        self.bar_w(),
                         self.shown_tasks().len(),
                         self.pinned_apps.len(),
                         self.tray.apps(),
@@ -5036,12 +5083,12 @@ impl Wm {
                     );
                     let new_tip = match hit {
                         BarPart::Desk(i) => {
-                            bar::desk_rect(self.screen_w, self.tray.apps(), self.desks(false), i).map(|r| (format!("Desktop {}", i + 1), r))
+                            bar::desk_rect(self.bar_w(), self.tray.apps(), self.desks(false), i).map(|r| (format!("Desktop {}", i + 1), r))
                         }
-                        BarPart::TrayClock => Some((full_date_text(), bar::tray_clock_rect(self.screen_w))),
-                        BarPart::TrayIcon(0) => Some(("Network: Connected".into(), bar::tray_icon_rect(self.screen_w, 0))),
-                        BarPart::TrayIcon(1) => Some(("Volume".into(), bar::tray_icon_rect(self.screen_w, 1))),
-                        BarPart::TrayMore => bar::apps_more_rect(self.screen_w, self.tray.apps())
+                        BarPart::TrayClock => Some((full_date_text(), bar::tray_clock_rect(self.bar_w()))),
+                        BarPart::TrayIcon(0) => Some(("Network: Connected".into(), bar::tray_icon_rect(self.bar_w(), 0))),
+                        BarPart::TrayIcon(1) => Some(("Volume".into(), bar::tray_icon_rect(self.bar_w(), 1))),
+                        BarPart::TrayMore => bar::apps_more_rect(self.bar_w(), self.tray.apps())
                             .map(|r| ((if self.tray.open { "Show fewer icons" } else { "Show more icons" }).into(), r)),
                         BarPart::TrayRam => {
                             let mut said = match &self.in_use {
@@ -5054,9 +5101,9 @@ impl Wm {
                                 said =
                                     if self.in_use == (None, None) { format!("{who} can see the screen") } else { format!("{said}  Screen: {who}") };
                             }
-                            Some((said, bar::tray_ram_rect(self.screen_w)))
+                            Some((said, bar::tray_ram_rect(self.bar_w())))
                         }
-                        _ => None,
+                        _ => self.battery.map(|b| (b.said(), bar::battery_rect(self.screen_w))).filter(|(_, r)| r.contains(rx, ry - self.work_h())),
                     };
                     self.show_tip(new_tip)?;
                 } else {

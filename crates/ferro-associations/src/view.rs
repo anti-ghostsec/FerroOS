@@ -1,14 +1,20 @@
 //! Retro Windows 95 File Types / Associations view and hit-testing.
 
 use crate::config::{default_associations, AssociationEntry, PRESET_APPS};
-use ferro_gfx::{color, icons, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, icons, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 
 pub const W: i32 = 440;
 pub const H: i32 = 350;
 
 pub const LIST_RECT: Rect = Rect::new(20, 42, 280, 150);
 pub const ROW_H: i32 = 18;
-pub const VISIBLE_ROWS: usize = (LIST_RECT.h / ROW_H) as usize;
+/// Where the rows go in it.
+pub const ROWS: Rect = Rect::new(LIST_RECT.x + 2, LIST_RECT.y + 2, LIST_RECT.w - 4, LIST_RECT.h - 4);
+
+/// What takes up the room of a bigger window: the list, the buttons at the
+/// right and at the bottom right staying with their edges.
+pub const ZONES: Zones = &[(0, &[(W - 2, W)]), (27, &[(140, 165)]), (255, &[(40, 160)]), (300, &[(20, 170)])];
+pub const BANDS: Bands = &[(178, 188)];
 
 pub const ADD_BTN: Rect = Rect::new(315, 42, 105, 23);
 pub const REMOVE_BTN: Rect = Rect::new(315, 70, 105, 23);
@@ -123,19 +129,11 @@ pub fn hit(x: i32, y: i32, state: &State) -> Hit {
         return Hit::RestoreDefaults;
     }
 
-    if LIST_RECT.contains(x, y) {
-        let row = ((y - LIST_RECT.y) / ROW_H) as usize;
-        let idx = state.scroll + row;
-        if idx < state.entries.len() {
-            return Hit::Select(idx);
-        }
-    }
-
     Hit::Nothing
 }
 
-pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
-    s.fill(Rect::new(0, 0, w, h), color::FACE);
+pub fn draw(s: &mut Surface, state: &State) {
+    s.fill(Rect::new(0, 0, W, H), color::FACE);
 
     // Tab Header
     let tab = Rect::new(10, 6, 80, 20);
@@ -150,32 +148,34 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
     s.fill(LIST_RECT, color::WHITE);
     s.bevel(LIST_RECT, Bevel::Sunken);
 
-    for (i, entry) in state.entries.iter().skip(state.scroll).take(VISIBLE_ROWS).enumerate() {
-        let abs_idx = state.scroll + i;
-        let ry = LIST_RECT.y + 2 + i as i32 * ROW_H;
-        let row_rect = Rect::new(LIST_RECT.x + 2, ry, LIST_RECT.w - 4, ROW_H);
+    s.rows(ROWS, ROW_H, |s, fit| {
+        for (i, entry) in state.entries.iter().skip(state.scroll).take(fit).enumerate() {
+            let abs_idx = state.scroll + i;
+            let ry = LIST_RECT.y + 2 + i as i32 * ROW_H;
+            let row_rect = Rect::new(LIST_RECT.x + 2, ry, LIST_RECT.w - 4, ROW_H);
 
-        let is_sel = abs_idx == state.selected;
-        if is_sel {
-            s.fill(row_rect, color::NAVY);
+            let is_sel = abs_idx == state.selected;
+            if is_sel {
+                s.fill(row_rect, color::NAVY);
+            }
+
+            let icon = if entry.ext == "png" || entry.ext == "jpg" || entry.ext == "bmp" {
+                icons::FILE
+            } else if entry.ext == "mp4" || entry.ext == "mp3" {
+                icons::DRIVE
+            } else {
+                icons::FILE
+            };
+            s.sprite(row_rect.x + 2, ry + 1, icon, 1);
+
+            let text_color = if is_sel { color::WHITE } else { color::BLACK };
+            let ext_str = format!(".{}", entry.ext);
+            s.text_bold(row_rect.x + 22, ry + 3, &ext_str, text_color);
+
+            let desc_x = row_rect.x + 80;
+            s.text(desc_x, ry + 3, &entry.desc, text_color);
         }
-
-        let icon = if entry.ext == "png" || entry.ext == "jpg" || entry.ext == "bmp" {
-            icons::FILE
-        } else if entry.ext == "mp4" || entry.ext == "mp3" {
-            icons::DRIVE
-        } else {
-            icons::FILE
-        };
-        s.sprite(row_rect.x + 2, ry + 1, icon, 1);
-
-        let text_color = if is_sel { color::WHITE } else { color::BLACK };
-        let ext_str = format!(".{}", entry.ext);
-        s.text_bold(row_rect.x + 22, ry + 3, &ext_str, text_color);
-
-        let desc_x = row_rect.x + 80;
-        s.text(desc_x, ry + 3, &entry.desc, text_color);
-    }
+    });
 
     // Right action buttons
     s.button(ADD_BTN, false);
@@ -198,7 +198,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, state: &State) {
         s.text(30, 218, &ext_lbl, color::BLACK);
 
         let cmd_lbl = format!("Opens with: {}", entry.command);
-        let max_chars = ((w - 60) / GLYPH_W) as usize;
+        let max_chars = ((s.place(DET_GRP).w - 20) / GLYPH_W) as usize;
         let trunc_cmd: String = cmd_lbl.chars().take(max_chars).collect();
         s.text(30, 236, &trunc_cmd, color::NAVY);
     }

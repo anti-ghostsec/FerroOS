@@ -8,7 +8,7 @@ mod security;
 mod shared;
 mod usbkill;
 
-use ferro_gfx::{color, icons, text_width, Bevel, Rect, Surface, GLYPH_H};
+use ferro_gfx::{color, icons, text_width, Bands, Bevel, Rect, Surface, Zones, GLYPH_H};
 use ferro_ui::{Key, Keymap, Res};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
@@ -25,6 +25,14 @@ const GAP: i32 = 8;
 const STATUS: Rect = Rect::new(10, 14, W - 20, 64);
 const GRID_Y: i32 = 98;
 const GREEN: u32 = 0x008000;
+
+/// What takes up the room of a bigger window: every tile the same.
+const ZONES: Zones = &[(0, &[(22, W - 24)]), (GRID_Y - 8, &[(200, 262), (464, 526), (728, 790)])];
+const fn tile_band(row: i32) -> (i32, i32) {
+    let y = GRID_Y + row * (TILE_H + GAP);
+    (y + 2, y + TILE_H - 2)
+}
+const BANDS: Bands = &[tile_band(0), tile_band(1), tile_band(2), tile_band(3), tile_band(4), tile_band(5)];
 
 struct Tile {
     name: &'static str,
@@ -104,35 +112,45 @@ fn draw(s: &mut Surface, states: &[State], focus: usize, held: Option<usize>, ve
     let mut x = STATUS.x + 12;
     for st in states {
         let y = STATUS.y + 16;
-        s.text(x, y, st.name, color::BLACK);
-        let c = match st.private {
-            Some(true) => GREEN,
-            Some(false) => color::RED,
-            None => color::BLACK,
-        };
-        s.fill(Rect::new(x, y + GLYPH_H + 8, 8, 8), c);
-        s.text_bold(x + 12, y + GLYPH_H + 8, st.now, c);
-        x += text_width(st.name).max(12 + text_width(st.now) + 2) + 26;
+        let r = Rect::new(x, y, text_width(st.name).max(12 + text_width(st.now) + 2), 2 * GLYPH_H + 8);
+        s.placed(r, |s, r| draw_state(s, st, r.x, r.y));
+        x += r.w + 26;
     }
     s.text(STATUS.x + 12, STATUS.bottom() - GLYPH_H - 6, "Change...", color::NAVY);
 
     for (i, t) in TILES.iter().enumerate() {
-        let r = tile_rect(i);
-        s.bevel(r, if held == Some(i) { Bevel::Pressed } else { Bevel::Raised });
-        s.sprite(r.x + 10, r.y + (r.h - 32) / 2, t.icon, 2);
-        let tx = r.x + 52;
-        if i == focus {
-            let nw = text_width(t.name);
-            s.fill(Rect::new(tx - 2, r.y + 13, nw + 4, GLYPH_H + 4), color::NAVY);
-            s.text_bold(tx, r.y + 15, t.name, color::WHITE);
-        } else {
-            s.text_bold(tx, r.y + 15, t.name, color::BLACK);
-        }
-        for (n, line) in t.about.iter().enumerate() {
-            s.text(tx, r.y + 34 + n as i32 * (GLYPH_H + 5), line, color::BLACK);
-        }
+        s.placed(tile_rect(i), |s, r| draw_tile(s, t, r, i == focus, held == Some(i)));
     }
-    info::draw_version(s, W - 14, H - GLYPH_H - 14, version);
+    s.placed(Rect::new(tile_rect(COLS as usize - 1).x, H - GLYPH_H - 14, TILE_W - 4, GLYPH_H), |s, r| info::draw_version(s, r.right(), r.y, version));
+}
+
+fn draw_state(s: &mut Surface, st: &State, x: i32, y: i32) {
+    s.text(x, y, st.name, color::BLACK);
+    let c = match st.private {
+        Some(true) => GREEN,
+        Some(false) => color::RED,
+        None => color::BLACK,
+    };
+    s.fill(Rect::new(x, y + GLYPH_H + 8, 8, 8), c);
+    s.text_bold(x + 12, y + GLYPH_H + 8, st.now, c);
+}
+
+fn draw_tile(s: &mut Surface, t: &Tile, r: Rect, focus: bool, held: bool) {
+    s.bevel(r, if held { Bevel::Pressed } else { Bevel::Raised });
+    // What it says stays together, in the middle of a taller one.
+    let r = Rect::new(r.x, r.y + (r.h - TILE_H) / 2, r.w, TILE_H);
+    s.sprite(r.x + 10, r.y + (r.h - 32) / 2, t.icon, 2);
+    let tx = r.x + 52;
+    if focus {
+        let nw = text_width(t.name);
+        s.fill(Rect::new(tx - 2, r.y + 13, nw + 4, GLYPH_H + 4), color::NAVY);
+        s.text_bold(tx, r.y + 15, t.name, color::WHITE);
+    } else {
+        s.text_bold(tx, r.y + 15, t.name, color::BLACK);
+    }
+    for (n, line) in t.about.iter().enumerate() {
+        s.text(tx, r.y + 34 + n as i32 * (GLYPH_H + 5), line, color::BLACK);
+    }
 }
 
 fn main() -> Res<()> {
@@ -169,8 +187,7 @@ fn main() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-settings\0ferro-settings\0")?;
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-settings", (W, H))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
@@ -178,13 +195,13 @@ fn main() -> Res<()> {
     let (mut states, mut focus, mut held) = (read_states(), 0usize, None::<usize>);
 
     let paint = |states: &[State], focus: usize, held: Option<usize>| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let mut s = fit.surface(ZONES, BANDS);
         draw(&mut s, states, focus, held, &version);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
 
     loop {
-        match conn.wait_for_event()? {
+        match fit.event(conn.wait_for_event()?) {
             Event::Expose(e) if e.count == 0 => paint(&states, focus, held)?,
             // Back from changing something: what it is now.
             Event::FocusIn(_) => {

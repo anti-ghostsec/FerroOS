@@ -296,6 +296,10 @@ impl TextEdit {
     /// Drawn in `area`: white, the text, the selection in navy and the
     /// cursor, scrolled so the cursor shows.
     pub fn draw(&self, s: &mut Surface, area: Rect) {
+        s.placed(area, |s, area| self.draw_at(s, area));
+    }
+
+    fn draw_at(&self, s: &mut Surface, area: Rect) {
         s.fill(area, color::WHITE);
         let from = self.scroll(area);
         let room = ((area.w - 6) / GLYPH_W).max(0) as usize;

@@ -483,6 +483,7 @@ fn run() -> Res<()> {
     let title = "Task Manager";
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, net_wm_name, utf8_string, title.as_bytes())?;
+    ferro_ui::fit::name(&conn, win, "ferro-taskmgr")?;
     let keys = Keymap::load(&conn)?;
     conn.map_window(win)?;
 

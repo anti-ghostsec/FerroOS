@@ -109,6 +109,9 @@ pub fn fixed_size(conn: &RustConnection, win: u32, w: i32, h: i32) -> Res<()> {
     Ok(())
 }
 
+pub mod fit;
+pub use fit::Fit;
+
 /// Puts the top-left `w` x `h` of a drawn picture into a window.
 pub fn show(conn: &RustConnection, win: u32, gc: u32, depth: u8, s: &Surface, w: i32, h: i32) -> Res<()> {
     if w <= 0 || h <= 0 {
@@ -248,14 +251,16 @@ pub fn raise(conn: &RustConnection, win: u32) -> Res<()> {
 /// The dotted outline Windows draws round the control that has the
 /// keyboard (Tab moves it; Space or Enter presses that control).
 pub fn focus_rect(s: &mut Surface, r: Rect) {
-    for x in (r.x..r.right()).step_by(2) {
-        s.hline(x, r.y, 1, color::BLACK);
-        s.hline(x, r.bottom() - 1, 1, color::BLACK);
-    }
-    for y in (r.y..r.bottom()).step_by(2) {
-        s.vline(r.x, y, 1, color::BLACK);
-        s.vline(r.right() - 1, y, 1, color::BLACK);
-    }
+    s.placed(r, |s, r| {
+        for x in (r.x..r.right()).step_by(2) {
+            s.hline(x, r.y, 1, color::BLACK);
+            s.hline(x, r.bottom() - 1, 1, color::BLACK);
+        }
+        for y in (r.y..r.bottom()).step_by(2) {
+            s.vline(r.x, y, 1, color::BLACK);
+            s.vline(r.right() - 1, y, 1, color::BLACK);
+        }
+    });
 }
 
 /// What Tab (or Shift+Tab, `back`) does to the focus among `n` controls:
@@ -325,70 +330,76 @@ pub fn forget(secret: &mut String) {
 
 /// A white box holding typed text, with the caret when it has the typing.
 pub fn text_field(s: &mut Surface, r: Rect, text: &str, focused: bool) {
-    s.fill(r, color::WHITE);
-    s.bevel(r, Bevel::Sunken);
-    // The end of a long entry is what's being typed.
-    let room = ((r.w - 12) / GLYPH_W).max(1) as usize;
-    let count = text.chars().count();
-    let shown: String = text.chars().skip(count.saturating_sub(room)).collect();
-    let end = r.x + 5 + s.text(r.x + 5, r.y + (r.h - GLYPH_H) / 2, &shown, color::BLACK);
-    if focused {
-        s.vline(end + 1, r.y + 4, r.h - 8, color::BLACK);
-    }
+    s.placed(r, |s, r| {
+        s.fill(r, color::WHITE);
+        s.bevel(r, Bevel::Sunken);
+        // The end of a long entry is what's being typed.
+        let room = ((r.w - 12) / GLYPH_W).max(1) as usize;
+        let count = text.chars().count();
+        let shown: String = text.chars().skip(count.saturating_sub(room)).collect();
+        let end = r.x + 5 + s.text(r.x + 5, r.y + (r.h - GLYPH_H) / 2, &shown, color::BLACK);
+        if focused {
+            s.vline(end + 1, r.y + 4, r.h - 8, color::BLACK);
+        }
+    });
 }
 
 /// A white box holding typed text with cursor positioning, optional selection range, and scrolling.
 pub fn text_field_with_cursor(s: &mut Surface, r: Rect, text: &str, cursor: usize, selection: Option<(usize, usize)>, focused: bool) {
-    s.fill(r, color::WHITE);
-    s.bevel(r, Bevel::Sunken);
-    let room = ((r.w - 12) / GLYPH_W).max(1) as usize;
-    let chars: Vec<char> = text.chars().collect();
-    let total = chars.len();
-    let cur = cursor.min(total);
+    s.placed(r, |s, r| {
+        s.fill(r, color::WHITE);
+        s.bevel(r, Bevel::Sunken);
+        let room = ((r.w - 12) / GLYPH_W).max(1) as usize;
+        let chars: Vec<char> = text.chars().collect();
+        let total = chars.len();
+        let cur = cursor.min(total);
 
-    let offset = if cur >= room { cur - room + 1 } else { 0 };
+        let offset = if cur >= room { cur - room + 1 } else { 0 };
 
-    let (sel_min, sel_max) = match selection {
-        Some((a, b)) => (a.min(b).min(total), a.max(b).min(total)),
-        None => (0, 0),
-    };
-    let has_sel = selection.is_some() && sel_min < sel_max;
+        let (sel_min, sel_max) = match selection {
+            Some((a, b)) => (a.min(b).min(total), a.max(b).min(total)),
+            None => (0, 0),
+        };
+        let has_sel = selection.is_some() && sel_min < sel_max;
 
-    let end_idx = total.min(offset + room);
-    let visible_chars = if offset < total { &chars[offset..end_idx] } else { &[] };
-    let mut cur_x = r.x + 5;
-    let mut buf = [0u8; 4];
-    for (i, &ch) in visible_chars.iter().enumerate() {
-        let idx = offset + i;
-        let is_selected = has_sel && idx >= sel_min && idx < sel_max;
-        let char_rect = Rect::new(cur_x, r.y + (r.h - GLYPH_H) / 2 - 1, GLYPH_W, GLYPH_H + 2);
-        let s_ch = ch.encode_utf8(&mut buf);
-        if is_selected {
-            s.fill(char_rect, color::NAVY);
-            s.text(cur_x, r.y + (r.h - GLYPH_H) / 2, s_ch, color::WHITE);
-        } else {
-            s.text(cur_x, r.y + (r.h - GLYPH_H) / 2, s_ch, color::BLACK);
+        let end_idx = total.min(offset + room);
+        let visible_chars = if offset < total { &chars[offset..end_idx] } else { &[] };
+        let mut cur_x = r.x + 5;
+        let mut buf = [0u8; 4];
+        for (i, &ch) in visible_chars.iter().enumerate() {
+            let idx = offset + i;
+            let is_selected = has_sel && idx >= sel_min && idx < sel_max;
+            let char_rect = Rect::new(cur_x, r.y + (r.h - GLYPH_H) / 2 - 1, GLYPH_W, GLYPH_H + 2);
+            let s_ch = ch.encode_utf8(&mut buf);
+            if is_selected {
+                s.fill(char_rect, color::NAVY);
+                s.text(cur_x, r.y + (r.h - GLYPH_H) / 2, s_ch, color::WHITE);
+            } else {
+                s.text(cur_x, r.y + (r.h - GLYPH_H) / 2, s_ch, color::BLACK);
+            }
+            cur_x += GLYPH_W;
         }
-        cur_x += GLYPH_W;
-    }
 
-    if focused {
-        let cursor_screen_x = r.x + 5 + ((cur.saturating_sub(offset)) as i32 * GLYPH_W);
-        if cursor_screen_x >= r.x + 4 && cursor_screen_x <= r.right() - 4 {
-            s.vline(cursor_screen_x, r.y + 4, r.h - 8, color::BLACK);
+        if focused {
+            let cursor_screen_x = r.x + 5 + ((cur.saturating_sub(offset)) as i32 * GLYPH_W);
+            if cursor_screen_x >= r.x + 4 && cursor_screen_x <= r.right() - 4 {
+                s.vline(cursor_screen_x, r.y + 4, r.h - 8, color::BLACK);
+            }
         }
-    }
+    });
 }
 
 /// A push button; greyed out when it can't be used yet.
 pub fn button(s: &mut Surface, r: Rect, label: &str, enabled: bool) {
-    s.button(r, false);
-    let (x, y) = (r.x + (r.w - text_width(label)) / 2, r.y + (r.h - GLYPH_H) / 2);
-    if enabled {
-        s.text(x, y, label, color::BLACK);
-    } else {
-        s.text_disabled(x, y, label);
-    }
+    s.placed(r, |s, r| {
+        s.button(r, false);
+        let (x, y) = (r.x + (r.w - text_width(label)) / 2, r.y + (r.h - GLYPH_H) / 2);
+        if enabled {
+            s.text(x, y, label, color::BLACK);
+        } else {
+            s.text_disabled(x, y, label);
+        }
+    });
 }
 
 /// The default button, the one Enter presses: as on Windows 95, a black
@@ -396,13 +407,15 @@ pub fn button(s: &mut Surface, r: Rect, label: &str, enabled: bool) {
 /// and notice box has one (OK, Yes, or what goes on); see `dialog_answer`.
 pub fn default_button(s: &mut Surface, r: Rect, label: &str, enabled: bool) {
     button(s, r, label, enabled);
-    s.hline(r.x - 1, r.y - 1, r.w + 2, color::BLACK);
-    s.hline(r.x - 1, r.bottom(), r.w + 2, color::BLACK);
-    s.vline(r.x - 1, r.y - 1, r.h + 2, color::BLACK);
-    s.vline(r.right(), r.y - 1, r.h + 2, color::BLACK);
-    if enabled {
-        focus_rect(s, r.inset(4));
-    }
+    s.placed(r, |s, r| {
+        s.hline(r.x - 1, r.y - 1, r.w + 2, color::BLACK);
+        s.hline(r.x - 1, r.bottom(), r.w + 2, color::BLACK);
+        s.vline(r.x - 1, r.y - 1, r.h + 2, color::BLACK);
+        s.vline(r.right(), r.y - 1, r.h + 2, color::BLACK);
+        if enabled {
+            focus_rect(s, r.inset(4));
+        }
+    });
 }
 
 /// What a key answers in a question or notice box, the same in every

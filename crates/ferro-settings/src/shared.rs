@@ -4,7 +4,7 @@
 //! ferro-shared itself (its settings are the person's own, in
 //! ~/.config/ferro/shared): this window only shows them and asks it.
 
-use ferro_gfx::{color, ellipsize, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
+use ferro_gfx::{color, ellipsize, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{Key, Keymap, Res};
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -28,6 +28,18 @@ const PC_LIST: Rect = Rect::new(20, 304, W - 40, ROW_H * PC_ROWS as i32 + 4);
 const FOLDER_ROWS: usize = 15;
 const FOLDER_LIST: Rect = Rect::new(20, 106, W - 40, ROW_H * FOLDER_ROWS as i32 + 4);
 const GREEN: u32 = 0x008000;
+
+/// What takes up the room of a bigger window, for what's shown in it.
+fn spread(p: &Pairing) -> (Zones<'static>, Bands<'static>) {
+    const EDGE: Bands = &[(W - 25, W - 5)];
+    match p {
+        Pairing::No => {
+            (&[(0, EDGE), (120, &[(250, 400)])], &[(SHARE_LIST.y + 2, SHARE_LIST.y + SHARE_LIST.h - 2), (PC_LIST.y + 2, PC_LIST.y + PC_LIST.h - 2)])
+        }
+        Pairing::Adding => (&[(0, &[(100, 560)]), (380, &[(285, 295)])], &[(FOLDER_LIST.y + 2, FOLDER_LIST.y + FOLDER_LIST.h - 2)]),
+        _ => (&[(0, EDGE), (400, &[(250, 480)])], &[(200, 400)]),
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shared {
@@ -205,6 +217,10 @@ fn controls(p: &Page) -> Vec<(Rect, Ctl)> {
 }
 
 fn checkbox(s: &mut Surface, r: Rect, label: &str, on: bool) {
+    s.placed(r, |s, r| checkbox_at(s, r, label, on));
+}
+
+fn checkbox_at(s: &mut Surface, r: Rect, label: &str, on: bool) {
     let b = Rect::new(r.x, r.y + (r.h - 13) / 2, 13, 13);
     s.fill(b, color::WHITE);
     s.bevel(b, Bevel::Sunken);
@@ -404,7 +420,7 @@ fn draw(s: &mut Surface, p: &Page) {
         }
         Pairing::Adding => {
             s.text_bold(20, 44, "Choose a folder to share", color::BLACK);
-            s.text(20, 60, &ellipsize(&p.browse.display().to_string(), ((W - 40) / GLYPH_W) as usize), color::BLACK);
+            s.text(20, 60, &ellipsize(&p.browse.display().to_string(), (s.place(FOLDER_LIST).w / GLYPH_W) as usize), color::BLACK);
             ferro_ui::button(s, at(Ctl::Up), "Up", p.browse.parent().is_some());
             s.text(100, 84, "Click a folder to pick it, click it again to open it.", color::SHADOW);
             s.fill(FOLDER_LIST, color::WHITE);
@@ -415,7 +431,7 @@ fn draw(s: &mut Surface, p: &Page) {
             for (i, name) in p.folders.iter().skip(p.scroll).take(FOLDER_ROWS).enumerate() {
                 let r = folder_row(i);
                 let y = r.y + (r.h - GLYPH_H) / 2;
-                let label = ellipsize(name, ((r.w - 8) / GLYPH_W) as usize);
+                let label = ellipsize(name, ((s.place(r).w - 8) / GLYPH_W) as usize);
                 if p.folder_sel == Some(p.scroll + i) {
                     s.fill(r, color::NAVY);
                     s.text(r.x + 4, y, &label, color::WHITE);
@@ -451,7 +467,7 @@ fn draw(s: &mut Surface, p: &Page) {
     for (i, sh) in p.info.shares.iter().take(SHARE_ROWS).enumerate() {
         let r = share_row(i);
         let y = r.y + (r.h - GLYPH_H) / 2;
-        let room = ((r.w - 172) / GLYPH_W) as usize;
+        let room = ((s.place(r).w - 172) / GLYPH_W) as usize;
         let label = ellipsize(&format!("{}  ({})", sh.name, sh.path), room);
         if p.share_sel == Some(i) {
             s.fill(Rect::new(r.x, r.y, r.w - 164, r.h), color::NAVY);
@@ -480,7 +496,7 @@ fn draw(s: &mut Surface, p: &Page) {
         } else {
             (color::BLACK, if *there { GREEN } else { color::SHADOW })
         };
-        s.text(r.x + 4, y, &ellipsize(name, ((r.w - 90) / GLYPH_W) as usize), fg);
+        s.text(r.x + 4, y, &ellipsize(name, ((s.place(r).w - 90) / GLYPH_W) as usize), fg);
         s.text(r.right() - 60, y, if *there { "There" } else { "Away" }, state);
     }
     let more = p.info.pcs.len().saturating_sub(PC_ROWS) + p.info.shares.len().saturating_sub(SHARE_ROWS);
@@ -660,22 +676,22 @@ pub fn run() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
-    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, b"ferro-settings\0ferro-settings\0")?;
-    ferro_ui::fixed_size(&conn, win, W, H)?;
+    let fit = ferro_ui::Fit::new(&conn, win, "ferro-settings-shared", (W, H))?;
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
     let paint = |p: &Page| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
+        let (across, down) = spread(&p.pairing);
+        let mut s = fit.surface(across, down);
         draw(&mut s, p);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
     let mut shown_code = None;
     loop {
         // While pairing, look every tenth of a second for the code and the end.
         let event = if page.child.is_some() {
             match conn.poll_for_event()? {
-                Some(e) => e,
+                Some(e) => fit.event(e),
                 None => {
                     let ended = page.poll();
                     let code = page.shown_code();
@@ -688,7 +704,7 @@ pub fn run() -> Res<()> {
                 }
             }
         } else {
-            conn.wait_for_event()?
+            fit.event(conn.wait_for_event()?)
         };
         match event {
             Event::Expose(e) if e.count == 0 => paint(&page)?,

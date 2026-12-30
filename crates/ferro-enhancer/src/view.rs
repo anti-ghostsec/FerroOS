@@ -1,7 +1,7 @@
 //! The Sound Enhancer window's drawing and what a click lands on.
 
 use ferro_dsp::settings::{Settings, BAND_NAMES, BASS_MAX, BOOST_MAX, EQ_MAX, LOUDNESS_MAX, OWN, PRESETS};
-use ferro_gfx::{color, text_width, Bevel, Rect, Surface, GLYPH_H};
+use ferro_gfx::{color, text_width, Bands, Bevel, Rect, Surface, Zones, GLYPH_H};
 
 pub const W: i32 = 500;
 pub const H: i32 = 452;
@@ -28,6 +28,16 @@ const BAND_GAP: i32 = 42;
 const TRACK_Y: i32 = 254;
 const TRACK_H: i32 = 112;
 const KNOB_H: i32 = 10;
+
+/// What takes up the room of a bigger window: the sliders.
+pub const ZONES: Zones = &[
+    (0, &[(W - 30, W - 2)]),
+    (50, &[(SLIDER_X, SLIDER_X + SLIDER_W)]),
+    (200, &[(PRESET_X, PRESET_X + 6 * (PRESET_W + 2))]),
+    (245, &[(BAND_X - 21, BAND_X + 9 * BAND_GAP + 21)]),
+    (H - 40, &[(20, W - 175)]),
+];
+pub const BANDS: Bands = &[(TRACK_Y, TRACK_Y + TRACK_H)];
 
 pub const RESET: Rect = Rect::new(W - 168, H - 32, 76, 23);
 pub const CLOSE: Rect = Rect::new(W - 84, H - 32, 76, 23);
@@ -154,6 +164,10 @@ fn db_text(v: f32) -> String {
 
 /// A button that stays in while chosen (On, Off, the preset in use).
 fn toggle(s: &mut Surface, r: Rect, label: &str, down: bool) {
+    s.placed(r, |s, r| toggle_at(s, r, label, down));
+}
+
+fn toggle_at(s: &mut Surface, r: Rect, label: &str, down: bool) {
     s.fill(r, if down { color::LIGHT } else { color::FACE });
     s.bevel(r, if down { Bevel::Pressed } else { Bevel::Raised });
     let d = i32::from(down);
@@ -174,9 +188,10 @@ fn level_row(s: &mut Surface, y: i32, label: &str, v: f32, max: f32, value: &str
         s.vline(SLIDER_X + t * SLIDER_W / 4, y + 17, 3, color::SHADOW);
     }
     let kx = level_x(v, max);
-    let knob = Rect::new(kx - 5, y, 11, 20);
-    s.fill(knob, color::FACE);
-    s.bevel(knob, Bevel::Raised);
+    s.kept(Rect::new(kx - 5, y, 11, 20), |s, knob| {
+        s.fill(knob, color::FACE);
+        s.bevel(knob, Bevel::Raised);
+    });
     s.text(SLIDER_X + SLIDER_W + 16, y + 6, value, color::NAVY);
 }
 
@@ -216,15 +231,19 @@ pub fn draw(s: &mut Surface, st: &State) {
     }
     for (i, name) in BAND_NAMES.iter().enumerate() {
         let cx = band_x(i);
-        s.bevel(Rect::new(cx - 2, TRACK_Y, 5, TRACK_H), Bevel::Sunken);
-        let knob = Rect::new(cx - 10, band_y(set.eq[i]), 21, KNOB_H);
-        s.fill(knob, color::FACE);
-        s.bevel(knob, Bevel::Raised);
-        s.hline(knob.x + 3, knob.y + KNOB_H / 2, knob.w - 6, color::SHADOW);
-        s.text(cx - text_width(name) / 2, TRACK_Y + TRACK_H + 6, name, color::BLACK);
+        s.placed(Rect::new(cx - 10, TRACK_Y, 21, TRACK_H), |s, r| s.bevel(Rect::new(r.x + r.w / 2 - 2, r.y, 5, r.h), Bevel::Sunken));
+        s.kept(Rect::new(cx - 10, band_y(set.eq[i]), 21, KNOB_H), |s, knob| {
+            s.fill(knob, color::FACE);
+            s.bevel(knob, Bevel::Raised);
+            s.hline(knob.x + 3, knob.y + KNOB_H / 2, knob.w - 6, color::SHADOW);
+        });
+        let under = |s: &mut Surface, y: i32, text: &str, c: u32| {
+            s.kept(Rect::new(cx - 10, y, 21, GLYPH_H), |s, r| s.text(r.x + 10 - text_width(text) / 2, r.y, text, c));
+        };
+        under(s, TRACK_Y + TRACK_H + 6, name, color::BLACK);
         let v = format!("{:+.0}", set.eq[i]);
         let v = if set.eq[i] == 0.0 { "0".to_string() } else { v };
-        s.text(cx - text_width(&v) / 2, TRACK_Y + TRACK_H + 18, &v, color::NAVY);
+        under(s, TRACK_Y + TRACK_H + 18, &v, color::NAVY);
     }
     s.text(22, TRACK_Y + TRACK_H + 6, "Hz", color::SHADOW);
 
