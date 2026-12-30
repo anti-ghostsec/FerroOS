@@ -81,7 +81,7 @@ impl Busy {
     /// The average since this was last asked.
     fn take(&self, card: usize) -> Option<f32> {
         let (sum, n) = std::mem::take(&mut self.seen.lock().unwrap()[card]);
-        (n > 0).then(|| sum / n as f32)
+        (n > 0).then_some(sum / n as f32)
     }
 }
 
