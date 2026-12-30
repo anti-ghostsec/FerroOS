@@ -1028,6 +1028,19 @@ sleep 1
 shot5 38b-usbkill
 real xdotool search --name '^USB Kill$' windowkill 2>/dev/null
 
+# The Control Panel, with the version on it, and its Info page.
+mkdir -p /usr/local/share/ferro && echo v9.9.9 >/usr/local/share/ferro/release
+as_user "/usr/local/bin/ferro-settings" >/out/control-panel.log 2>&1 &
+pcheck "the Control Panel" "$(up 'Control Panel')" up
+sleep 1
+shot5 38d-control-panel
+real xdotool search --name '^Control Panel$' windowkill 2>/dev/null
+as_user "/usr/local/bin/ferro-settings --info" >/out/info-window.log 2>&1 &
+pcheck "the Info page" "$(up Info)" up
+sleep 1
+shot5 38e-info
+real xdotool search --name '^Info$' windowkill 2>/dev/null
+
 # Network > VPN & Tor: the list of configs, the one in use marked.
 install -m 755 /in/ferro-network /usr/local/bin/
 mkdir -p -m 755 /etc/ferro/vpn.d /var/lib/ferro

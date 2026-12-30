@@ -2,6 +2,7 @@
 //! in one window, each a click away; and across the top, how private the
 //! computer is right now (the switches, the VPN, Tor, the disk's encryption).
 
+mod info;
 mod restore;
 mod security;
 mod shared;
@@ -16,7 +17,7 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 const W: i32 = 804;
-const H: i32 = 520;
+const H: i32 = 604;
 const COLS: i32 = 3;
 const TILE_W: i32 = 256;
 const TILE_H: i32 = 76;
@@ -32,7 +33,7 @@ struct Tile {
     command: &'static str,
 }
 
-const TILES: [Tile; 15] = [
+const TILES: [Tile; 16] = [
     Tile { name: "Network & Privacy", about: ["Wi-Fi, VPN, Tor", "Camera, Microphone"], icon: icons::NETWORK, command: "ferro-network" },
     Tile { name: "Appearance & Display", about: ["Wallpaper, Colours", "Screen"], icon: icons::COMPUTER, command: "ferro-appearance" },
     Tile { name: "Sound", about: ["Volume", "Speakers, Headphones"], icon: icons::SPEAKER, command: "ferro-volume" },
@@ -48,6 +49,7 @@ const TILES: [Tile; 15] = [
     Tile { name: "System Restore", about: ["Restore points", "Undo an update"], icon: icons::HELP, command: "ferro-settings --restore" },
     Tile { name: "USB Kill", about: ["Power off on USB change", "Allowed devices"], icon: icons::DRIVE, command: "ferro-settings --usbkill" },
     Tile { name: "Shared Drive", about: ["Folders between your PCs", "Paired PCs"], icon: icons::NETWORK, command: "ferro-settings --shared" },
+    Tile { name: "Info", about: ["FerroOS version", "This computer"], icon: icons::COMPUTER, command: "ferro-settings --info" },
 ];
 
 fn tile_rect(i: usize) -> Rect {
@@ -96,7 +98,7 @@ pub(crate) fn launch(command: &str) {
     let _ = std::process::Command::new("/bin/sh").args(["-c", command]).stdin(std::process::Stdio::null()).spawn();
 }
 
-fn draw(s: &mut Surface, states: &[State], focus: usize, held: Option<usize>) {
+fn draw(s: &mut Surface, states: &[State], focus: usize, held: Option<usize>, version: &str) {
     s.fill(Rect::new(0, 0, W, H), color::FACE);
     s.group_box(STATUS, "Security and privacy");
     let mut x = STATUS.x + 12;
@@ -130,6 +132,7 @@ fn draw(s: &mut Surface, states: &[State], focus: usize, held: Option<usize>) {
             s.text(tx, r.y + 34 + n as i32 * (GLYPH_H + 5), line, color::BLACK);
         }
     }
+    info::draw_version(s, W - 14, H - GLYPH_H - 14, version);
 }
 
 fn main() -> Res<()> {
@@ -138,6 +141,7 @@ fn main() -> Res<()> {
         Some("--restore") => return restore::run(),
         Some("--usbkill") => return usbkill::run(),
         Some("--shared") => return shared::run(),
+        Some("--info") => return info::run(),
         _ => {}
     }
     let (conn, n) = RustConnection::connect(None)?;
@@ -170,11 +174,12 @@ fn main() -> Res<()> {
     conn.map_window(win)?;
     conn.flush()?;
     let keymap = Keymap::load(&conn)?;
+    let version = info::version();
     let (mut states, mut focus, mut held) = (read_states(), 0usize, None::<usize>);
 
     let paint = |states: &[State], focus: usize, held: Option<usize>| -> Res<()> {
         let mut s = Surface::new(W as usize, H as usize);
-        draw(&mut s, states, focus, held);
+        draw(&mut s, states, focus, held, &version);
         ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
     };
 

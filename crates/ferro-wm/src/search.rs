@@ -28,6 +28,9 @@ pub const SETTINGS: &[(&str, &str)] = &[
     ("Backup", "ferro-backup"),
     ("Encrypt a Drive", "ferro-drives"),
     ("System Restore", "ferro-settings --restore"),
+    ("Info", "ferro-settings --info"),
+    ("About This Computer", "ferro-settings --info"),
+    ("FerroOS Version", "ferro-settings --info"),
 ];
 
 /// How well `name` matches `query` (already lowercase): 0 best, None not.
