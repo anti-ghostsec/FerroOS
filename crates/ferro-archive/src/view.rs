@@ -13,10 +13,10 @@ pub const H: i32 = 440;
 pub const ZONES: Zones = &[(0, &[(400, 480)]), (LIST.y - 2, &[(200, 280)])];
 pub const BANDS: Bands = &[(288, 330)];
 
-pub const TB_ALL: Rect = Rect::new(8, 6, 112, 24);
-pub const TB_SEL: Rect = Rect::new(124, 6, 152, 24);
-pub const TB_HERE: Rect = Rect::new(280, 6, 104, 24);
-pub const TB_ADD: Rect = Rect::new(W - 8 - 144, 6, 144, 24);
+pub const TB_ALL: Rect = Rect::new(8, 6, 124, 24);
+pub const TB_SEL: Rect = Rect::new(136, 6, 164, 24);
+pub const TB_HERE: Rect = Rect::new(304, 6, 116, 24);
+pub const TB_ADD: Rect = Rect::new(W - 8 - 156, 6, 156, 24);
 /// The toolbar buttons, in Tab order.
 pub const CONTROLS: [Rect; 4] = [TB_ALL, TB_SEL, TB_HERE, TB_ADD];
 

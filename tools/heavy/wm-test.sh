@@ -1504,7 +1504,7 @@ shot8() { xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng >"/tmp/s8/$1.png";
 # The window of that title, once it's there.
 win() { for _ in $(seq 50); do w=$(xdotool search --onlyvisible --name "$1" 2>/dev/null | head -1); [ -n "$w" ] && { echo "$w"; return; }; sleep 0.2; done; }
 popup() { xdotool search --onlyvisible --class '^Dunst$' 2>/dev/null | head -1; }
-size() { eval "$(xdotool getwindowgeometry --shell "$1" 2>/dev/null)"; echo "${WIDTH}x$HEIGHT"; }
+size() { WIDTH=gone HEIGHT=; eval "$(xdotool getwindowgeometry --shell "$1" 2>/dev/null)"; echo "${WIDTH}x$HEIGHT"; }
 ferro-wm >/tmp/s8/wm.log 2>&1 &
 sleep 3
 shot8 40-battery
@@ -1542,12 +1542,15 @@ say on "$(dunstctl count displayed) $([ -e "$off" ] && echo there || echo gone)"
 dunstctl close-all
 # A window keeps the size it's dragged to: by its left edge, 200 wider.
 for round in 1 2; do
-    ferro-notifications >/dev/null 2>&1 &
+    echo "== Notifications, round $round" >&2
+    { ferro-notifications >&2; echo "== round $round: it ended, $?" >&2; } &
     w=$(win '^Notifications$')
     sleep 1
     if [ $round = 1 ]; then
         say size0 "$(size "$w")"
-        eval "$(xdotool getwindowgeometry --shell "$w")"
+        # (xwininfo's place: xdotool's is the frame's width off.)
+        X=$(xwininfo -id "$w" | sed -n 's/.*Absolute upper-left X: *//p')
+        Y=$(xwininfo -id "$w" | sed -n 's/.*Absolute upper-left Y: *//p')
         xdotool mousemove $((X - 3)) $((Y + 200)) mousedown 1
         for d in 50 100 150 200; do xdotool mousemove $((X - 3 - d)) $((Y + 200)); sleep 0.1; done
         xdotool mouseup 1
@@ -1555,9 +1558,12 @@ for round in 1 2; do
         shot8 43-notifications-wide
     fi
     say "size$round" "$(size "$w")"
-    xdotool key --window "$w" Escape
-    xdotool windowactivate --sync "$w" key Escape
-    sleep 2
+    cat $HOME/.config/ferro/windows.conf >&2
+    # (Not to the window by number: it's gone at the key's first half, and
+    # the second never comes. The key stays down and closes the next one.)
+    xdotool key Escape
+    wait $!
+    sleep 1
 done
 # A program asks for a folder to be shown.
 dbus-send --session --print-reply --reply-timeout=5000 --dest=org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowItems array:string:"file:///tmp/s8/a%20dir/f" string:x >/tmp/s8/fm.log 2>&1

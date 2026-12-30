@@ -4,25 +4,34 @@
 # gate, window manager and Task Manager, run from a disk (so the kernel can
 # take their code out of memory, as on a PC), while the person's programs
 # fill the memory, keep the processor busy and read files. The pointer must
-# keep moving, a window's X must close it and the Task Manager must open.
+# keep moving, a window's X must close it, and the taskbar's menu and the
+# Task Manager must open.
 #
 # With an earlier release's programs in /in/old (FERRO_OLD=folder), it does
 # the same with those first, without the desktop's share, to compare.
+#
+# Last, the same with compressed memory (ferro-compress), at two moments: as
+# the programs start being compressed, and with that full too.
 
 fail() { echo "FERRO-BUILD-FAILED: $*"; exit 1; }
 
 apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
-    xserver-xorg-core xserver-xorg-video-dummy xauth x11-apps x11-utils python3 python3-xlib squashfs-tools procps >>/tmp/apt.log 2>&1 || {
+    xserver-xorg-core xserver-xorg-video-dummy xauth x11-apps x11-utils python3 python3-xlib squashfs-tools procps kmod >>/tmp/apt.log 2>&1 || {
     tail -20 /tmp/apt.log
     fail "apt-get install"
 }
+# This kernel's driver for compressed memory, which the installer leaves out.
+mkdir /tmp/k && (cd /tmp/k && apt-get download -q "linux-image-$(uname -r)" >>/tmp/apt.log 2>&1 && dpkg-deb --fsys-tarfile *.deb | tar -xf - --wildcards '*/zram.ko*' '*/lz4*.ko*' '*/modules.builtin*' '*/modules.order') || { tail -5 /tmp/apt.log; fail "zram's driver"; }
+mkdir -p /lib/modules && cp -r "$(find /tmp/k -type d -path '*lib/modules/*' -name "$(uname -r)")" /lib/modules/ && depmod && rm -rf /tmp/k || fail "zram's driver: depmod"
 apt-get clean
 useradd -m -u 1000 -s /bin/sh person || fail "useradd"
 for p in ferro-xgate ferro-wm ferro-taskmgr; do install -m 755 /in/$p /usr/local/bin/$p || fail "install $p"; done
+printf '#!/bin/sh\ncat /proc/self/cgroup >/tmp/home/share\nexec sleep 300\n' >/usr/local/bin/ferro-files && chmod 755 /usr/local/bin/ferro-files || fail "the noting ferro-files"
 if [ -d /in/old ]; then
     mkdir -p /opt/old && install -m 755 /in/old/* /opt/old/ || fail "install the old ones"
 fi
 install -D -m 755 /in/heavy/ferro-reserve /usr/local/lib/ferro-heavy/ferro-reserve || fail "ferro-reserve"
+install -m 755 /in/heavy/ferro-compress /usr/local/lib/ferro-heavy/ferro-compress || fail "ferro-compress"
 cat >/etc/X11/dummy.conf <<'X'
 Section "Device"
     Identifier "d"
@@ -43,16 +52,20 @@ Section "ServerFlags"
 EndSection
 X
 # What fills the memory, as a program with a leak would: up to the edge,
-# then on, slowly, using all it has.
+# then on, slowly, using all it has. A third of each page is noise, so it
+# compresses about as well as programs' own memory does.
 cat >/tmp/hog.py <<'P'
-import time
+import os, time
 def free():
     for l in open("/proc/meminfo"):
         if l.startswith("MemAvailable"): return int(l.split()[1]) // 1024
 held = []
 while True:
     n = 16 if free() > 200 else 1
-    held.append(bytearray(b"x" * (n << 20)))
+    held.append(bytearray(b"".join(os.urandom(1365) + b"x" * 2731 for _ in range(n << 8))))
+    # (Put there whole: it's read while this waits for memory.)
+    with open("/tmp/home/held.new", "w") as f: f.write(str(sum(map(len, held)) >> 20))
+    os.replace("/tmp/home/held.new", "/tmp/home/held")
     for b in held[-64:]: b[::4096] = b"y" * len(b[::4096])
     if n == 1: time.sleep(0.02)
 P
@@ -118,21 +131,38 @@ def until(what, limit=20):
     return None
 pause = True; time.sleep(0.05); press(x + w - 10, y - 11); pause = False
 closed = until(lambda: named("xclock") is None)
-pause = True
+# The taskbar's own menu, by a right click where it's empty.
+def shown():
+    n = set()
+    for w in windows():
+        try:
+            if w.get_attributes().map_state == X.IsViewable: n.add(w.id)
+        except Exception: pass
+    return n
+pause = True; time.sleep(0.05); before = shown()
+xtest.fake_input(d, X.MotionNotify, x=600, y=root.get_geometry().height - 12); xtest.fake_input(d, X.ButtonPress, 3); xtest.fake_input(d, X.ButtonRelease, 3); d.sync()
+menu = until(lambda: shown() - before)
 def key(sym, how): xtest.fake_input(d, how, d.keysym_to_keycode(sym))
+for how in (X.KeyPress, X.KeyRelease): key(XK.XK_Escape, how)
+d.sync(); time.sleep(0.2)
 for s in (XK.XK_Control_L, XK.XK_Shift_L, XK.XK_Escape): key(s, X.KeyPress)
 for s in (XK.XK_Escape, XK.XK_Shift_L, XK.XK_Control_L): key(s, X.KeyRelease)
 d.sync(); pause = False
 opened = until(lambda: named("Task Manager") is not None)
+if "idle" in label:
+    # File Explorer (here, one that notes which share it's in).
+    for s, how in ((XK.XK_Super_L, X.KeyPress), (XK.XK_e, X.KeyPress), (XK.XK_e, X.KeyRelease), (XK.XK_Super_L, X.KeyRelease)): key(s, how)
+    d.sync()
 time.sleep(max(0, end - time.monotonic())); stop = True; th.join(5)
 s = sorted(waits); ms = lambda v: "never" if v is None else "%.0f ms" % (v * 1000)
 stuck = sum(v for v in s if v > 0.1)
-print("RESULT %s: pointer usually %.1f ms, worst %s, stuck %.1f s in %d s; X closed it in %s; Task Manager open in %s"
-      % (label, s[len(s) // 2] * 1000, ms(s[-1]), stuck, secs, ms(closed), ms(opened)))
+print("RESULT %s: pointer usually %.1f ms, worst %s, stuck %.1f s in %d s; X closed it in %s; the taskbar's menu in %s; Task Manager open in %s"
+      % (label, s[len(s) // 2] * 1000, ms(s[-1]), stuck, secs, ms(closed), ms(menu), ms(opened)))
 if label.startswith("new"):
     def check(what, ok): print(("PASS " if ok else "FAIL ") + label + ": " + what)
     check("the pointer never waits half a second", s[-1] < 0.5)
     check("X closes a window within 3 seconds", closed is not None and closed < 3)
+    check("the taskbar's menu opens within a second", menu is not None and menu < 1)
     check("the Task Manager opens within 3 seconds", opened is not None and opened < 3)
 P
 
@@ -172,12 +202,13 @@ usbkill() { # usbkill LABEL
     kill -9 "$k"; rm -rf /tmp/ports /run/ferro/usbkill-watching /etc/ferro/usbkill.conf
 }
 
-round() { # round LABEL old|new idle|full
+round() { # round LABEL old|new idle|full|packed (compressed memory full too)
     mkdir -p $G/user $G/desktop
     if [ "$2" = new ]; then
         # As systemd sets them from these files.
         sed -n 's/^MemoryMin=//p' /in/heavy/ferrodesktop.slice >$G/desktop/memory.min
         sed -n 's/^CPUWeight=//p' /in/heavy/ferrodesktop.slice >$G/desktop/cpu.weight
+        sed -n 's/^MemorySwapMax=//p' /in/heavy/ferrodesktop.slice >$G/desktop/memory.swap.max
         limits=$(FERRO_USER_SLICE=$G/user /usr/local/lib/ferro-heavy/ferro-reserve --print)
         echo "${limits% *}" | sed 's/infinity/max/' >$G/user/memory.high
         echo "${limits#* }" | sed 's/infinity/max/' >$G/user/memory.max
@@ -201,10 +232,12 @@ round() { # round LABEL old|new idle|full
         grep "held in memory" /tmp/gate-new.log
         [ "$(ps -o ni= -p "$wm" | tr -d ' ')" = -10 ] && echo "PASS the window manager goes ahead" || echo "FAIL the window manager's place: $(ps -o ni= -p "$wm")"
         [ "$(awk '/VmLck/ { print $2 }' /proc/$wm/status)" -gt 1000 ] && echo "PASS the window manager stays in memory" || echo "FAIL the window manager can be pushed out"
+        [ "$(cat /proc/$wm/cgroup)" = 0::/desktop ] && echo "PASS the window manager is in the desktop's share" || echo "FAIL the window manager's share: $(cat /proc/$wm/cgroup)"
         clock=$(pgrep -x xclock)
         [ "$(ps -o ni= -p "$clock" | tr -d ' ')" = 0 ] && echo "PASS a program is ordinary" || echo "FAIL a program's place: $(ps -o ni= -p "$clock")"
     fi
-    if [ "$3" = full ]; then
+    if [ "$3" != idle ]; then
+        rm -f /tmp/home/held /tmp/home/held.new
         for _ in 1 2 3 4 5 6 7 8; do person sh -c 'while :; do :; done' & done
         for _ in 1 2; do person sh -c 'while :; do cat /usr/lib/x86_64-linux-gnu/*.so* /usr/bin/* >/dev/null 2>&1; done' & done
         person python3 /tmp/hog.py >/dev/null 2>&1 &
@@ -214,17 +247,33 @@ round() { # round LABEL old|new idle|full
             [ "$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)" -lt 200 ] || [ "$hot" -gt 0 ] && break
             sleep 0.5
         done
+        if [ "$3" = packed ]; then
+            for _ in $(seq 240); do
+                [ "$(awk '/^SwapFree/ { print int($2 / 1024) }' /proc/meminfo)" -lt 150 ] || [ "$(awk '{ print ($3 > $4 * 0.95) }' /sys/block/zram0/mm_stat)" = 1 ] && break
+                [ "$(pgrep -fc hog.py)" -gt 0 ] || break
+                sleep 0.5
+            done
+        fi
         echo "before the test: $(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MB free, filling: $(pgrep -fc hog.py)"
         [ "$(pgrep -fc hog.py)" -gt 0 ] || echo "FAIL nothing is filling the memory"
     fi
     XAUTHORITY=/tmp/auth timeout 120 python3 /tmp/probe.py 24 "$1" || echo "FAIL $1: the probe didn't finish"
+    if [ "$2" = new ] && [ "$3" = idle ]; then
+        [ "$(cat /tmp/home/share 2>/dev/null)" = 0::/user ] && echo "PASS what the window manager starts is in the person's share" || echo "FAIL the share of what the window manager starts: $(cat /tmp/home/share 2>&1)"
+        ls -l /proc/$(pgrep -f "sleep 300" | head -n1)/fd 2>/dev/null | grep -q cgroup && echo "FAIL it was handed the list of the share" || echo "PASS it isn't handed the list of the share"
+    fi
     [ "$2" = new ] && usbkill "$1"
-    if [ "$2" = new ] && [ "$3" = full ]; then
+    if [ "$2" = new ] && [ "$3" != idle ]; then
         t=$(pgrep -x ferro-taskmgr)
         grep -q /desktop "/proc/$t/cgroup" 2>/dev/null && echo "PASS the Task Manager is in the desktop's share" || echo "FAIL the Task Manager's share: $(cat /proc/$t/cgroup 2>&1)"
         grep -E "ferro-taskmgr .*(connected)" /tmp/gate-new.log | grep -q "looked at" && echo "PASS the Task Manager isn't trusted with the screen" || echo "FAIL the Task Manager is trusted"
     fi
     echo "free $(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MB; hog running: $(pgrep -fc hog.py); $(tr '\n' ' ' <$G/user/memory.events)"
+    [ "$3" = idle ] || echo "RESULT $1: the filling program held $(cat /tmp/home/held 2>/dev/null) MB"
+    if grep -q zram0 /proc/swaps; then
+        awk -v l="$1" '{ printf "RESULT %s: %d MB kept in %d MB of at most %d\n", l, $1 / 1048576, $3 / 1048576, $4 / 1048576 }' /sys/block/zram0/mm_stat
+        [ "$(cat $G/desktop/memory.swap.current)" = 0 ] && echo "PASS $1: nothing of the desktop's is compressed" || echo "FAIL $1: the desktop has $(cat $G/desktop/memory.swap.current) bytes compressed"
+    fi
     dmesg 2>/dev/null | grep -iE "out of memory|killed process" | tail -n4
     dmesg -C 2>/dev/null
     empty
@@ -234,4 +283,16 @@ round() { # round LABEL old|new idle|full
 [ -d /in/old ] && round "old, full" old full
 round "new, idle" new idle
 round "new, full" new full
+plain=$(cat /tmp/home/held)
+before=$(FERRO_USER_SLICE=/nowhere /usr/local/lib/ferro-heavy/ferro-reserve --print)
+/usr/local/lib/ferro-heavy/ferro-compress || echo "FAIL ferro-compress"
+cat /proc/swaps /sys/block/zram0/comp_algorithm
+grep -q '^/dev/zram0 ' /proc/swaps && echo "PASS memory is compressed" || echo "FAIL memory isn't compressed"
+after=$(FERRO_USER_SLICE=/nowhere /usr/local/lib/ferro-heavy/ferro-reserve --print)
+echo "the reserve before: $before; with it: $after"
+[ "${after% *}" != infinity ] && [ $((${before% *} - ${after% *})) -gt $((400 << 20)) ] && echo "PASS the reserve allows for it" || echo "FAIL the reserve doesn't allow for it"
+/usr/local/lib/ferro-heavy/ferro-compress && [ "$(wc -l </proc/swaps)" = 2 ] && echo "PASS a second time changes nothing" || echo "FAIL a second time"
+round "new, compressed, filling" new full
+round "new, compressed, full" new packed
+[ "$(cat /tmp/home/held)" -gt "$plain" ] && echo "PASS programs hold more: $(cat /tmp/home/held) MB, $plain without" || echo "FAIL programs hold no more: $(cat /tmp/home/held) MB, $plain without"
 echo "== done"

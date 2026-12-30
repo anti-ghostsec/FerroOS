@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=PawKey
+GenericName=Authenticator
+Comment=Two-factor codes and passwords, kept in an encrypted vault
+Exec=pawkey
+Icon=pawkey
+Terminal=false
+Categories=Utility;Security;
+Keywords=2FA;TOTP;OTP;authenticator;two-factor;codes;passwords;
+StartupWMClass=pawkey
+StartupNotify=true

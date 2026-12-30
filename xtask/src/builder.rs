@@ -532,6 +532,7 @@ pub fn heavy_iso() {
         ("in/heavy/ferro-leaflet-update".to_owned(), read("ferro-leaflet-update").into_bytes()),
         ("in/heavy/leaflet".to_owned(), read("leaflet").into_bytes()),
         ("in/heavy/leaflet.desktop".to_owned(), read("leaflet.desktop").into_bytes()),
+        ("in/heavy/pawkey.desktop".to_owned(), read("pawkey.desktop").into_bytes()),
         ("in/heavy/ferro-update-hold".to_owned(), read("ferro-update-hold").into_bytes()),
         ("in/heavy/ferro-trim".to_owned(), read("ferro-trim").into_bytes()),
         ("in/heavy/components.list".to_owned(), read("components.list").into_bytes()),
@@ -572,6 +573,7 @@ pub fn heavy_iso() {
             "unlock-disk",
             "initramfs-duress",
             "ferro-reserve",
+            "ferro-compress",
             "ferrodesktop.slice",
             "ferro-logon-share.conf",
         ]
@@ -665,6 +667,20 @@ pub fn heavy_iso() {
                 extra.push((format!("in/leaflet/{rel}"), fs::read(&p).unwrap_or_else(|e| panic!("{rel}: {e}"))));
             }
         }
+    }
+    // PawKey, the authenticator, fetched (the release in heavy/pawkey.release)
+    // by tools/heavy/get-pawkey.sh into build/pawkey.
+    let pawkey = build_dir().join("pawkey");
+    match fs::read_to_string(pawkey.join("release")) {
+        Ok(got) if got.trim() == read("pawkey.release").trim() => {}
+        _ => {
+            eprintln!("xtask: get PawKey first (the release in heavy/pawkey.release):");
+            eprintln!("  tools/heavy/get-pawkey.sh build/pawkey");
+            exit(1);
+        }
+    }
+    for name in ["pawkey", "pawkey.svg", "LICENSE-MIT", "LICENSE-APACHE", "release"] {
+        extra.push((format!("in/pawkey/{name}"), fs::read(pawkey.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))));
     }
     let inst = debian::installer(&cache);
     // The system is unpacked, packed and copied into the ISO, all in the
@@ -830,19 +846,62 @@ pub fn viewer_test() {
     pictured_test("viewer", &["ferro-viewer"]);
 }
 
+/// `cargo xtask apps-test`: Folio, Leaflet, PawKey and the Sound Enhancer,
+/// put where the image has them, open. Prints PASS/FAIL lines.
+pub fn apps_test() {
+    // Folio and Leaflet as tools/heavy/get-*.sh fetched them, or, to try a
+    // change of theirs, the checkouts in the folder FERRO_APPS names.
+    let build = build_dir();
+    let apps = std::env::var_os("FERRO_APPS").map_or(build.clone(), PathBuf::from);
+    let mut files = Vec::new();
+    // Wisp as tools/heavy/build-wisp.sh built it, or the one in the folder
+    // FERRO_WISP names (`wisp` and `plugins`).
+    let wisp = std::env::var_os("FERRO_WISP").map_or(build.join("wisp"), PathBuf::from);
+    for (top, name) in [(apps.join("folio"), "folio"), (apps.join("leaflet"), "leaflet"), (build.join("pawkey"), "pawkey"), (wisp, "wisp")] {
+        let mut dirs = vec![top.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())).flatten() {
+                let p = entry.path();
+                let rel = p.strip_prefix(&top).unwrap().to_string_lossy().replace('\\', "/");
+                if rel.starts_with(".git") || rel.contains("__pycache__") {
+                    continue;
+                }
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.is_file() {
+                    files.push((format!("in/{name}/{rel}"), fs::read(&p).unwrap_or_else(|e| panic!("{rel}: {e}"))));
+                }
+            }
+        }
+    }
+    let starter = crate::root().join("heavy/leaflet");
+    files.push(("in/heavy/leaflet".to_owned(), fs::read(&starter).expect("read heavy/leaflet")));
+    pictured_test_with("apps", &["ferro-wm", "ferro-enhancer"], files);
+}
+
 /// `cargo xtask screen-test`: Display Properties' Screen tab on a screen that
 /// really changes its size (QEMU's graphics card). Prints PASS/FAIL lines.
 pub fn screen_test() {
     pictured_test("screen", &["ferro-wm", "ferro-appearance"]);
 }
 
+/// `cargo xtask snip-test`: the Snipping Tool keeps a picture and a recording
+/// of a box, with nothing on disk before they're saved. Prints PASS/FAIL lines.
+pub fn snip_test() {
+    pictured_test("snip", &["ferro-wm", "ferro-snip"]);
+}
+
 /// Runs tools/heavy/NAME-test.sh in the installer's VM with our `programs`
 /// under /in, and puts its screenshots into build/NAME-test.
 fn pictured_test(name: &str, programs: &[&str]) {
+    pictured_test_with(name, programs, Vec::new());
+}
+fn pictured_test_with(name: &str, programs: &[&str], files: Vec<(String, Vec<u8>)>) {
     let cache = cache_dir().join("builder");
     fs::create_dir_all(&cache).expect("create builder cache");
-    let extra: Vec<(String, Vec<u8>)> =
+    let mut extra: Vec<(String, Vec<u8>)> =
         programs.iter().map(|p| (format!("in/{p}"), fs::read(crate::build_static(p)).unwrap_or_else(|e| panic!("{p}: {e}")))).collect();
+    extra.extend(files);
     let inst = debian::installer(&cache);
     let script = crate::root().join(format!("tools/heavy/{name}-test.sh"));
     let script = fs::read_to_string(&script).unwrap_or_else(|e| panic!("{}: {e}", script.display()));
@@ -883,7 +942,7 @@ pub fn memory_test() {
         }
     }
     extra.push(("in/ferro-usbkill".to_owned(), fs::read(crate::build_static("ferro-usbkill")).expect("read ferro-usbkill")));
-    for name in ["ferro-reserve", "ferrodesktop.slice", "ferroguard.slice"] {
+    for name in ["ferro-reserve", "ferro-compress", "ferrodesktop.slice", "ferroguard.slice"] {
         extra.push((format!("in/heavy/{name}"), fs::read(crate::root().join("heavy").join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))));
     }
     let inst = debian::installer(&cache);
@@ -909,6 +968,7 @@ pub fn limit_test() {
         "heavy/ferro-tmp-clean.service",
         "heavy/ferro-tmp-clean.timer",
         "heavy/ferro-reserve",
+        "heavy/ferro-compress",
         "heavy/ferrodesktop.slice",
         "heavy/ferro-logon-share.conf",
         "heavy/ferroguard.slice",

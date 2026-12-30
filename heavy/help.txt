@@ -103,8 +103,8 @@ PROGRAMS
   (Add Programs, 1) also brings FerroOS's own programs up to the newest
   release; or in a Command Prompt: ferro-update
   Settings > Updates has Update now, and the parts of FerroOS updates
-  keep up to date (Wisp, Folio, Leaflet): untick one and updates leave
-  it as it is.
+  keep up to date (Wisp, Folio, Leaflet, PawKey): untick one and updates
+  leave it as it is.
   Uninstalling one (right-click it in Start) keeps it away for good,
   until it's ticked there again.
 
@@ -151,6 +151,16 @@ PDFS AND DOCUMENTS (LEAFLET)
   never run, and what you save carries no author name or dates.
   Another program for these files: right-click one, Open with; or
   Start > Settings > File Associations.
+
+
+TWO-FACTOR CODES (PAWKEY)
+-------------------------
+  Start > Programs > Accessories > PawKey keeps the six-digit codes that
+  websites ask for at login, and passwords, in one encrypted vault that
+  opens with your master password.  Nobody can reset that password, so
+  keep a backup of the vault and remember it.
+  It stays offline unless you turn on its encrypted sync yourself.
+  Uninstalling PawKey leaves the vault in ~/.local/share/pawkey.
 
 
 THE WEB BROWSER (WISP)
@@ -227,6 +237,8 @@ PRIVACY AND SAFETY
   choose Unfreeze, save your work, then close it.
   Temporary files (/tmp) are in memory: as they fill it, those nothing
   has used for a day or less are removed.  Keep nothing there.
+  Print Screen keeps a box of the screen: a picture (.png) or, switched at
+  the top, a recording (.webp) that ends with Stop or Esc.
   A program that wants to see the screen (a screenshot, a screen share)
   asks first, naming itself: close or hide anything private, then choose
   Allow once, Allow until it quits, or Don't allow.  Print Screen (the

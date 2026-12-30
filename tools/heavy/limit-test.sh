@@ -14,7 +14,7 @@ C=/srv/c
 mkdir -p $C
 tar -C / --one-file-system --exclude=./srv --exclude=./in --exclude=./builder --exclude=./var/cache/apt -cf - . | tar -C $C -xf - || fail "copy"
 install -D -m 755 -t $C/usr/local/sbin /in/heavy/ferro-limit /in/heavy/ferro-tmp-clean
-install -D -m 755 -t $C/usr/local/lib/ferro-heavy /in/heavy/ferro-reserve
+install -D -m 755 -t $C/usr/local/lib/ferro-heavy /in/heavy/ferro-reserve /in/heavy/ferro-compress
 install -m 644 -t $C/etc/systemd/system /in/heavy/ferrodesktop.slice /in/heavy/ferroguard.slice /in/heavy/ferro-usbkill.service /in/heavy/ferro-vpn-watch.service /in/heavy/ferro-tmp-clean.service /in/heavy/ferro-tmp-clean.timer
 # The guards, standing in for themselves.
 for g in ferro-usbkill ferro-vpn; do printf '#!/bin/sh\nexec sleep infinity\n' >$C/usr/local/sbin/$g; chmod 755 $C/usr/local/sbin/$g; done
@@ -46,7 +46,7 @@ n=$(getconf _NPROCESSORS_ONLN)
 echo "== the desktop's share"
 s=$(systemctl show -p MainPID --value ferro-logon.service)
 check "the logon runs in the desktop's share" "$(sed 's/^0:://' /proc/$s/cgroup)" /ferrodesktop.slice/ferro-logon.service
-check "its memory is kept" "$(cat $G/ferrodesktop.slice/memory.min) $(cat $G/ferrodesktop.slice/ferro-logon.service/memory.min)" "268435456 268435456"
+check "its memory is kept" "$(cat $G/ferrodesktop.slice/memory.min) $(cat $G/ferrodesktop.slice/ferro-logon.service/memory.min)" "402653184 402653184"
 check "it goes ahead" "$(cat $G/ferrodesktop.slice/cpu.weight)" 1000
 
 echo "== the reserve"
@@ -61,6 +61,23 @@ echo 23049109504 >/tmp/day/memory.current
 printf 'anon 2609909760\nfile 17298395136\nshmem 2271768576\ninactive_file 8686559232\nactive_file 6340132864\nslab_reclaimable 2980834456\n' >/tmp/day/memory.stat
 printf 'MemTotal: 32034144 kB\nMemFree: 5487544 kB\nMemAvailable: 23140156 kB\n' >/tmp/day/meminfo
 check "and still do after a day's use" "$(FERRO_USER_SLICE=/tmp/day FERRO_MEMINFO=/tmp/day/meminfo /usr/local/lib/ferro-heavy/ferro-reserve --print)" "$(((23049109504 - 8686559232 - 6340132864 - 2980834456) / 1024 * 1024 + (23140156 - 786432) * 1024)) $(((23049109504 - 8686559232 - 6340132864 - 2980834456) / 1024 * 1024 + (23140156 - 393216) * 1024))"
+# With compressed memory, what that may still take is set aside too.
+printf 'Filename Type Size Used Priority\n/dev/zram0 partition 1 0 100\n' >/tmp/day/swaps
+mkdir -p /tmp/day/zram0
+echo 3221225472 >/tmp/day/zram0/disksize
+echo "0 0 104857600 1073741824 0 0 0 0 0" >/tmp/day/zram0/mm_stat
+one=$(FERRO_USER_SLICE=/tmp/day FERRO_MEMINFO=/tmp/day/meminfo FERRO_SWAPS=/dev/null /usr/local/lib/ferro-heavy/ferro-reserve --print)
+two=$(FERRO_USER_SLICE=/tmp/day FERRO_MEMINFO=/tmp/day/meminfo FERRO_SWAPS=/tmp/day/swaps FERRO_BLOCKS=/tmp/day /usr/local/lib/ferro-heavy/ferro-reserve --print)
+check "compressed memory is allowed for" "$((${one% *} - ${two% *})) $((${one#* } - ${two#* }))" "$((924 << 20)) $((924 << 20))"
+# (The person's own, with no limit set: a third of what it holds. And a swap
+# file beside it takes no memory.)
+echo "0 0 104857600 0 0 0 0 0 0" >/tmp/day/zram0/mm_stat
+echo "/swapfile file 16777212 0 -2" >>/tmp/day/swaps
+two=$(FERRO_USER_SLICE=/tmp/day FERRO_MEMINFO=/tmp/day/meminfo FERRO_SWAPS=/tmp/day/swaps FERRO_BLOCKS=/tmp/day /usr/local/lib/ferro-heavy/ferro-reserve --print)
+check "and the person's own" "$((${one% *} - ${two% *})) $((${one#* } - ${two#* }))" "$((924 << 20)) $((924 << 20))"
+printf 'MemTotal: 8000000 kB\n' >/tmp/day/small
+check "compressed memory: half, in at most a sixth" "$(FERRO_MEMINFO=/tmp/day/small /usr/local/lib/ferro-heavy/ferro-compress --print)" "$((4000000 << 10)) $((1333332 << 10))"
+check "nothing of the desktop's or the guards' is compressed" "$(systemctl show -p MemorySwapMax --value ferrodesktop.slice) $(systemctl show -p MemorySwapMax --value ferroguard.slice)" "0 0"
 # An update, with the desktop started before it had a share of its own.
 systemctl set-property --runtime user.slice MemoryHigh=infinity MemoryMax=infinity
 mv /etc/systemd/system/ferro-logon.service.d /tmp/logon.d; systemctl daemon-reload; systemctl restart ferro-logon.service
@@ -68,7 +85,7 @@ check "an older desktop runs among the services" "$(sed 's/^0:://' /proc/$(syste
 mv /tmp/logon.d /etc/systemd/system/ferro-logon.service.d; systemctl daemon-reload
 /usr/local/lib/ferro-heavy/ferro-reserve --running
 check "updated: programs are held back at once" "$([ "$(cat $G/user.slice/memory.max)" -lt "$t" ] && echo yes)" yes
-check "and its memory is kept where it runs" "$(cat $G/system.slice/memory.min) $(cat $G/system.slice/ferro-logon.service/memory.min)" "268435456 268435456"
+check "and its memory is kept where it runs" "$(cat $G/system.slice/memory.min) $(cat $G/system.slice/ferro-logon.service/memory.min)" "402653184 402653184"
 systemctl set-property --runtime user.slice MemoryHigh=$((t / 2)) MemoryMax=$((t / 2 + (64 << 20)))
 /usr/local/lib/ferro-heavy/ferro-reserve --running
 check "a limit already there stays" "$(cat $G/user.slice/memory.high)" "$((t / 2 / 4096 * 4096))"
@@ -137,7 +154,15 @@ check "and the choice before is kept" "$(cat /var/lib/ferro/cores)" 0
 mv -f /usr/bin/systemctl.real /usr/bin/systemctl; as cores all all
 
 echo "== load for all"
-as cores 0 all; as load 50; v=$(load $a); echo "   uses $v% of the one core, wanted about 50%"
+# What all of a person's programs use together, which is what's limited: one
+# of them alone gets less when the others run too.
+used() { awk '$1 == "usage_usec" { print $2 }' $G/user.slice/cpu.stat; }
+held() { awk '$1 == "nr_throttled" { print $2 }' $G/user.slice/cpu.stat; }
+stolen() { awk '$1 == "cpu0" { print $9 }' /proc/stat; }
+as cores 0 all; as load 50; sleep 1
+b=$(used) t=$(date +%s%N) h=$(held) st=$(stolen); sleep 6; e=$(used) t2=$(date +%s%N)
+v=$(((e - b) * 100000 / (t2 - t)))
+echo "   they use $v% of the one core, wanted about 50% (stopped $(($(held) - h)) times, $((($(stolen) - st) / 6))% taken by the computer the VM is on)"
 check "held to it" "$([ $v -ge 42 ] && [ $v -le 56 ] && echo yes)" yes
 for g in ferro-usbkill ferro-vpn-watch; do
     p=$(systemctl show -p MainPID --value $g)

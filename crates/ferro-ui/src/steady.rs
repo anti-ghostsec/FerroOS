@@ -2,7 +2,7 @@
 //! desktop itself is made of (the display server, the gate, the window
 //! manager, the Task Manager) isn't pushed out of memory by other programs.
 //!
-//! FerroOS has no swap, so when memory runs out the kernel takes back what
+//! FerroOS sets up no swap on a disk, so when memory runs out the kernel takes back what
 //! it can read from the disk again: the code of running programs, the
 //! desktop's as readily as any other's. Every move of the mouse then waits
 //! for the disk. What's locked here is never taken back.
@@ -11,6 +11,8 @@
 //! manager and the Task Manager without that limit, and ahead of other
 //! programs in the queue for the processor (`ferro-xgate run`, steady.rs
 //! there); started any other way, these do nothing.
+
+use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The cores chosen in the Task Manager for programs, and for the desktop
 /// (heavy/ferro-limit writes them; no file: any).
@@ -64,6 +66,23 @@ impl Place {
     }
 }
 
+/// Set by the gate for the window manager, which runs in the desktop's own
+/// share of memory: the number of an open file, the list of processes in the
+/// person's share (their logon session). Written to, it takes a process in.
+pub const PROGRAMS_SHARE: &str = "FERRO_PROGRAMS_SHARE";
+static SHARE: AtomicI32 = AtomicI32::new(-1);
+
+/// Takes that file over, as the program starts (before it has threads):
+/// what it starts gets neither the file nor its number.
+pub fn take_share() {
+    let Some(fd) = std::env::var(PROGRAMS_SHARE).ok().and_then(|v| v.parse::<i32>().ok()).filter(|n| *n > 2) else { return };
+    std::env::remove_var(PROGRAMS_SHARE);
+    // SAFETY: only sets a flag of a file, if there's one by that number.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == 0 {
+        SHARE.store(fd, Ordering::Relaxed);
+    }
+}
+
 /// What an ordinary program may lock: systemd's own limit, 8 MB.
 const ORDINARY: libc::rlim_t = 8 << 20;
 
@@ -82,9 +101,16 @@ pub fn stay_in_memory() -> bool {
 }
 
 /// Between fork and exec: the program about to start is an ordinary one,
-/// with the ordinary limit. (Its place in the queue is ordinary already:
-/// the kernel puts that back in every child.)
+/// with the ordinary limit, in the person's share of memory, not the
+/// desktop's. (Its place in the queue is ordinary already: the kernel puts
+/// that back in every child.) Before `Place::take`: the desktop's share may
+/// not have the cores programs go on.
 pub fn as_ordinary() {
+    let share = SHARE.load(Ordering::Relaxed);
+    if share >= 0 {
+        // SAFETY: a system call; "0" is this process.
+        unsafe { libc::write(share, b"0".as_ptr().cast(), 1) };
+    }
     let l = libc::rlimit { rlim_cur: ORDINARY, rlim_max: ORDINARY };
     let mut now = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
     // SAFETY: system calls only, on local values: fine between fork and exec.

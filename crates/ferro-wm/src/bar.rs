@@ -676,6 +676,13 @@ pub fn menu_step(items: &[Item], from: Option<usize>, down: bool) -> Option<usiz
     }
 }
 
+/// A menu entry's icon, in the middle of its 16-pixel place: some, such as
+/// the cross, are smaller than that.
+fn menu_icon(s: &mut Surface, r: Rect, icon: Icon) {
+    let (w, h) = (icon.first().map_or(0, |row| row.len() as i32), icon.len() as i32);
+    s.sprite(r.x + 4 + (16 - w) / 2, r.y + (r.h - h) / 2, icon, 1);
+}
+
 pub fn draw_menu_with_layout(s: &mut Surface, items: &[Item], hover: Option<usize>, with_band: bool, layout: &MenuLayout) {
     let (band_w, _) = if with_band { (MENU_BANNER_W, START_MENU_W) } else { (0, CONTEXT_MENU_W) };
     let all = Rect::new(0, 0, layout.width, layout.height);
@@ -711,7 +718,7 @@ pub fn draw_menu_with_layout(s: &mut Surface, items: &[Item], hover: Option<usiz
                         s.fill(r, color::NAVY);
                     }
                     if let Some(icon) = e.icon {
-                        s.sprite(r.x + 4, r.y + (ih - 16) / 2, icon, 1);
+                        menu_icon(s, r, icon);
                     }
                     let text_x = if e.icon.is_some() { r.x + 24 } else { r.x + 8 };
                     let col = if chosen { color::WHITE } else { color::BLACK };
@@ -745,7 +752,7 @@ pub fn draw_menu_with_layout(s: &mut Surface, items: &[Item], hover: Option<usiz
                     if with_band {
                         s.sprite(r.x + 4, r.y + (ih - 16 * 2) / 2, icon, 2);
                     } else {
-                        s.sprite(r.x + 4, r.y + (ih - 16) / 2, icon, 1);
+                        menu_icon(s, r, icon);
                     }
                 }
                 let text_x = if e.icon.is_some() {

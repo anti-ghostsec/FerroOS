@@ -435,8 +435,10 @@ impl Gate {
             None if lock => run::As { limits: Vec::new(), ..run::As::of(pid, uid, gid) },
             // The Task Manager stays with the gate, in the desktop's own share
             // of memory, not with the person's programs: theirs may be full.
-            None if task_manager => run::As { cgroup: None, ahead: true, ..run::As::of(pid, uid, gid) },
-            None => run::As { ahead: trust::is_window_manager(&request.args[0]), ..run::As::of(pid, uid, gid) },
+            None if task_manager => run::As { share: run::Share::Desktop, ahead: true, ..run::As::of(pid, uid, gid) },
+            None => {
+                run::As { ahead: trust::is_window_manager(&request.args[0]), share: trust::share(&request.args[0]), ..run::As::of(pid, uid, gid) }
+            }
         };
         // Held from before it exists until it's remembered: its first
         // connection waits here to be known.

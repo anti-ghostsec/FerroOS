@@ -7,7 +7,7 @@ A private, hardened Linux with a Windows 95 desktop. It is built on Debian, play
 ## What it does
 
 - A real Windows 95 style desktop: Start menu, taskbar, My Computer, Task Manager and a green Command Prompt
-- Full-disk encryption (LUKS2 with Argon2id) and no swap
+- Full-disk encryption (LUKS2 with Argon2id) and no swap on the disk
 - A duress PIN that wipes the disk's keys and powers off, at boot, logon or the lock screen
 - Never sleeps, and Ctrl+Alt+End wipes the disk's key and cuts power at once, even with the display hung
 - A password on the boot menu, and a warning if the startup files are changed behind your back

@@ -126,6 +126,18 @@ pub fn is_window_manager(program: &str) -> bool {
     program == "/usr/local/bin/ferro-wm"
 }
 
+/// Which share of memory it runs in. The taskbar and its menus are the
+/// window manager's, and with Smooth drawing everything on the screen goes
+/// through picom: in the person's share, a program filling that held both up.
+pub fn share(program: &str) -> crate::run::Share {
+    use crate::run::Share;
+    match program {
+        "/usr/bin/picom" => Share::Desktop,
+        p if is_window_manager(p) => Share::DesktopStarter,
+        _ => Share::Person,
+    }
+}
+
 /// What `program` is to the gate, asked to start it with `args`: whether
 /// it says it can't be debugged; or why it won't be started.
 pub fn listed(program: &str, args: &[String], extra_list: &Path) -> Result<bool, &'static str> {

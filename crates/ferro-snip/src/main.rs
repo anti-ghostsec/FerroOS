@@ -4,6 +4,12 @@
 //! box and what's inside it is kept. It asks where to save it, and saves a
 //! PNG of just the pixels: no date, no machine or program name, no text of
 //! any kind, nothing but the picture. Esc or a right-click cancels.
+//!
+//! Switched to Recording at the top, it films the box instead, as an
+//! animated WebP, until Stop or Esc.
+
+mod record;
+mod webp;
 
 use ferro_gfx::{color, ellipsize, text_width, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
 use ferro_ui::{button, default_button, dialog_answer, text_field_with_cursor, Key, Keymap, Res};
@@ -14,7 +20,38 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-const HINT: &str = "Drag a box around what to keep. Esc cancels.";
+/// What the box is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Picture,
+    Recording,
+}
+
+impl Mode {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Picture => "png",
+            Self::Recording => "webp",
+        }
+    }
+
+    fn other(self) -> Self {
+        match self {
+            Self::Picture => Self::Recording,
+            Self::Recording => Self::Picture,
+        }
+    }
+}
+
+/// What there is to save.
+struct Kept {
+    mode: Mode,
+    file: Vec<u8>,
+    w: i32,
+    h: i32,
+    /// Why a recording stopped by itself.
+    note: Option<&'static str>,
+}
 
 /// The Snipping Tool is started by the gate (ferro-xgate), which then knows this
 /// process for it and lets it see the whole screen; started any other way it would be
@@ -60,9 +97,20 @@ fn run() -> Res<()> {
         return Err("the screen isn't 32 bits a pixel".into());
     }
     let shot: Vec<u32> = img.data.as_chunks::<4>().0.iter().take(w * h).map(|c| u32::from_le_bytes([c[0], c[1], c[2], 0])).collect();
-    let Some(area) = select(&conn, &screen, &shot, w, h)? else { return Ok(()) };
-    let picture = crop(&shot, w, area);
-    save_dialog(&conn, &screen, area, &picture)
+    let Some((area, mode)) = select(&conn, &screen, &shot, w, h)? else { return Ok(()) };
+    let kept = match mode {
+        Mode::Picture => {
+            let file = encode_png(&crop(&shot, w, area), area.w as u32, area.h as u32)?;
+            Kept { mode, file, w: area.w, h: area.h, note: None }
+        }
+        Mode::Recording => {
+            drop(shot);
+            let area = Rect::new(area.x, area.y, area.w.min(webp::MAX_SIDE), area.h.min(webp::MAX_SIDE));
+            let (file, note) = record::record(&conn, &screen, area)?;
+            Kept { mode, file, w: area.w, h: area.h, note }
+        }
+    };
+    save_dialog(&conn, &screen, &kept)
 }
 
 /// Sends `px` (`w` wide) to a window or pixmap, in pieces the server takes.
@@ -89,28 +137,56 @@ fn span(a: (i32, i32), b: (i32, i32)) -> Rect {
     Rect::new(x0, y0, (a.0 - b.0).abs() + 1, (a.1 - b.1).abs() + 1)
 }
 
-/// The screen dimmed, with the hint along the top.
-fn dimmed(shot: &[u32], w: usize, h: usize) -> Vec<u32> {
-    let mut dim: Vec<u32> = shot.iter().map(|p| (p >> 1) & 0x7f7f7f).collect();
-    let mut s = Surface::borrowed(&mut dim, w, h, w);
-    let tw = text_width(HINT) + 24;
-    let r = Rect::new((w as i32 - tw) / 2, 12, tw, GLYPH_H + 14);
+const TOP_W: i32 = 400;
+const TOP_H: i32 = 58;
+const PICTURE_BTN: Rect = Rect::new(12, 8, 184, 24);
+const RECORDING_BTN: Rect = Rect::new(204, 8, 184, 24);
+
+/// Where the bar at the top goes.
+fn top_place(w: usize) -> Rect {
+    Rect::new((w as i32 - TOP_W) / 2, 12, TOP_W, TOP_H)
+}
+
+/// The bar at the top: a picture or a recording, and what to do.
+fn top_bar(mode: Mode) -> Surface<'static> {
+    let mut s = Surface::new(TOP_W as usize, TOP_H as usize);
+    let r = Rect::new(0, 0, TOP_W, TOP_H);
     s.fill(r, color::FACE);
     s.bevel(r, Bevel::Raised);
-    s.text(r.x + 12, r.y + 7, HINT, color::BLACK);
-    dim
+    for (b, m, label) in [(PICTURE_BTN, Mode::Picture, "Picture (.png)"), (RECORDING_BTN, Mode::Recording, "Recording (.webp)")] {
+        let on = m == mode;
+        s.button(b, on);
+        let (x, y) = (b.x + (b.w - text_width(label)) / 2, b.y + (b.h - GLYPH_H) / 2);
+        if on {
+            s.text_bold(x + 1, y + 1, label, color::BLACK);
+        } else {
+            s.text(x, y, label, color::BLACK);
+        }
+    }
+    let hint = match mode {
+        Mode::Picture => "Drag a box around what to keep. Esc cancels.",
+        Mode::Recording => "Drag a box around what to film. Esc cancels.",
+    };
+    s.text((TOP_W - text_width(hint)) / 2, 41, hint, color::BLACK);
+    s
 }
 
 /// Shows the screen dimmed over everything and lets a box be dragged on it:
-/// the box shows bright. The box, or `None` if cancelled.
-fn select(conn: &RustConnection, screen: &Screen, shot: &[u32], w: usize, h: usize) -> Res<Option<Rect>> {
+/// the box shows bright. The box and what it's for, or `None` if cancelled.
+fn select(conn: &RustConnection, screen: &Screen, shot: &[u32], w: usize, h: usize) -> Res<Option<(Rect, Mode)>> {
     let depth = screen.root_depth;
     let (bright, dim, gc, win) = (conn.generate_id()?, conn.generate_id()?, conn.generate_id()?, conn.generate_id()?);
     conn.create_pixmap(depth, bright, screen.root, w as u16, h as u16)?;
     conn.create_pixmap(depth, dim, screen.root, w as u16, h as u16)?;
     conn.create_gc(gc, bright, &CreateGCAux::new().graphics_exposures(0))?;
     put(conn, bright, gc, depth, shot, w, (0, 0))?;
-    put(conn, dim, gc, depth, &dimmed(shot, w, h), w, (0, 0))?;
+    let dimmed: Vec<u32> = shot.iter().map(|p| (p >> 1) & 0x7f7f7f).collect();
+    put(conn, dim, gc, depth, &dimmed, w, (0, 0))?;
+    drop(dimmed);
+    // Always a picture to start with.
+    let (mut mode, top) = (Mode::Picture, top_place(w));
+    let show_top = |mode: Mode| put(conn, dim, gc, depth, top_bar(mode).pixels(), TOP_W as usize, (top.x as i16, top.y as i16));
+    show_top(mode)?;
     // A crosshair, from the X server's own cursor font.
     let (font, cross) = (conn.generate_id()?, conn.generate_id()?);
     conn.open_font(font, b"cursor")?;
@@ -146,13 +222,25 @@ fn select(conn: &RustConnection, screen: &Screen, shot: &[u32], w: usize, h: usi
     let result = loop {
         let mut event = Some(conn.wait_for_event()?);
         let mut moved_to = None;
+        let mut wanted = mode;
         let mut done = None;
         // A whole batch of moves at once: only the last counts.
         while let Some(e) = event {
             match e {
                 Event::KeyPress(k) if k.detail == 9 => done = Some(None), // Esc
                 Event::ButtonPress(b) if b.detail == 3 => done = Some(None),
-                Event::ButtonPress(b) if b.detail == 1 => start = Some((i32::from(b.root_x), i32::from(b.root_y))),
+                // Tab, Left and Right.
+                Event::KeyPress(k) if matches!(k.detail, 23 | 113 | 114) && start.is_none() => wanted = wanted.other(),
+                Event::ButtonPress(b) if b.detail == 1 => {
+                    let (x, y) = (i32::from(b.root_x), i32::from(b.root_y));
+                    if !top.contains(x, y) {
+                        start = Some((x, y));
+                    } else if PICTURE_BTN.contains(x - top.x, y - top.y) {
+                        wanted = Mode::Picture;
+                    } else if RECORDING_BTN.contains(x - top.x, y - top.y) {
+                        wanted = Mode::Recording;
+                    }
+                }
                 Event::MotionNotify(m) if start.is_some() => moved_to = Some((i32::from(m.root_x), i32::from(m.root_y))),
                 Event::ButtonRelease(b) if b.detail == 1 => {
                     if let Some(a) = start.take() {
@@ -169,7 +257,13 @@ fn select(conn: &RustConnection, screen: &Screen, shot: &[u32], w: usize, h: usi
             event = conn.poll_for_event()?;
         }
         if let Some(d) = done {
-            break d;
+            break d.map(|r| (r, wanted));
+        }
+        if wanted != mode {
+            mode = wanted;
+            show_top(mode)?;
+            conn.clear_area(false, win, top.x as i16, top.y as i16, top.w as u16, top.h as u16)?;
+            conn.flush()?;
         }
         let (Some(a), Some(b)) = (start, moved_to) else { continue };
         let r = span(a, b);
@@ -227,7 +321,8 @@ fn encode_png(px: &[u32], w: u32, h: u32) -> Res<Vec<u8>> {
 }
 
 /// `Screenshot 2026-10-27 09.15.02.png`, by the clock here.
-fn default_name() -> String {
+fn default_name(mode: Mode) -> String {
+    let (what, ext) = (if mode == Mode::Picture { "Screenshot" } else { "Recording" }, mode.extension());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     #[cfg(unix)]
     {
@@ -235,20 +330,21 @@ fn default_name() -> String {
         let mut tm: libc::tm = unsafe { std::mem::zeroed() };
         let t = now.try_into().unwrap_or(0);
         unsafe { libc::localtime_r(&t, &mut tm) };
-        format!("Screenshot {:04}-{:02}-{:02} {:02}.{:02}.{:02}.png", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+        format!("{what} {:04}-{:02}-{:02} {:02}.{:02}.{:02}.{ext}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
     }
     #[cfg(not(unix))]
-    format!("Screenshot {now}.png")
+    format!("{what} {now}.{ext}")
 }
 
 /// Where a typed path is: `C:\Users\you\Pictures\a.png`, or `/home/...`, or
-/// `~/...`; `.png` added if it has no extension.
-fn resolve(typed: &str, drives: &ferro_path::DriveTable, home: &Path) -> Result<PathBuf, String> {
+/// `~/...`; `ext` added if it hasn't that already, so the name always says
+/// what's in it.
+fn resolve(typed: &str, ext: &str, drives: &ferro_path::DriveTable, home: &Path) -> Result<PathBuf, String> {
     let t = typed.trim();
     if t.is_empty() {
         return Err("Type where to save it.".into());
     }
-    let mut p = if let Some(rest) = t.strip_prefix("~/") {
+    let p = if let Some(rest) = t.strip_prefix("~/") {
         home.join(rest)
     } else if t.starts_with('/') {
         PathBuf::from(t)
@@ -257,23 +353,29 @@ fn resolve(typed: &str, drives: &ferro_path::DriveTable, home: &Path) -> Result<
     } else {
         return Err("Give the whole path, from the drive: C:\\...".into());
     };
-    if p.file_name().is_none() || t.ends_with('\\') || t.ends_with('/') {
+    let Some(name) = p.file_name().filter(|_| !t.ends_with(['\\', '/'])) else {
         return Err("Give it a name at the end.".into());
+    };
+    if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+        return Ok(p);
     }
-    if p.extension().is_none() {
-        p.set_extension("png");
-    }
-    Ok(p)
+    let mut name = name.to_owned();
+    name.push(format!(".{ext}"));
+    Ok(p.with_file_name(name))
 }
 
-/// Writes the picture to `to`, never over something already there.
-fn write_new(to: &Path, png: &[u8]) -> Result<(), String> {
+/// Writes the file to `to`, never over something already there.
+fn write_new(to: &Path, file: &[u8]) -> Result<(), String> {
     let dir = to.parent().filter(|d| d.is_dir()).ok_or("That folder doesn't exist.")?;
     if to.exists() {
         return Err("Something with that name is there already.".into());
     }
     let tmp = dir.join(format!(".ferro-snip-{}", std::process::id()));
-    std::fs::write(&tmp, png).map_err(|e| format!("It couldn't be saved there: {e}"))?;
+    if let Err(e) = std::fs::write(&tmp, file) {
+        // (The part that fitted, on a full disk.)
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("It couldn't be saved there: {e}"));
+    }
     // Linked into place: if a file of that name appeared meanwhile, it stays.
     let linked = std::fs::hard_link(&tmp, to).or_else(|_| {
         if to.exists() {
@@ -341,17 +443,20 @@ impl Field {
     }
 }
 
-/// Asks where to save the picture, and saves it there.
-fn save_dialog(conn: &RustConnection, screen: &Screen, area: Rect, picture: &[u32]) -> Res<()> {
+/// Asks where to save it, and saves it there.
+fn save_dialog(conn: &RustConnection, screen: &Screen, kept: &Kept) -> Res<()> {
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
     let drives = ferro_path::DriveTable::heavy();
     let pictures = home.join("Pictures");
     let folder = if pictures.is_dir() { pictures } else { home.clone() };
-    let start = folder.join(default_name());
+    let start = folder.join(default_name(kept.mode));
     let shown = drives.to_windows(&start.to_string_lossy()).unwrap_or_else(|| start.to_string_lossy().into_owned());
     let mut field = Field { cursor: shown.chars().count(), text: shown.chars().collect(), all: false };
     let mut error: Option<String> = None;
-    let png = encode_png(picture, area.w as u32, area.h as u32)?;
+    let (title, what, plain) = match kept.mode {
+        Mode::Picture => ("Save Screenshot", "screenshot", "Saved as a plain PNG: no date, name or other details in it."),
+        Mode::Recording => ("Save Recording", "recording", "An animated WebP. No personal details in it."),
+    };
 
     let (win, gc) = (conn.generate_id()?, conn.generate_id()?);
     let (sw, sh) = (i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels));
@@ -371,7 +476,6 @@ fn save_dialog(conn: &RustConnection, screen: &Screen, area: Rect, picture: &[u3
     conn.create_gc(gc, win, &CreateGCAux::new())?;
     let atom = |name: &[u8]| -> Res<Atom> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
     let (wm_protocols, wm_delete) = (atom(b"WM_PROTOCOLS")?, atom(b"WM_DELETE_WINDOW")?);
-    let title = "Save Screenshot";
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
     conn.change_property8(PropMode::REPLACE, win, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, atom(b"_NET_WM_WINDOW_TYPE")?, AtomEnum::ATOM, &[atom(b"_NET_WM_WINDOW_TYPE_DIALOG")?])?;
@@ -385,19 +489,19 @@ fn save_dialog(conn: &RustConnection, screen: &Screen, area: Rect, picture: &[u3
         let mut s = Surface::new(DW as usize, DH as usize);
         s.fill(Rect::new(0, 0, DW, DH), color::FACE);
         let room = ((DW - 28) / GLYPH_W) as usize;
-        s.text(14, 16, &ellipsize(&format!("Save the screenshot ({} x {}) as:", area.w, area.h), room), color::BLACK);
+        s.text(14, 16, &ellipsize(&format!("Save the {what} ({} x {}) as:", kept.w, kept.h), room), color::BLACK);
         let sel = field.all.then_some((0, field.text.len()));
         text_field_with_cursor(&mut s, TEXT_BOX, &field.string(), field.cursor, sel, true);
         match error {
             Some(e) => s.text(14, 70, &ellipsize(e, room), color::RED),
-            None => s.text(14, 70, &ellipsize("Saved as a plain PNG: no date, name or other details in it.", room), color::SHADOW),
+            None => s.text(14, 70, &ellipsize(kept.note.unwrap_or(plain), room), color::SHADOW),
         };
         default_button(&mut s, SAVE_BTN, "Save", true);
         button(&mut s, CANCEL_BTN, "Cancel", true);
         ferro_ui::show(conn, win, gc, screen.root_depth, &s, DW, DH)
     };
 
-    let save = |field: &Field| -> Result<(), String> { write_new(&resolve(&field.string(), &drives, &home)?, &png) };
+    let save = |field: &Field| -> Result<(), String> { write_new(&resolve(&field.string(), kept.mode.extension(), &drives, &home)?, &kept.file) };
 
     loop {
         match conn.wait_for_event()? {
@@ -432,6 +536,11 @@ fn save_dialog(conn: &RustConnection, screen: &Screen, area: Rect, picture: &[u3
                             error = Some(e);
                         }
                     },
+                    // Esc also stops a recording: pressed once too often, it
+                    // mustn't throw it away.
+                    _ if dialog_answer(key) == Some(false) && kept.mode == Mode::Recording => {
+                        error = Some("Not saved yet. Press Cancel to throw it away.".into());
+                    }
                     _ if dialog_answer(key) == Some(false) => return Ok(()),
                     Key::Char('a' | 'A') if ctrl => field.all = true,
                     Key::Char('v' | 'V') if ctrl => {
@@ -488,10 +597,14 @@ mod tests {
     fn where_to_save() {
         let home = Path::new("/home/you");
         let d = ferro_path::DriveTable::heavy();
-        assert_eq!(resolve(r"C:\Users\you\Pictures\shot", &d, home).unwrap(), Path::new("/home/you/Pictures/shot.png"));
-        assert_eq!(resolve("~/a.png", &d, home).unwrap(), Path::new("/home/you/a.png"));
-        assert!(resolve("a.png", &d, home).is_err());
-        assert!(resolve(r"C:\Users\you\", &d, home).is_err());
+        assert_eq!(resolve(r"C:\Users\you\Pictures\shot", "png", &d, home).unwrap(), Path::new("/home/you/Pictures/shot.png"));
+        assert_eq!(resolve("~/a.png", "png", &d, home).unwrap(), Path::new("/home/you/a.png"));
+        assert!(resolve("a.png", "png", &d, home).is_err());
+        assert!(resolve(r"C:\Users\you\", "png", &d, home).is_err());
+        assert_eq!(resolve("~/a.WEBP", "webp", &d, home).unwrap(), Path::new("/home/you/a.WEBP"));
+        // The name says what it is, whatever was typed.
+        assert_eq!(resolve("~/at 9.15", "webp", &d, home).unwrap(), Path::new("/home/you/at 9.15.webp"));
+        assert_eq!(resolve("~/a.png", "webp", &d, home).unwrap(), Path::new("/home/you/a.png.webp"));
     }
 
     #[test]

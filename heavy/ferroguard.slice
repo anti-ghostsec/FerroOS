@@ -11,3 +11,4 @@ Before=slices.target
 CPUWeight=10000
 IOWeight=10000
 MemoryMin=48M
+MemorySwapMax=0

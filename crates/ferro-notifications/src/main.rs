@@ -104,7 +104,7 @@ fn set(app: &str, off: bool) -> Result<(), String> {
 
 fn buttons() -> (Rect, Rect, Rect, Rect) {
     let y = H - 38;
-    (Rect::new(10, y, 90, 26), Rect::new(106, y, 158, 26), Rect::new(294, y, 70, 26), Rect::new(W - 70, y, 60, 26))
+    (Rect::new(10, y, 90, 26), Rect::new(106, y, 176, 26), Rect::new(294, y, 70, 26), Rect::new(W - 70, y, 60, 26))
 }
 
 fn draw_apps(s: &mut Surface, apps: &[(String, bool)], scroll: usize) {

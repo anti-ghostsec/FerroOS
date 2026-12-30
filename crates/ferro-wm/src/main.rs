@@ -810,6 +810,9 @@ fn launch(command: &str) {
 fn restart_wm() -> ! {
     let bin = std::ffi::CString::new("/usr/local/bin/ferro-wm").unwrap();
     let args = [bin.as_ptr(), std::ptr::null()];
+    // Asks the gate from the person's share: that's where what the new one
+    // starts will go.
+    ferro_ui::steady::as_ordinary();
     unsafe {
         libc::execv(bin.as_ptr(), args.as_ptr());
     }
@@ -819,6 +822,9 @@ fn restart_wm() -> ! {
 extern "C" fn handle_reload(_: libc::c_int) {
     let bin = std::ffi::CString::new("/usr/local/bin/ferro-wm").unwrap();
     let args = [bin.as_ptr(), std::ptr::null()];
+    // Asks the gate from the person's share: that's where what the new one
+    // starts will go.
+    ferro_ui::steady::as_ordinary();
     unsafe {
         libc::execv(bin.as_ptr(), args.as_ptr());
     }
@@ -1018,6 +1024,8 @@ fn through_the_gate() {
 fn main() {
     #[cfg(unix)]
     through_the_gate();
+    #[cfg(unix)]
+    ferro_ui::steady::take_share();
     // ferro-xgate lets this see the whole screen; no other program may take
     // it over (debug it) to do so. Its /proc files then being root's say so.
     #[cfg(unix)]
@@ -2029,29 +2037,56 @@ impl Wm {
     }
 
     /// A window that isn't the desktop's to frame came up. If it's the
-    /// notifications' (dunst's), its right clicks come here: it can only
-    /// close what's clicked, where people expect a menu.
+    /// notifications' (dunst's), right clicks on it come here: dunst can
+    /// only close what's clicked, where people expect a menu. It takes every
+    /// button on its window for itself before showing it, so they're taken
+    /// a step above, on the screen, and only while it's up; those meant for
+    /// anything else are passed on (`popup_press`).
     fn popup_shown(&mut self, window: Window) -> Res<()> {
         // (Gone again already is nothing to mind.)
         let class = self.conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?.reply();
-        if !class.is_ok_and(|c| c.value.split(|&b| b == 0).nth(1) == Some(b"Dunst")) {
+        if !class.is_ok_and(|c| c.value.split(|&b| b == 0).nth(1) == Some(b"Dunst")) || self.popup_windows.contains(&window) {
             return Ok(());
         }
-        let _ = self.conn.grab_button(
+        self.popup_windows.push(window);
+        self.conn.grab_button(
             false,
-            window,
+            self.root,
             EventMask::BUTTON_PRESS,
-            GrabMode::ASYNC,
+            GrabMode::SYNC,
             GrabMode::ASYNC,
             NONE,
             NONE,
             ButtonIndex::M3,
             ModMask::ANY,
         )?;
-        if !self.popup_windows.contains(&window) {
-            self.popup_windows.push(window);
+        Ok(())
+    }
+
+    fn popup_gone(&mut self, window: Window) -> Res<()> {
+        self.popup_windows.retain(|&w| w != window);
+        if self.popup_windows.is_empty() {
+            self.conn.ungrab_button(ButtonIndex::M3, self.root, ModMask::ANY)?;
         }
         Ok(())
+    }
+
+    /// A right click while a pop-up is up: whether it's dealt with, its menu
+    /// opened or the click passed on to the window it's meant for. (One on
+    /// the desktop itself, or with a menu open, goes on as any other.)
+    fn popup_press(&mut self, e: ButtonPressEvent) -> Res<bool> {
+        let on_popup = self.popup_windows.contains(&e.child);
+        let pass = self.menu.is_none() && e.child != NONE && !on_popup;
+        self.conn.allow_events(if pass { Allow::REPLAY_POINTER } else { Allow::ASYNC_POINTER }, e.time)?;
+        if pass {
+            return Ok(true);
+        }
+        if self.menu.is_some() || !on_popup {
+            return Ok(false);
+        }
+        let Ok(at) = self.conn.get_geometry(e.child)?.reply() else { return Ok(true) };
+        self.open_popup_menu(ButtonPressEvent { event: e.child, child: NONE, event_x: e.root_x - at.x, event_y: e.root_y - at.y, ..e })?;
+        Ok(true)
     }
 
     /// The menu of a notification popped up in the corner: no more from
@@ -4105,7 +4140,8 @@ impl Wm {
             },
             Event::ConfigureRequest(e) => self.configure_request(e)?,
             Event::MapNotify(e) if e.override_redirect => self.popup_shown(e.window)?,
-            Event::DestroyNotify(e) if self.popup_windows.contains(&e.window) => self.popup_windows.retain(|&w| w != e.window),
+            Event::UnmapNotify(e) if self.popup_windows.contains(&e.window) => self.popup_gone(e.window)?,
+            Event::DestroyNotify(e) if self.popup_windows.contains(&e.window) => self.popup_gone(e.window)?,
             // A tray icon's own: its program hid or ended it.
             Event::UnmapNotify(e) if e.event == e.window && self.tray.has(e.window) => self.tray_unmapped(e.window)?,
             Event::DestroyNotify(e) if self.tray.has(e.window) => self.undock(e.window, false)?,
@@ -4634,6 +4670,9 @@ impl Wm {
     }
 
     fn button_press(&mut self, e: ButtonPressEvent) -> Res<()> {
+        if e.event == self.root && e.detail == 3 && !self.popup_windows.is_empty() && self.popup_press(e)? {
+            return Ok(());
+        }
         if self.menu.is_some() {
             return self.menu_click(i32::from(e.root_x), i32::from(e.root_y), e.detail);
         }
@@ -4642,9 +4681,6 @@ impl Wm {
         }
         if e.event == self.root || e.event == self.desktop_win {
             return self.root_click(e);
-        }
-        if self.popup_windows.contains(&e.event) {
-            return self.open_popup_menu(e);
         }
         // A click inside a program: forward it once its window is in front.
         if let Some(f) = self.by_client(e.event) {
@@ -5328,13 +5364,17 @@ impl Wm {
                         // window is told once it's there.
                         let refresh = self.atoms.ferro_refresh;
                         std::thread::spawn(move || {
-                            let _ = std::process::Command::new("mv")
-                                .arg("-n")
-                                .arg("--")
-                                .args(&paths)
-                                .arg(&dir)
-                                .stdin(std::process::Stdio::null())
-                                .status();
+                            let mut mv = std::process::Command::new("mv");
+                            // (Its copying is a program's, not the desktop's.)
+                            #[cfg(unix)]
+                            // SAFETY: only system calls between fork and exec.
+                            unsafe {
+                                std::os::unix::process::CommandExt::pre_exec(&mut mv, || {
+                                    ferro_ui::steady::as_ordinary();
+                                    Ok(())
+                                });
+                            }
+                            let _ = mv.arg("-n").arg("--").args(&paths).arg(&dir).stdin(std::process::Stdio::null()).status();
                             let Ok((conn, _)) = x11rb::connect(None) else { return };
                             let msg = ClientMessageEvent::new(32, client, refresh, [0; 5]);
                             // (Closed meanwhile: nobody to tell.)

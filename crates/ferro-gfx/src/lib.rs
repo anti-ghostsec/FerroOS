@@ -623,6 +623,18 @@ impl Scrollbar {
 }
 
 fn glyph(ch: char) -> &'static [u8; 8] {
+    // The font has none of these: its nearest, as "notes.md - Folio" is
+    // better read than "notes.md ? Folio".
+    let ch = match ch {
+        '\u{2000}'..='\u{200a}' | '\u{202f}' => ' ',
+        '\u{2010}'..='\u{2013}' | '\u{2212}' => '-',
+        '\u{2014}' | '\u{2015}' => '\u{2500}',
+        '\u{2018}' | '\u{2019}' => '\'',
+        '\u{201c}' | '\u{201d}' => '"',
+        '\u{2022}' => '\u{b7}',
+        '\u{2026}' => return &[0, 0, 0, 0, 0, 0x49, 0x49, 0],
+        ch => ch,
+    };
     let u = ch as u32;
     match u {
         0..=0x7F => &BASIC_LEGACY[u as usize],

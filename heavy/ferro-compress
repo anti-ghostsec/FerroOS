@@ -1,0 +1,47 @@
+#!/bin/sh
+# ferro-compress: compressed memory on computers with 12 GB or less, set up
+# by logon (as root) before ferro-reserve.
+#
+# What programs hold and haven't used for a while is kept compressed, still
+# in memory (zram), at about a third of its size: more fits before it's full.
+# Nothing is written to a disk: there's no disk behind it.
+#
+#   ferro-compress           sets it up, until the computer is switched off
+#   ferro-compress --print   only says what it would be: "SIZE LIMIT", in
+#                            bytes: how much may be kept compressed, and the
+#                            most memory that may take
+#
+# Not wanted: sudo touch /etc/ferro/no-compressed-memory, then restart.
+
+set -u
+
+total=$(awk '$1 == "MemTotal:" { print $2; exit }' "${FERRO_MEMINFO:-/proc/meminfo}")
+case "$total" in '' | *[!0-9]*) exit 1 ;; esac
+size=$((total / 2 / 4 * 4096))
+limit=$((total / 6 / 4 * 4096))
+if [ "${1:-}" = --print ]; then
+    echo "$size $limit"
+    exit 0
+fi
+
+[ ! -e /etc/ferro/no-compressed-memory ] || exit 0
+[ "$total" -le $((12 << 20)) ] || exit 0
+# Swap already (this, from an earlier logon, or the person's own): left alone.
+[ "$(wc -l </proc/swaps)" -le 1 ] || exit 0
+
+[ -d /sys/block/zram0 ] || modprobe zram num_devices=1 || exit 1
+Z=/sys/block/zram0
+# In use as something else: not ours.
+[ "$(cat $Z/disksize)" = 0 ] || exit 0
+echo zstd >$Z/comp_algorithm 2>/dev/null # (or the kernel's own choice)
+echo $size >$Z/disksize && echo $limit >$Z/mem_limit || { echo 1 >$Z/reset; exit 1; }
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [ -b /dev/zram0 ] && break
+    sleep 0.1
+done
+mkswap /dev/zram0 >/dev/null 2>&1 && swapon -p 100 /dev/zram0 || { echo 1 >$Z/reset; exit 1; }
+# Memory unused for a while goes there about as readily as files kept in
+# memory are let go: getting it back is far quicker than reading a disk. One
+# page at a time, as there's no disk to save trips to.
+echo 100 >/proc/sys/vm/swappiness
+echo 0 >/proc/sys/vm/page-cluster

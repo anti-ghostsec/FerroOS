@@ -549,6 +549,14 @@ if [ -x /usr/local/bin/ferro-leaflet-update ]; then
     /usr/local/bin/ferro-leaflet-update || true
 fi
 
+# PawKey, the authenticator (v1.0.150): its icon (icons don't come in the
+# update). It runs on the GTK 4 and libsoup 3 that Wisp has already.
+icon=/usr/local/share/icons/hicolor/scalable/apps/pawkey.svg
+if [ -f /usr/local/share/applications/pawkey.desktop ]; then
+    cmp -s /usr/local/lib/ferro-heavy/pawkey/pawkey.svg "$icon" ||
+        install -D -m 644 /usr/local/lib/ferro-heavy/pawkey/pawkey.svg "$icon" 2>/dev/null || true
+fi
+
 # Disk writes held in memory capped (not a share of memory), and BFQ for
 # SATA and SD disks: both came later (see harden.sh).
 # No typing into another terminal (TIOCSTI): came later (see harden.sh).

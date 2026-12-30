@@ -52,7 +52,7 @@ jobs:
           printf '%s' "$TAG" | grep -Eqx 'v[0-9]{1,6}(\.[0-9]{1,6}){0,3}' ||
               { echo "$TAG isn't a release ferro-update would take (v1.2.3)" >&2; exit 1; }
 
-  # No secrets here: it builds Wisp, fetches Folio and Leaflet, and runs
+  # No secrets here: it builds Wisp, fetches Folio, Leaflet and PawKey, and runs
   # crates' build scripts.
   build-heavy:
     name: Build FerroOS Heavy ISO
@@ -106,6 +106,11 @@ jobs:
         run: |
           command -v minisign >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q minisign; }
           tools/heavy/get-leaflet.sh build/leaflet
+
+      # PawKey, the authenticator: the release in heavy/pawkey.release, and
+      # only if it's the file whose SHA-256 is written there.
+      - name: Get PawKey
+        run: tools/heavy/get-pawkey.sh build/pawkey
 
       - name: Build FerroOS Heavy ISO
         run: cargo xtask heavy-iso
@@ -268,7 +273,7 @@ jobs:
 
             ### Key Features
             - **Ultra-Lean Footprint**: Highly optimized memory footprint with full Xorg, window manager (`ferro-wm`), and system services.
-            - **Preinstalled Software**: Wisp, FerroOS's own privacy web browser (with desktop shortcut), ffmpeg, FerroOS Image Viewer and Video Player (sandboxed: no internet, no running programs), Folio, FerroOS's own text editor, and Leaflet, FerroOS's own app for PDFs and documents (DOCX, ODT, RTF). Double-click a .deb or .tar.gz to install it; Add Programs installs more, including ScummVM, Wine and Tor Browser.
+            - **Preinstalled Software**: Wisp, FerroOS's own privacy web browser (with desktop shortcut), ffmpeg, FerroOS Image Viewer and Video Player (sandboxed: no internet, no running programs), Folio, FerroOS's own text editor, Leaflet, FerroOS's own app for PDFs and documents (DOCX, ODT, RTF), and PawKey, an offline authenticator for two-factor codes. Double-click a .deb or .tar.gz to install it; Add Programs installs more, including ScummVM, Wine and Tor Browser.
             - **Customizable Appearance**: Desktop and Logon wallpaper selection with live CRT monitor preview in Display Properties, retro BMP wallpapers, and customizable color schemes.
             - **Desktop & Start Menu Enhancements**: Start menu application context menus (Open, Pin to Taskbar, Create Desktop Shortcut, Uninstall), customizable desktop arrangement with Recycle Bin and Files.
             - **Privacy by Default**: Kill switch tray icons for the network, microphone and camera (microphone and camera off by default), Landlock process sandboxing, seccomp network authorization prompts, and per-process RAM budgeting in Task Manager.

@@ -248,6 +248,24 @@ install -m 755 /in/heavy/leaflet $R/usr/local/bin/leaflet || fail "Leaflet's sta
 install -D -m 644 /in/leaflet/icons/hicolor/scalable/apps/leaflet.svg $R/usr/local/share/icons/hicolor/scalable/apps/leaflet.svg || fail "Leaflet's icon"
 install -m 644 /in/heavy/leaflet.desktop $R/usr/local/share/applications/leaflet.desktop || fail "Leaflet's menu entry"
 
+echo "== adding PawKey, the authenticator"
+# From github.com/anti-ghostsec/PawKey (tools/heavy/get-pawkey.sh: the very
+# release written in heavy/pawkey.release): one program on GTK 4 and
+# libsoup 3, both here for Wisp. Newer ones come with FerroOS's updates.
+mkdir -p $R/usr/local/lib/ferro-heavy/pawkey
+cp /in/pawkey/* $R/usr/local/lib/ferro-heavy/pawkey/ || fail "PawKey"
+chmod -R u=rwX,go=rX $R/usr/local/lib/ferro-heavy/pawkey
+chmod 755 $R/usr/local/lib/ferro-heavy/pawkey/pawkey
+cat >$R/usr/local/bin/pawkey <<'EOF'
+#!/bin/sh
+# PawKey, the authenticator.
+exec /usr/local/lib/ferro-heavy/pawkey/pawkey "$@"
+EOF
+chmod 755 $R/usr/local/bin/pawkey
+install -D -m 644 /in/pawkey/pawkey.svg $R/usr/local/share/icons/hicolor/scalable/apps/pawkey.svg || fail "PawKey's icon"
+install -m 644 /in/heavy/pawkey.desktop $R/usr/local/share/applications/pawkey.desktop || fail "PawKey's menu entry"
+chroot $R ldd /usr/local/lib/ferro-heavy/pawkey/pawkey | grep "not found" && fail "PawKey is missing a library"
+
 # Skeleton desktop shortcuts for Wisp and Command Prompt
 mkdir -p $R/etc/skel/Desktop
 cp $R/usr/local/share/applications/wisp.desktop $R/etc/skel/Desktop/Wisp.desktop
@@ -357,7 +375,7 @@ chroot $R systemctl enable ferro-tmp-clean.timer >/dev/null 2>&1 || fail "enable
 # The logon screen, on the first console instead of a text logon. (The
 # other consoles, Ctrl+Alt+F2 and on, still have the text one.)
 mkdir -p $R/usr/local/lib/ferro-heavy
-install -m 755 /in/heavy/logon /in/heavy/logon-session /in/heavy/desktop-session /in/heavy/check-password /in/heavy/unlock-disk /in/heavy/ferro-reserve $R/usr/local/lib/ferro-heavy/ || fail "logon scripts"
+install -m 755 /in/heavy/logon /in/heavy/logon-session /in/heavy/desktop-session /in/heavy/check-password /in/heavy/unlock-disk /in/heavy/ferro-reserve /in/heavy/ferro-compress $R/usr/local/lib/ferro-heavy/ || fail "logon scripts"
 # The desktop's own share of memory and processor (ferro-update keeps them up to date).
 install -m 644 /in/heavy/ferrodesktop.slice /in/heavy/ferro-logon-share.conf $R/usr/local/lib/ferro-heavy/ || fail "the desktop's share"
 install -m 644 /in/heavy/ferrodesktop.slice $R/etc/systemd/system/ferrodesktop.slice || fail "ferrodesktop.slice"

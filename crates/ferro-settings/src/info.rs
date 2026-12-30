@@ -151,6 +151,8 @@ fn rows(screen: (i32, i32)) -> Vec<Row> {
     let df = output("df", &["-k", "--output=size,avail", "/"]);
     let disk: Vec<u64> = df.lines().nth(1).unwrap_or("").split_whitespace().filter_map(|n| n.parse().ok()).collect();
     let swap = field(&mem, "SwapTotal").unwrap_or(0);
+    // Kept in memory (heavy/ferro-compress), not on a disk.
+    let compressed = read("/proc/swaps").contains("/dev/zram0");
 
     let mut rows = vec![
         row("FerroOS", version()),
@@ -165,7 +167,7 @@ fn rows(screen: (i32, i32)) -> Vec<Row> {
     rows.extend(graphics(&output("lspci", &["-mm"])).into_iter().map(|g| row("Graphics", g)));
     rows.push(row("Memory", format!("{}, {} in use", gb(total), gb(used))));
     rows.push(row(
-        "Swap",
+        if compressed { "Compressed" } else { "Swap" },
         if swap == 0 { "None".into() } else { format!("{}, {} in use", gb(swap), gb(swap - field(&mem, "SwapFree").unwrap_or(0).min(swap))) },
     ));
     if let [size, free] = disk[..] {

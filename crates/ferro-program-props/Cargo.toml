@@ -9,4 +9,5 @@ license.workspace = true
 ferro-gfx.workspace = true
 ferro-ui.workspace = true
 ferro-associations.workspace = true
+ferro-share.workspace = true
 x11rb = { version = "0.14", default-features = false }

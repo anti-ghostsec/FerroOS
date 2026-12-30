@@ -18,6 +18,7 @@
 
 use std::ffi::CString;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -107,11 +108,27 @@ pub fn clean_environment(env: &[String], graphics: bool) -> Vec<(String, String)
     let mut clean: Vec<(String, String)> = env
         .iter()
         .filter_map(|e| e.split_once('='))
-        .filter(|(n, _)| !n.is_empty() && !loads_code(n) && !(graphics && loads_drivers(n)) && *n != STARTED)
+        .filter(|(n, _)| {
+            !n.is_empty() && !loads_code(n) && !(graphics && loads_drivers(n)) && *n != STARTED && *n != ferro_ui::steady::PROGRAMS_SHARE
+        })
         .map(|(n, v)| (n.into(), v.into()))
         .collect();
     clean.push((STARTED.into(), "1".into()));
     clean
+}
+
+/// Which share of the computer's memory a program goes in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Share {
+    /// The asker's, with the person's programs.
+    #[default]
+    Person,
+    /// The desktop's own, where the gate is: what fills the person's share
+    /// doesn't hold it up.
+    Desktop,
+    /// The desktop's own, and what it starts itself goes in the person's
+    /// (the window manager, which starts everything).
+    DesktopStarter,
 }
 
 /// How the started program differs from the gate (root's): whose it is,
@@ -129,6 +146,7 @@ pub struct As {
     pub limits: Vec<(u32, libc::rlimit)>,
     /// Ahead of other programs, and kept in memory (steady.rs).
     pub ahead: bool,
+    pub share: Share,
 }
 
 impl As {
@@ -153,18 +171,32 @@ impl As {
                 limits.push((which, l));
             }
         }
-        As { uid, gid, groups, cgroup, limits, ahead: false }
+        As { uid, gid, groups, cgroup, limits, ahead: false, share: Share::Person }
     }
 }
 
 /// Starts `request`'s program as `who`; `graphics`: it draws with the
 /// graphics libraries (see `clean_environment`). Its output goes nowhere.
-pub fn start(request: &Request, who: As, graphics: bool) -> io::Result<Child> {
+pub fn start(request: &Request, mut who: As, graphics: bool) -> io::Result<Child> {
     let mut cmd = Command::new(&request.args[0]);
     cmd.args(&request.args[1..]).env_clear().envs(clean_environment(&request.env, graphics));
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let dir = CString::new(request.dir.as_str()).unwrap_or_default();
     let umask = request.umask;
+    // The person's share, opened as root: the kernel goes by who opened it,
+    // so the window manager can send what it starts there. (Not to be had, in
+    // a test: it's started there itself, as any program.)
+    let mut handed = None;
+    if who.share == Share::DesktopStarter {
+        handed = who.cgroup.as_ref().and_then(|p| std::fs::OpenOptions::new().write(true).open(p.to_str().ok()?).ok());
+        if let Some(f) = &handed {
+            cmd.env(ferro_ui::steady::PROGRAMS_SHARE, f.as_raw_fd().to_string());
+        }
+    }
+    if who.share == Share::Desktop || handed.is_some() {
+        who.cgroup = None;
+    }
+    let hand = handed.as_ref().map(|f| f.as_raw_fd());
     // (With the gate, it's on the gate's own cores.)
     let place = if who.cgroup.is_some() { ferro_ui::steady::place(who.ahead) } else { Default::default() };
     // SAFETY: between fork and exec only system calls, on what was made ready before.
@@ -179,6 +211,10 @@ pub fn start(request: &Request, who: As, graphics: bool) -> io::Result<Child> {
                 }
             }
             place.take();
+            if let Some(fd) = hand {
+                // Stays open in the program (in the gate it doesn't pass on).
+                libc::fcntl(fd, libc::F_SETFD, 0);
+            }
             for (which, l) in &who.limits {
                 libc::setrlimit(*which as _, l);
             }

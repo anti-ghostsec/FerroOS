@@ -2,17 +2,19 @@
 # ferro-reserve: a little memory the person's programs can't fill, run by
 # logon (as root) before each logon screen.
 #
-# There's no swap, so a program that takes all the memory leaves the kernel
-# nothing to work with, and everything stops, the mouse pointer included.
+# A program that takes all the memory leaves the kernel nothing to work with,
+# and everything stops, the mouse pointer included. (With swap on a disk, which
+# FerroOS doesn't set up but the person may have, everything waits for it.)
 # So the person's programs together (user.slice) may use what's free now
 # but for the reserve: a 16th of memory, from 192 to 768 MB. Past that they
 # are slowed down each time they ask for more, and nothing else is: there's
 # time to open the Task Manager (Ctrl+Shift+Esc) and end the one to blame.
 # If nobody does, and they get through half of the reserve too, the kernel
-# ends the largest, as it would have with all of the memory gone.
+# ends the largest, as it would have with all of the memory gone (once any
+# swap is full).
 #
-# The desktop's own (ferro-logon.service: the display server, the gate, the
-# Task Manager) is outside that, in ferrodesktop.slice, with its own memory.
+# The desktop's own (the display server, the gate, the window manager with the
+# taskbar, the Task Manager) is outside that, in ferrodesktop.slice, with its own memory.
 #
 #   ferro-reserve             sets it, until the computer is switched off
 #   ferro-reserve --running   the same with the desktop already running (an
@@ -35,6 +37,16 @@ case "$total$free$used" in '' | *[!0-9]*) exit 1 ;; esac
 used=$((used - ${cache:-0}))
 [ $used -gt 0 ] || used=0
 
+# What compressed memory (ferro-compress, or the person's own zram) may still
+# take isn't counted as the programs': it's set aside here, or it would come
+# out of the reserve. With no limit of its own: a third of what it holds.
+compressed=0
+blocks=${FERRO_BLOCKS:-/sys/block}
+for z in $(awk '$1 ~ /^\/dev\/zram[0-9]+$/ { print substr($1, 6) }' "${FERRO_SWAPS:-/proc/swaps}" 2>/dev/null); do
+    n=$(awk -v size="$(cat "$blocks/$z/disksize" 2>/dev/null)" '{ most = $4 > 0 ? $4 : size / 3; n = int((most - $3) / 1024); print (n > 0 ? n : 0) }' "$blocks/$z/mm_stat" 2>/dev/null)
+    compressed=$((compressed + ${n:-0}))
+done
+
 reserve=$((total / 16))
 [ $reserve -lt 196608 ] && reserve=196608
 [ $reserve -gt 786432 ] && reserve=786432
@@ -48,8 +60,8 @@ if [ $high -lt $((total / 2)) ]; then
     high=infinity
     max=infinity
 else
-    high=$((high * 1024))
-    max=$((max * 1024))
+    high=$(((high - compressed) * 1024))
+    max=$(((max - compressed) * 1024))
 fi
 
 if [ "${1:-}" = --print ]; then
@@ -62,7 +74,7 @@ if [ "${1:-}" = --running ]; then
     if [ "$(systemctl show -p Slice --value ferro-logon.service 2>/dev/null)" = system.slice ] ||
         grep -qs '^0::/system.slice/' "/proc/$(systemctl show -p MainPID --value ferro-logon.service)/cgroup"; then
         for unit in system.slice ferro-logon.service; do
-            systemctl set-property --runtime $unit MemoryMin=256M CPUWeight=1000
+            systemctl set-property --runtime $unit MemoryMin=384M CPUWeight=1000
         done
     fi
     # Limited already: left alone (the Task Manager may have shared it out).

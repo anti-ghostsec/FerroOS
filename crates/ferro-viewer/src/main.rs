@@ -2373,11 +2373,13 @@ impl App {
             return self.present(&s);
         }
 
-        let fixed = 130 + 72 + 90 + 130 + 4 * 6;
+        // ("Fit (1000%) raw" is wider than the usual.)
+        let zoom_w = (text_width(&zoom_str) + 10).max(90);
+        let fixed = 130 + 72 + zoom_w + 130 + 4 * 6;
         let pan1 = Rect::new(4, sb_y, (self.w - fixed).max(60), sb_h);
         let pan2 = Rect::new(pan1.right() + 4, sb_y, 130, sb_h);
         let pan3 = Rect::new(pan2.right() + 4, sb_y, 72, sb_h);
-        let pan4 = Rect::new(pan3.right() + 4, sb_y, 90, sb_h);
+        let pan4 = Rect::new(pan3.right() + 4, sb_y, zoom_w, sb_h);
         let pan5 = Rect::new(pan4.right() + 4, sb_y, 130, sb_h);
 
         for p in [pan1, pan2, pan3, pan4, pan5] {
