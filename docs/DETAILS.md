@@ -95,6 +95,8 @@ FerroOS Heavy delivers a responsive, nostalgic Windows 95 user interface designe
   - Right-click running task buttons: **Restore**, **Minimize**, **Maximize**, or **Close**.
 - **Window Geometry Persistence**: Windows remember their customized size and desktop position across sessions in `~/.config/ferro/windows.conf` (matching Windows 7 window memory).
 - **Exact Browser Context Menu & Popup Positioning (ICCCM 4.1.5)**: Continuous root coordinate synchronization during window moves and strict WM position authority during client `ConfigureRequest`s ensure context menus and dropdowns (e.g. in web browsers) spawn exactly at the mouse cursor, even when windows are moved far to the right screen edge.
+- **Notification pop-ups**: Right-clicking one opens a menu that closes it or turns off pop-ups from that program. Those still go in the list (`Windows+N`), where **Apps...** turns each program's back on.
+- **Window sizes**: Windows can be resized and open next time at the size and place they were left. Boxes that ask one question (a password, a new name) keep a fixed size.
 - **EWMH / NetWM Popup & Dropdown Menu Support**: Full conformance with `_NET_WM_WINDOW_TYPE_POPUP_MENU`, `_DROPDOWN_MENU`, `_TOOLTIP`, `_NOTIFICATION`, `_COMBO`, and `_DND`. Context menus and dropdowns map directly to their exact root screen coordinates without framing or clipping.
 - Double-clicking the titlebar toggles window maximize.
 - Instant, responsive caption buttons for Close (`X`), Maximize/Restore (`O`), and Minimize (`_`).
@@ -133,6 +135,7 @@ FerroOS Heavy delivers a responsive, nostalgic Windows 95 user interface designe
   - Full-screen **Preview** button and quick shortcut button to open the custom screensavers folder.
 - **Windows Tab**: The colour of the active window's title bar (*Default* navy, *Brown*, *Maroon*, *Forest*, *Teal*, *Plum*, *Slate*, *Charcoal*, *Olive*) and of window borders (*Default* grey, *Tan*, *Brown*, *Olive*, *Slate*, *Charcoal*), shown in the preview and on open windows as soon as they're applied.
 - **Graphics Tab**: On PCs with more than one graphics card, choose which one draws the desktop and which runs programs, and give single programs (Wine, Steam...) a card of their own (**Add...** / **Remove**). A card nothing is set to use is closed to programs (`ferro-gpu close`): Chromium and Electron apps (OpenCode, VS Code) open every card while starting, and one whose driver can't draw (nouveau on a GTX 16/RTX card without its firmware) left them with a white window. Naming the card for a program opens it again.
+- **Screen Tab**: The screen's size, and how large everything on it is (a smaller desktop shown over the whole screen), the desktop icons' size and the size of text in other programs; **Custom...** takes a size of your own. A new screen size asks *Keep this screen size?* and goes back by itself after 15 seconds without an answer. What's kept is in `~/.config/ferro/screen.conf`, set again at each logon. From a terminal: `ferro-appearance --set-screen-size 1280x720`, `--set-scale 125`, `--set-icon-size 48`, `--set-text-size 150`, `--status`.
 - Changes broadcast instantly to running apps via X11 root window atoms and persist across reboots in `~/.config/ferro/appearance.conf`.
 
 ### Retro Screensavers & Screen Lock (`ferro-screensaver` / `Win+L`)

@@ -12,6 +12,7 @@
 //!                            desktop on a hardened Debian base (see heavy/)
 //!     cargo xtask wg-test-server  a throwaway WireGuard server VM for testing
 //!     cargo xtask memory-test  the desktop with memory full, in a VM
+//!     cargo xtask screen-test  the screen's size, on a real display server, in a VM
 //!     cargo xtask limit-test   priority, limits and /tmp's cleaning, in a VM
 //!
 //! Files in build/import/ appear as drive D: inside FerroOS (QEMU only).
@@ -59,6 +60,7 @@ fn main() {
         Some("viewer-test") => builder::viewer_test(),
         Some("grub-test") => builder::grub_test(),
         Some("memory-test") => builder::memory_test(),
+        Some("screen-test") => builder::screen_test(),
         Some("limit-test") => builder::limit_test(),
         Some("keywipe-test") => builder::keywipe_test(),
         Some("usblock-test") => builder::usblock_test(),
@@ -76,7 +78,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <kernel-build|kernel|build|initramfs|run [extra qemu args]|tor-build|debian-build|iso|heavy-iso|wm-test|vpn-test|shared-test|switch-test|terminal-test|viewer-test|grub-test|memory-test|limit-test|keywipe-test|usblock-test|echo-test|wifi-test|wg-test-server>"
+                "usage: cargo xtask <kernel-build|kernel|build|initramfs|run [extra qemu args]|tor-build|debian-build|iso|heavy-iso|wm-test|vpn-test|shared-test|switch-test|terminal-test|viewer-test|grub-test|memory-test|limit-test|screen-test|keywipe-test|usblock-test|echo-test|wifi-test|wg-test-server>"
             );
             exit(2);
         }

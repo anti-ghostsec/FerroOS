@@ -147,7 +147,8 @@ fn vm_initrd(inst: &Installer, name: &str, script: &str, tmpfs: &str, extra: &[(
     parents(&mut cpio, "builder/modules/order");
     cpio.file("builder/run.sh", script.replace('\r', "").as_bytes(), 0o755);
     let mut order = String::new();
-    for m in inst.modules(&BUILDER_MODULES) {
+    let screen: &[&str] = if name == "screen-vm" { &["bochs"] } else { &[] };
+    for m in inst.modules(&[&BUILDER_MODULES, screen].concat()) {
         cpio.file(&format!("builder/modules/{}.ko", m.name), &m.data, 0o644);
         order.push_str(&format!("{}\n", m.name));
     }
@@ -826,20 +827,33 @@ pub fn grub_test() {
 /// `cargo xtask viewer-test`: the Image Viewer, in its sandbox, keeps the
 /// page a comic was left at. Prints PASS/FAIL lines.
 pub fn viewer_test() {
+    pictured_test("viewer", &["ferro-viewer"]);
+}
+
+/// `cargo xtask screen-test`: Display Properties' Screen tab on a screen that
+/// really changes its size (QEMU's graphics card). Prints PASS/FAIL lines.
+pub fn screen_test() {
+    pictured_test("screen", &["ferro-wm", "ferro-appearance"]);
+}
+
+/// Runs tools/heavy/NAME-test.sh in the installer's VM with our `programs`
+/// under /in, and puts its screenshots into build/NAME-test.
+fn pictured_test(name: &str, programs: &[&str]) {
     let cache = cache_dir().join("builder");
     fs::create_dir_all(&cache).expect("create builder cache");
-    let extra = vec![("in/ferro-viewer".to_owned(), fs::read(crate::build_static("ferro-viewer")).expect("read ferro-viewer"))];
+    let extra: Vec<(String, Vec<u8>)> =
+        programs.iter().map(|p| (format!("in/{p}"), fs::read(crate::build_static(p)).unwrap_or_else(|e| panic!("{p}: {e}")))).collect();
     let inst = debian::installer(&cache);
-    let script = fs::read_to_string(crate::root().join("tools/heavy/viewer-test.sh")).expect("read viewer-test.sh");
-    let initrd = vm_initrd(&inst, "viewer-vm", &script, "95%", &extra);
-    let out_img = cache.join("viewer-out.img");
+    let script = crate::root().join(format!("tools/heavy/{name}-test.sh"));
+    let script = fs::read_to_string(&script).unwrap_or_else(|e| panic!("{}: {e}", script.display()));
+    let initrd = vm_initrd(&inst, &format!("{name}-vm"), &script, "95%", &extra);
+    let out_img = cache.join(format!("{name}-out.img"));
     let f = fs::File::create(&out_img).expect("create result disk");
     f.set_len(16 << 20).expect("size result disk"); // sparse
     drop(f);
     run_builder(&inst, &initrd, &out_img, &[]);
     let _ = fs::remove_file(&initrd);
-    // Its screenshots, into build/viewer-test.
-    let dest = build_dir().join("viewer-test");
+    let dest = build_dir().join(format!("{name}-test"));
     let _ = fs::remove_dir_all(&dest);
     fs::create_dir_all(&dest).unwrap();
     if let Ok(f) = fs::File::open(&out_img) {

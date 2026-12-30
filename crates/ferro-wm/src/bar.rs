@@ -571,7 +571,7 @@ pub struct MenuLayout {
 }
 
 pub fn menu_layout(items: &[Item], with_band: bool, max_h: Option<i32>) -> MenuLayout {
-    let (band_w, menu_w) = if with_band { (MENU_BANNER_W, START_MENU_W) } else { (0, CONTEXT_MENU_W) };
+    let (band_w, menu_w) = if with_band { (MENU_BANNER_W, START_MENU_W) } else { (0, menu_width(items)) };
     let single_h = items.iter().map(|item| item_height(item, with_band)).sum::<i32>() + 6;
     if with_band || max_h.is_none() || single_h <= max_h.unwrap() {
         return MenuLayout { width: menu_w, height: single_h, cols: 1, items_per_col: items.len().max(1), col_width: menu_w - band_w };

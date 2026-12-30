@@ -219,6 +219,22 @@ local function render()
     box(LIGHT, 0, top + s, w, s)
     box(FACE, 0, top + 2 * s, w, bh - 2 * s)
 
+    -- What a small window has room for, the most useful first: Play, the
+    -- timeline, the speaker and Full screen always. The rest is still in the
+    -- menu and on the keys.
+    local tw = (duration >= 3600 and 120 or 90) * s
+    local need = 168 * s
+    local function fits(more)
+        if need + more > w then return false end
+        need = need + more
+        return true
+    end
+    local with_skip = fits(56 * s)
+    local with_time = fits(tw + 6 * s)
+    local with_stop = fits(26 * s)
+    local with_loop = fits(44 * s)
+    local with_ab = with_loop and fits(40 * s)
+
     -- At the left, the buttons.
     local row = top + 5 * s
     local bw, bhh, gap = 24 * s, 22 * s, 2 * s
@@ -228,32 +244,44 @@ local function render()
     button("play", x, row, bw, bhh, s, function(cx, cy, c)
         if paused or idle then icons.play(cx, cy, c, s) else icons.pause(cx, cy, c, s) end
     end, { tip = paused and "Play" or "Pause", disabled = idle })
-    x = x + bw + gap
-    button("stop", x, row, bw, bhh, s, function(cx, cy, c) icons.stop(cx, cy, c, s) end,
-        { tip = "Stop", disabled = no_file })
-    x = x + bw + 6 * s
-    button("prev", x, row, bw, bhh, s, function(cx, cy, c) icons.prev(cx, cy, c, s) end,
-        { tip = "Previous video" .. where, disabled = count < 2 })
-    x = x + bw + gap
-    button("next", x, row, bw, bhh, s, function(cx, cy, c) icons.next(cx, cy, c, s) end,
-        { tip = "Next video" .. where, disabled = count < 2 })
-    x = x + bw + 6 * s
+    x = x + bw
+    if with_stop then
+        x = x + gap
+        button("stop", x, row, bw, bhh, s, function(cx, cy, c) icons.stop(cx, cy, c, s) end,
+            { tip = "Stop", disabled = no_file })
+        x = x + bw
+    end
+    if with_skip then
+        x = x + 6 * s
+        button("prev", x, row, bw, bhh, s, function(cx, cy, c) icons.prev(cx, cy, c, s) end,
+            { tip = "Previous video" .. where, disabled = count < 2 })
+        x = x + bw + gap
+        button("next", x, row, bw, bhh, s, function(cx, cy, c) icons.next(cx, cy, c, s) end,
+            { tip = "Next video" .. where, disabled = count < 2 })
+        x = x + bw
+    end
     local lw = 38 * s
-    button("loop", x, row, lw, bhh, s, function(cx, cy, c) text(cx, cy, "Loop", fs, c, 5) end,
-        { on = looping, tip = looping and "Looping: click to play on to the next" or "Loop this video" })
-    x = x + lw + gap
-    button("ab", x, row, lw, bhh, s, function(cx, cy, c) text(cx, cy, "A-B", fs, c, 5) end,
-        { on = a ~= nil, disabled = no_file,
-          tip = (not a and "A-B loop: set A here") or (not b and "A-B loop: set B here (right-click: off)")
-              or "A-B loop: off (right-click too)" })
-    x = x + lw + 6 * s
+    if with_loop then
+        x = x + 6 * s
+        button("loop", x, row, lw, bhh, s, function(cx, cy, c) text(cx, cy, "Loop", fs, c, 5) end,
+            { on = looping, tip = looping and "Looping: click to play on to the next" or "Loop this video" })
+        x = x + lw
+    end
+    if with_ab then
+        x = x + gap
+        button("ab", x, row, lw, bhh, s, function(cx, cy, c) text(cx, cy, "A-B", fs, c, 5) end,
+            { on = a ~= nil, disabled = no_file,
+              tip = (not a and "A-B loop: set A here") or (not b and "A-B loop: set B here (right-click: off)")
+                  or "A-B loop: off (right-click too)" })
+        x = x + lw
+    end
+    x = x + 6 * s
 
     -- At the right: Full screen, the volume trackbar, the speaker, and the
     -- time in a sunken box.
     local rx = w - 6 * s - bw
     button("fullscreen", rx, row, bw, bhh, s, function(cx, cy, c) icons.window(cx, cy, c, s, fullscreen) end,
         { tip = fullscreen and "Leave full screen" or "Full screen", on = fullscreen })
-    local tw = (duration >= 3600 and 120 or 90) * s
     local vw = 60 * s
     local vx = rx - 8 * s - vw
     -- The volume trackbar only when there's room for it and a timeline.
@@ -274,9 +302,12 @@ local function render()
     end
     button("mute", rx, row, bw, bhh, s, function(cx, cy, c) icons.speaker(cx, cy, c, s, muted or volume == 0) end,
         { tip = muted and "Sound off: click for sound" or "Sound on: click to turn off", on = muted })
-    local tx = rx - 6 * s - tw
-    sunken(tx, row + s, tw, 20 * s, WHITE)
-    text(tx + math.floor(tw / 2), row + 11 * s, fmt_time(pos) .. " / " .. fmt_time(duration), fs, BLACK, 5)
+    local tx = rx
+    if with_time then
+        tx = rx - 6 * s - tw
+        sunken(tx, row + s, tw, 20 * s, WHITE)
+        text(tx + math.floor(tw / 2), row + 11 * s, fmt_time(pos) .. " / " .. fmt_time(duration), fs, BLACK, 5)
+    end
 
     -- In between, the timeline: a trackbar.
     local gx = x + 8 * s

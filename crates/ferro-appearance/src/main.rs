@@ -1,18 +1,20 @@
 //! ferro-appearance: FerroOS Heavy's Display Properties.
 //!
 //! Lets users customize the desktop background color, wallpaper image,
-//! screensaver (Stars, Matrix, Digital Rain, Blank, Custom scripts), logon screen wallpaper,
-//! and dark mode theme, and which graphics card draws what (ferro-gpu). Can be
-//! run as a native X11 dialog or via CLI flags.
+//! screensaver (Stars, Green Rain, Blank, Custom scripts), logon screen
+//! wallpaper and dark mode theme, which graphics card draws what (ferro-gpu),
+//! and how big the screen, the desktop's icons and other programs' text are.
+//! Can be run as a native X11 dialog or via CLI flags.
 
 mod view;
 
-use ferro_gfx::Surface;
-use ferro_ui::{FocusKey, Keymap, Res};
+use ferro_ui::screens::{self, Choice};
+use ferro_ui::{Fit, FocusKey, Keymap, Res};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use view::{GpuItem, GpuRule, Hit, ScreensaverItem, State, WallpaperItem, H, W};
+use std::time::{Duration, Instant};
+use view::{GpuItem, GpuRule, Hit, ScreensaverItem, State, WallpaperItem, H, OPENS_W, W};
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::*;
 use x11rb::protocol::Event;
@@ -212,6 +214,9 @@ fn save_gpu_config(state: &State) {
     }
 }
 
+/// Other programs' text, in percent, as the window manager takes it.
+const TEXT_RANGE: std::ops::RangeInclusive<i32> = 50..=400;
+
 fn load_config() -> State {
     let mut state = State { wallpapers: scan_wallpapers(), screensavers: scan_screensavers(), ..State::default() };
 
@@ -275,6 +280,16 @@ fn load_config() -> State {
                 }
                 "screensaver_lock" => {
                     state.screensaver_lock = val == "1" || val.eq_ignore_ascii_case("true");
+                }
+                "icon_size" => {
+                    if let Some(size) = val.parse().ok().filter(|v| view::ICON_SIZES.iter().any(|s| s.0 == *v)) {
+                        state.icon_size = size;
+                    }
+                }
+                "text_size" => {
+                    if let Some(percent) = val.parse().ok().filter(|v| TEXT_RANGE.contains(v)) {
+                        state.text_size = percent;
+                    }
                 }
                 _ => {}
             }
@@ -405,7 +420,9 @@ fn save_config(state: &State) -> std::io::Result<()> {
          screensaver_timeout = {}\n\
          screensaver_lock = {}\n\
          compositor = {}\n\
-         system_sounds = {}\n",
+         system_sounds = {}\n\
+         icon_size = {}\n\
+         text_size = {}\n",
         state.selected_color,
         if state.dark_mode { "dark" } else { "classic" },
         wp,
@@ -413,7 +430,9 @@ fn save_config(state: &State) -> std::io::Result<()> {
         state.screensaver_timeout,
         state.screensaver_lock,
         state.compositor,
-        state.sounds
+        state.sounds,
+        state.icon_size,
+        state.text_size
     );
     for (key, c) in [("title_color", state.title_color), ("border_color", state.border_color)] {
         if let Some(c) = c {
@@ -486,6 +505,7 @@ fn main() {
     if args.len() > 1 {
         let mut state = load_config();
         let mut changed = false;
+        let (mut size, mut scale, mut wrong) = (None, None, false);
         let mut i = 1;
         while i < args.len() {
             match args[i].as_str() {
@@ -497,6 +517,10 @@ fn main() {
                     println!("  --set-logon-wallpaper <p> Set logon screen wallpaper image");
                     println!("  --set-screensaver <mode>  Set screensaver ('stars', 'matrix', 'rain', 'maze', 'blank', 'none')");
                     println!("  --set-theme <name>        Set theme ('classic' or 'dark')");
+                    println!("  --set-screen-size <WxH>   Set the screen's size (e.g. 1600x900)");
+                    println!("  --set-scale <percent>     Set how big everything on the screen is (60 to 250)");
+                    println!("  --set-icon-size <n>       Set the desktop icons' size (16, 32, 48 or 64)");
+                    println!("  --set-text-size <percent> Set how big other programs' text is (50 to 400)");
                     println!("  --status                  Show current appearance settings");
                     return;
                 }
@@ -538,6 +562,30 @@ fn main() {
                     changed = true;
                     i += 1;
                 }
+                "--set-screen-size" if i + 1 < args.len() => {
+                    size = screens::parse_size(&args[i + 1]);
+                    wrong |= size.is_none();
+                    i += 1;
+                }
+                "--set-scale" if i + 1 < args.len() => {
+                    scale = args[i + 1].trim_end_matches('%').parse().ok().filter(|p| screens::PERCENTS.contains(p));
+                    wrong |= scale.is_none();
+                    i += 1;
+                }
+                "--set-icon-size" if i + 1 < args.len() => {
+                    match args[i + 1].parse().ok().filter(|v| view::ICON_SIZES.iter().any(|s| s.0 == *v)) {
+                        Some(v) => (state.icon_size, changed) = (v, true),
+                        None => wrong = true,
+                    }
+                    i += 1;
+                }
+                "--set-text-size" if i + 1 < args.len() => {
+                    match args[i + 1].trim_end_matches('%').parse().ok().filter(|v| TEXT_RANGE.contains(v)) {
+                        Some(v) => (state.text_size, changed) = (v, true),
+                        None => wrong = true,
+                    }
+                    i += 1;
+                }
                 "--status" => {
                     let wp = state.wallpapers.get(state.selected_wallpaper).map_or("(None)", |w| &w.name);
                     let ss = state.screensavers.get(state.selected_screensaver).map_or("(None)", |s| &s.name);
@@ -545,6 +593,11 @@ fn main() {
                     println!("Wallpaper: {}", wp);
                     println!("Screensaver: {} (timeout: {} min)", ss, state.screensaver_timeout);
                     println!("Theme: {}", if state.dark_mode { "dark" } else { "classic" });
+                    if let Some(s) = x11rb::connect(None).ok().and_then(|(c, n)| screens::showing(&c, c.setup().roots[n].root).ok().flatten()) {
+                        println!("Screen: {} x {} at {}%", s.now.size.0, s.now.size.1, s.now.percent);
+                    }
+                    println!("Desktop icons: {}", state.icon_size);
+                    println!("Other programs' text: {}%", state.text_size);
                     if state.gpus.len() > 1 {
                         println!("Desktop card: {}", state.gpu_desktop.map_or_else(|| "automatic (gpu0)".to_string(), |i| format!("gpu{i}")));
                         println!("Programs' card: gpu{}", state.gpu_apps);
@@ -557,6 +610,14 @@ fn main() {
                 _ => {}
             }
             i += 1;
+        }
+        if wrong {
+            eprintln!("ferro-appearance: not a size it can be; see --help");
+            std::process::exit(2);
+        }
+        if (size.is_some() || scale.is_some()) && !matches!(set_screen(size, scale), Ok(true)) {
+            eprintln!("ferro-appearance: the screen can't be set to that");
+            std::process::exit(1);
         }
         if changed {
             let _ = save_config(&state);
@@ -611,6 +672,80 @@ fn ask_program() -> Option<String> {
     }
 }
 
+/// Sets the screen and keeps it so, from the command line. Whether it could.
+fn set_screen(size: Option<(i32, i32)>, scale: Option<i32>) -> Res<bool> {
+    let (conn, n) = x11rb::connect(None)?;
+    let root = conn.setup().roots[n].root;
+    let Some(s) = screens::showing(&conn, root)? else { return Ok(false) };
+    let size = size.unwrap_or(s.now.size);
+    if size.0 > s.most.0 || size.1 > s.most.1 {
+        return Ok(false);
+    }
+    let plain = Choice { size, percent: 100 };
+    let choice = match scale {
+        Some(p) => plain.at(p, s.most),
+        None => plain.at(s.now.percent, s.most).or(Some(plain)),
+    };
+    let Some(choice) = choice else { return Ok(false) };
+    if !screens::set(&conn, root, choice)? {
+        return Ok(false);
+    }
+    screens::keep(&s.name, choice)?;
+    Ok(true)
+}
+
+/// Asks for a screen size of one's own.
+fn ask_size(state: &State) -> Option<Choice> {
+    let out = Command::new("zenity")
+        .args(["--entry", "--title=Screen Size", "--text=How wide and how high, in dots (like 1600 x 900):"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let choice = screens::parse_size(&String::from_utf8_lossy(&out.stdout)).and_then(|size| state.sized(size));
+    if choice.is_none() {
+        let (w, h) = screens::SMALLEST;
+        let _ = Command::new("zenity")
+            .args(["--error", "--title=Screen Size"])
+            .arg(format!("--text=The screen can't be that size. Type two numbers, at least {w} x {h}, like 1600 x 900."))
+            .status();
+    }
+    choice
+}
+
+/// Saves everything and sets it. A new screen size waits for an answer
+/// (`State::asking`), so one that can't be seen goes back by itself.
+fn apply(conn: &RustConnection, root: Window, state: &mut State) {
+    let _ = save_config(state);
+    let _ = notify_wm(conn, root, state);
+    state.gpu_desktop_saved = state.gpu_desktop;
+    state.applied = true;
+    if let Some((s, choice)) = state.screen.as_mut().filter(|(s, c)| *c != s.now) {
+        if matches!(screens::set(conn, root, *choice), Ok(true)) {
+            state.asking = Some(Instant::now() + view::ASK_FOR);
+        } else {
+            *choice = s.now;
+            state.screen_trouble = Some("The screen didn't take that size.");
+        }
+    }
+}
+
+/// The new screen size is kept, or the one before it put back.
+fn answer(conn: &RustConnection, root: Window, state: &mut State, kept: bool) {
+    state.asking = None;
+    let Some((s, choice)) = state.screen.as_mut() else { return };
+    if kept {
+        s.now = *choice;
+        if screens::keep(&s.name, *choice).is_err() {
+            state.screen_trouble = Some("It couldn't be saved for the next logon.");
+        }
+    } else {
+        *choice = s.now;
+        if !matches!(screens::set(conn, root, s.now), Ok(true)) {
+            state.screen_trouble = Some("The screen didn't go back.");
+        }
+    }
+}
+
 fn run_gui() -> Res<()> {
     let (conn, screen_num) = x11rb::connect(None)?;
     let screen = conn.setup().roots[screen_num].clone();
@@ -618,7 +753,7 @@ fn run_gui() -> Res<()> {
     let (sw, sh) = (i32::from(screen.width_in_pixels), i32::from(screen.height_in_pixels));
 
     let win = conn.generate_id()?;
-    let x = ((sw - W) / 2).max(0) as i16;
+    let x = ((sw - OPENS_W) / 2).max(0) as i16;
     let y = ((sh - H) / 2).max(0) as i16;
 
     let mask = EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::KEY_PRESS;
@@ -628,7 +763,7 @@ fn run_gui() -> Res<()> {
         root,
         x,
         y,
-        W as u16,
+        OPENS_W as u16,
         H as u16,
         0,
         WindowClass::INPUT_OUTPUT,
@@ -645,6 +780,8 @@ fn run_gui() -> Res<()> {
     conn.change_property8(PropMode::REPLACE, win, net_wm_name, utf8_string, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wm_protocols, AtomEnum::ATOM, &[wm_delete])?;
 
+    let fit = Fit::new(&conn, win, "ferro-appearance", (W, H))?;
+    fit.opens_at(&conn, OPENS_W, H)?;
     conn.map_window(win)?;
 
     let gc = conn.generate_id()?;
@@ -652,21 +789,68 @@ fn run_gui() -> Res<()> {
 
     let keymap = Keymap::load(&conn)?;
     let mut state = load_config();
+    state.screen = screens::showing(&conn, root).ok().flatten().map(|s| {
+        let now = s.now;
+        (s, now)
+    });
 
     let paint = |state: &State| -> Res<()> {
-        let mut s = Surface::new(W as usize, H as usize);
-        view::draw(&mut s, W, H, state);
-        ferro_ui::show(&conn, win, gc, screen.root_depth, &s, W, H)
+        let (xs, ys) = view::room(state.tab);
+        let mut s = fit.surface(xs, ys);
+        view::draw(&mut s, state);
+        fit.show(&conn, gc, screen.root_depth, &s)
     };
 
     paint(&state)?;
 
     // A key press handed on as a click on the focused control.
     let mut pending: Option<Event> = None;
+    // OK was pressed: close once the new screen size is kept.
+    let mut closing = false;
     loop {
-        let event = match pending.take() {
-            Some(e) => e,
-            None => conn.wait_for_event()?,
+        if let Some(until) = state.asking {
+            // The question has the window to itself, until it's answered or
+            // the time's up.
+            let kept = if Instant::now() >= until {
+                Some(false)
+            } else {
+                match conn.poll_for_event()?.map(|e| fit.event(e)) {
+                    Some(Event::ClientMessage(_)) => {
+                        answer(&conn, root, &mut state, false);
+                        break;
+                    }
+                    Some(Event::Expose(_)) => {
+                        paint(&state)?;
+                        None
+                    }
+                    // The press that asked may still be held down: not an answer.
+                    Some(e) if until.saturating_duration_since(Instant::now()) + Duration::from_secs(1) > view::ASK_FOR => {
+                        drop(e);
+                        None
+                    }
+                    Some(Event::ButtonPress(e)) if e.detail == 1 => view::answered(fit.pointer(), fit.size()),
+                    Some(Event::KeyPress(e)) => ferro_ui::dialog_answer(keymap.typed(&e)),
+                    Some(_) => None,
+                    None => {
+                        std::thread::sleep(Duration::from_millis(100));
+                        paint(&state)?;
+                        None
+                    }
+                }
+            };
+            if let Some(kept) = kept {
+                answer(&conn, root, &mut state, kept);
+                if closing && kept {
+                    break;
+                }
+                closing = false;
+                paint(&state)?;
+            }
+            continue;
+        }
+        let (event, by_key) = match pending.take() {
+            Some(e) => (e, true),
+            None => (fit.event(conn.wait_for_event()?), false),
         };
         match event {
             Event::Expose(e) if e.count == 0 => {
@@ -674,7 +858,12 @@ fn run_gui() -> Res<()> {
             }
             Event::ButtonPress(e) if e.detail == 1 => {
                 let (px, py) = (i32::from(e.event_x), i32::from(e.event_y));
-                let hit = view::hit(px, py, &state);
+                let row = if by_key {
+                    (0..state.gpu_rules.len()).find(|&i| view::rule_rect(i).contains(px, py))
+                } else {
+                    fit.row(view::GPU_RULE_LIST, view::GPU_RULE_ROW_H)
+                };
+                let hit = view::hit(px, py, row, &state);
                 match hit {
                     Hit::Tab(t) => {
                         state.tab = t;
@@ -863,22 +1052,36 @@ fn run_gui() -> Res<()> {
                             paint(&state)?;
                         }
                     }
+                    Hit::Screen(row, by) => {
+                        state.step_screen(row, by);
+                        paint(&state)?;
+                    }
+                    Hit::CustomSize if state.screen.is_some() => {
+                        if let Some(choice) = ask_size(&state) {
+                            if let Some(s) = &mut state.screen {
+                                s.1 = choice;
+                            }
+                            (state.applied, state.screen_trouble) = (false, None);
+                        }
+                        paint(&state)?;
+                    }
                     Hit::Apply => {
-                        let _ = save_config(&state);
-                        state.gpu_desktop_saved = state.gpu_desktop;
-                        let _ = notify_wm(&conn, root, &state);
-                        state.applied = true;
+                        apply(&conn, root, &mut state);
                         paint(&state)?;
                     }
                     Hit::Ok => {
-                        let _ = save_config(&state);
-                        let _ = notify_wm(&conn, root, &state);
-                        break;
+                        apply(&conn, root, &mut state);
+                        if state.asking.is_none() && state.screen_trouble.is_none() {
+                            break;
+                        }
+                        closing = state.asking.is_some();
+                        state.tab = view::SCREEN_TAB;
+                        paint(&state)?;
                     }
                     Hit::Cancel => {
                         break;
                     }
-                    Hit::Nothing => {}
+                    Hit::CustomSize | Hit::Nothing => {}
                 }
             }
             // Tab moves between the controls and Space or Enter presses
@@ -890,9 +1093,7 @@ fn run_gui() -> Res<()> {
                 }
                 (_, FocusKey::Click(x, y)) => pending = Some(ferro_ui::click_event(win, x, y)),
                 (key, _) if ferro_ui::dialog_answer(key) == Some(true) => {
-                    let _ = save_config(&state);
-                    let _ = notify_wm(&conn, root, &state);
-                    break;
+                    pending = Some(ferro_ui::click_event(win, view::OK_BTN.x + 5, view::OK_BTN.y + 5));
                 }
                 (key, _) if ferro_ui::dialog_answer(key) == Some(false) => break,
                 _ => {}

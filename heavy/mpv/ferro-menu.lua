@@ -323,11 +323,12 @@ mp.add_key_binding(nil, "menu", function()
     end
     local has_path = mp.get_property("path") ~= nil
     local paused = mp.get_property_native("pause")
-    -- { label, what it does, available?, no arrow? }; what isn't available
+    -- { label, what it does, available?, no arrow?, ticked? }; what isn't available
     -- now is greyed out, the Windows 95 way, so the menu keeps its shape.
     local menu = {
         { paused and "Play" or "Pause", "cycle pause", true },
         { "Full screen", "cycle fullscreen", true },
+        { "Loop this video", "cycle-values loop-file inf no", true, false, mp.get_property("loop-file") ~= "no" },
         { ab_label(), "ab-loop", has_path },
         { "-" },
         { "Subtitles", function() return tracks("sub", "Subtitles", "sid") end, subs > 0 },
@@ -345,7 +346,7 @@ mp.add_key_binding(nil, "menu", function()
     }
     local items = {}
     for _, entry in ipairs(menu) do
-        items[#items + 1] = { entry[1], entry[2], false, entry[1] ~= "-" and not entry[3], entry[4] }
+        items[#items + 1] = { entry[1], entry[2], entry[5], entry[1] ~= "-" and not entry[3], entry[4] }
     end
     show("Menu", items)
 end)

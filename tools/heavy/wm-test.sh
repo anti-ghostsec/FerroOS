@@ -1499,8 +1499,6 @@ xvfb8=$!
 sleep 2
 cat >/tmp/s8/go.sh <<'XEOF'
 #!/bin/sh
-export HOME=/tmp/s8/home XDG_RUNTIME_DIR=/tmp/s8/run DISPLAY=:8 FERRO_POWER_SUPPLY=/tmp/s8/power PATH=/usr/local/bin:/usr/bin:/bin
-export XDG_DATA_DIRS=/usr/local/share:/usr/share
 say() { echo "$2" >"/tmp/s8/$1"; }
 shot8() { xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng >"/tmp/s8/$1.png"; }
 # The window of that title, once it's there.
@@ -1542,12 +1540,20 @@ notify-send -t 0 -a "$name" "$name" back
 sleep 1
 say on "$(dunstctl count displayed) $([ -e "$off" ] && echo there || echo gone)"
 dunstctl close-all
-# A window keeps the size it was given.
+# A window keeps the size it's dragged to: by its left edge, 200 wider.
 for round in 1 2; do
     ferro-notifications >/dev/null 2>&1 &
     w=$(win '^Notifications$')
     sleep 1
-    [ $round = 1 ] && { xdotool windowsize "$w" 700 520; sleep 1; shot8 43-notifications-wide; }
+    if [ $round = 1 ]; then
+        say size0 "$(size "$w")"
+        eval "$(xdotool getwindowgeometry --shell "$w")"
+        xdotool mousemove $((X - 3)) $((Y + 200)) mousedown 1
+        for d in 50 100 150 200; do xdotool mousemove $((X - 3 - d)) $((Y + 200)); sleep 0.1; done
+        xdotool mouseup 1
+        sleep 1
+        shot8 43-notifications-wide
+    fi
     say "size$round" "$(size "$w")"
     xdotool key --window "$w" Escape
     xdotool windowactivate --sync "$w" key Escape
@@ -1560,7 +1566,10 @@ sleep 1
 shot8 44-show-items
 XEOF
 chmod 755 /tmp/s8/go.sh
-su gatetest -s /bin/sh -c 'timeout 150 dbus-run-session -- /tmp/s8/go.sh' >/out/session8.log 2>&1
+# The bus has the screen and the rest from the start, as at a logon: what it
+# starts itself (dunst, File Explorer) gets them from it.
+su gatetest -s /bin/sh -c 'export HOME=/tmp/s8/home XDG_RUNTIME_DIR=/tmp/s8/run DISPLAY=:8 FERRO_POWER_SUPPLY=/tmp/s8/power PATH=/usr/local/bin:/usr/bin:/bin XDG_DATA_DIRS=/usr/local/share:/usr/share
+timeout 150 dbus-run-session -- /tmp/s8/go.sh' >/out/session8.log 2>&1
 kill $xvfb8 2>/dev/null
 cat /tmp/s8/wm.log >>/out/session8.log 2>/dev/null
 cp /tmp/s8/*.png /out/ 2>/dev/null
@@ -1569,7 +1578,7 @@ pcheck "right-clicking a pop-up leaves it there" "$(s8 popup_kept)" kept
 pcheck "its menu turns that program's pop-ups off, and takes them down" "$(s8 off) $(s8 left)" "1 1"
 pcheck "a new one from it doesn't pop up" "$(s8 after)" 1
 pcheck "turned on again it does, and nothing's left behind" "$(s8 on)" "2 gone"
-pcheck "a window given another size has it, and has it next time" "$(s8 size1) $(s8 size2)" "700x520 700x520"
+pcheck "a window given another size has it, and has it next time" "$(s8 size0) $(s8 size1) $(s8 size2)" "440x480 640x480 640x480"
 pcheck "a program showing a file opens File Explorer" "$(s8 folder)" up
 rm -rf /tmp/s8
 

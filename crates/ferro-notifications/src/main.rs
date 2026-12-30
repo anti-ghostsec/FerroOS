@@ -111,7 +111,9 @@ fn draw_apps(s: &mut Surface, apps: &[(String, bool)], scroll: usize) {
     let room = ((s.place(LIST).w - 20) / GLYPH_W) as usize;
     let said = if apps.is_empty() { "No program has shown a notification yet." } else { "Checked programs pop up in the corner." };
     s.text(LIST.x + 10, LIST.y + 10, &ellipsize(said, room), color::BLACK);
-    s.text(LIST.x + 10, LIST.y + 23, &ellipsize("The others' only go in the list.", room), color::SHADOW);
+    if !apps.is_empty() {
+        s.text(LIST.x + 10, LIST.y + 23, &ellipsize("The others' only go in the list.", room), color::SHADOW);
+    }
     s.rows(APPS, APP_H, |s, rows| {
         for (k, (app, on)) in apps.iter().skip(scroll).take(rows).enumerate() {
             let line = format!("{} {app}", if *on { "[v]" } else { "[ ]" });
