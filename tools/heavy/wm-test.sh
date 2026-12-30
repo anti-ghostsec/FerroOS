@@ -313,6 +313,78 @@ sleep 1
 check "not sticky: on the desktop shown only" "$(desk_of 'Desk One')" 0
 cat /out/workspaces.txt
 
+echo "== a dialog never gets stuck behind its window"
+# Two terminals made dialogs, as a program marks its own: one of the window,
+# one of that dialog (a folder picker opened from a Settings window).
+dcheck() {
+    if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2', wanted '$3'"; fi >> /out/dialogs.txt
+}
+: > /out/dialogs.txt
+wid() { xdotool search --name "^$1\$" 2>/dev/null | tail -1; }
+hex() { printf '0x%x' "$1"; }
+# The one having the keyboard, by its title.
+front() { xdotool getwindowname "$(xprop -root _NET_ACTIVE_WINDOW | awk '{ print $NF }')" 2>/dev/null; }
+# Our three windows from the front one back, in the screen's own order.
+stacked() {
+    xwininfo -root -tree | awk '/"Dlg (Main|Ask|Pick)"/ { print $3 }' | tr -d '":' | tr '\n' ' '
+}
+modal() { xprop -id "$1" -f _NET_WM_STATE 32a -set _NET_WM_STATE _NET_WM_STATE_MODAL; }
+belongs() { xprop -id "$1" -f WM_TRANSIENT_FOR 32x -set WM_TRANSIENT_FOR "$(hex "$2")"; }
+is_modal() { xprop -id "$1" _NET_WM_STATE | grep -c _NET_WM_STATE_MODAL; }
+xterm -geometry 80x24+60+60 -T "Dlg Main" -e sh -c 'sleep 900' &
+sleep 2
+xterm -geometry 40x8+500+400 -T "Dlg Ask" -e sh -c 'sleep 900' &
+sleep 2
+xterm -geometry 30x6+560+460 -T "Dlg Pick" -e sh -c 'sleep 900' &
+sleep 2
+M=$(wid "Dlg Main") A=$(wid "Dlg Ask") P=$(wid "Dlg Pick")
+modal "$A"; modal "$P"
+# Said only after they're shown, as some programs do.
+belongs "$A" "$M"; belongs "$P" "$A"
+sleep 1
+xdotool windowactivate "$M"
+sleep 1
+dcheck "the window comes up with its dialog, and that one's own, over it" "$(stacked)" "Pick Ask Main "
+dcheck "the one to answer has the keyboard" "$(front)" "Dlg Pick"
+shot 26-dialogs-in-front
+wmctrl -i -r "$(hex "$M")" -b add,fullscreen
+sleep 1
+dcheck "full screen doesn't cover them" "$(stacked)" "Pick Ask Main "
+wmctrl -i -r "$(hex "$M")" -b remove,fullscreen
+sleep 1
+xdotool key super+d
+sleep 1
+dcheck "Windows+D puts them all away" "$(shown 'Dlg Main') $(shown 'Dlg Ask') $(shown 'Dlg Pick')" "no no no"
+xdotool windowactivate "$M"
+sleep 1
+dcheck "the window back brings them back" "$(shown 'Dlg Main') $(shown 'Dlg Ask') $(shown 'Dlg Pick')" "yes yes yes"
+dcheck "in front of it" "$(stacked)" "Pick Ask Main "
+xdotool key super+Down
+sleep 1
+dcheck "minimizing the dialog takes its window along" "$(shown 'Dlg Main') $(shown 'Dlg Ask') $(shown 'Dlg Pick')" "no no no"
+xdotool windowactivate "$M"
+sleep 1
+dcheck "and it comes back with it, with the keyboard" "$(shown 'Dlg Pick') $(front)" "yes Dlg Pick"
+wmctrl -i -r "$(hex "$M")" -t 1
+sleep 1
+dcheck "to another desktop: they go along" "$(desk_of 'Dlg Main') $(desk_of 'Dlg Ask') $(desk_of 'Dlg Pick')" "1 1 1"
+dcheck "and still say they're to be answered first" "$(is_modal "$A") $(is_modal "$P")" "1 1"
+wmctrl -s 1
+sleep 1
+xdotool windowactivate "$M"
+sleep 1
+dcheck "in front there as well" "$(stacked) $(front)" "Pick Ask Main  Dlg Pick"
+xdotool windowkill "$P"
+sleep 1
+dcheck "closed: the one before it has the keyboard" "$(front)" "Dlg Ask"
+xdotool windowkill "$A"
+sleep 1
+dcheck "and then the window itself" "$(front)" "Dlg Main"
+xdotool windowkill "$M"
+wmctrl -s 0
+sleep 1
+cat /out/dialogs.txt
+
 echo "== the gate (ferro-xgate): a program asks before it sees the screen"
 # The display itself is :5, its cookie root's; the gate is :7, for the
 # test user's programs. This script (root) answers the question on :5.
@@ -1379,4 +1451,4 @@ rm -rf $K /tmp/kr.* /etc/X11/xinit/xinitrc
 
 tar -cf /dev/vda -C /out . || fail "write result"
 sync
-echo "FERRO-BUILD-OK $(ls /out/*.png | wc -l) screenshots, $(grep -c '^FAIL' /out/workspaces.txt) desktop checks failed, $(grep -c '^FAIL' /out/xgate.txt) gate checks failed, $(grep -c '^FAIL' /out/root.txt) root script checks failed, $(grep -c '^FAIL' /out/programs.txt) program window checks failed"
+echo "FERRO-BUILD-OK $(ls /out/*.png | wc -l) screenshots, $(grep -c '^FAIL' /out/workspaces.txt) desktop checks failed, $(grep -c '^FAIL' /out/dialogs.txt) dialog checks failed, $(grep -c '^FAIL' /out/xgate.txt) gate checks failed, $(grep -c '^FAIL' /out/root.txt) root script checks failed, $(grep -c '^FAIL' /out/programs.txt) program window checks failed"

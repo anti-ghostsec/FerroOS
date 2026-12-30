@@ -171,6 +171,8 @@ struct Managed {
     maximized: bool,
     fullscreen: bool,
     minimized: bool,
+    /// Put away because the window it belongs to was: back with it.
+    with_parent: bool,
     is_dialog: bool,
     /// The program window a dialog belongs to (its WM_TRANSIENT_FOR).
     parent: Option<Window>,
@@ -184,6 +186,27 @@ struct Managed {
     cursor: usize,
     /// The desktop it's on (`workspaces::ALL`: every one).
     desktop: u32,
+}
+
+/// Every window under `top` among `links` (a frame, its program's window, and
+/// the program's window it belongs to), each after the one it belongs to.
+/// Windows that say they belong to each other are gone through once.
+fn family(links: &[(Window, Window, Option<Window>)], top: Window) -> Vec<Window> {
+    let mut found = Vec::new();
+    let mut waiting = vec![top];
+    while let Some(at) = waiting.pop() {
+        if at != top {
+            found.push(at);
+        }
+        let Some(client) = links.iter().find(|l| l.0 == at).map(|l| l.1) else { continue };
+        // Taken from the end: the last (frontmost) goes on first, to come out last.
+        for l in links.iter().rev().filter(|l| l.2 == Some(client)) {
+            if l.0 != top && !found.contains(&l.0) && !waiting.contains(&l.0) {
+                waiting.push(l.0);
+            }
+        }
+    }
+    found
 }
 
 /// What the mouse is in the middle of doing.
@@ -2744,8 +2767,10 @@ impl Wm {
                     self.spawn_menu(menu_x, None, choices, false, 180, None)?;
                 } else if detail == 1 {
                     let Some(m) = self.windows.get(&f) else { return Ok(()) };
-                    let was_active = self.active == Some(f);
-                    if m.minimized {
+                    // (Or a dialog of it has the keyboard, for it.)
+                    let minimized = m.minimized;
+                    let was_active = self.active.is_some_and(|a| a == f || self.dialogs_of(f).contains(&a));
+                    if minimized {
                         self.restore(f)?;
                     } else if !was_active {
                         self.activate(f)?;
@@ -2846,6 +2871,10 @@ impl Wm {
         }
         if m.desktop == workspaces::ALL {
             state.push(self.atoms.net_wm_state_sticky);
+        }
+        // The program's own word that this one is to be answered first.
+        if self.is_modal(m.client) {
+            state.push(self.atoms.net_wm_state_modal);
         }
         self.conn.change_property32(PropMode::REPLACE, m.client, self.atoms.net_wm_state, AtomEnum::ATOM, &state)?;
         Ok(())
@@ -2967,6 +2996,12 @@ impl Wm {
         self.conn.change_property32(PropMode::REPLACE, client, self.atoms.net_wm_desktop, AtomEnum::CARDINAL, &[desk])?;
         self.publish_state(frame_win)?;
         self.bar_stale = true;
+        // Its dialogs go where it goes.
+        for d in self.dialogs_of(frame_win) {
+            if self.windows.get(&d).is_some_and(|m| m.desktop != desk) {
+                self.move_to_desktop(d, desk, false)?;
+            }
+        }
         if follow && desk != workspaces::ALL {
             self.switch_desktop(desk)?;
             return self.restore(frame_win);
@@ -3021,6 +3056,34 @@ impl Wm {
         String::new()
     }
 
+    /// The window a dialog says it belongs to.
+    fn transient_for(&self, client: Window) -> Option<Window> {
+        let r = self.conn.get_property(false, client, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::ANY, 0, 1).ok()?.reply().ok()?;
+        let parent = r.value32().and_then(|mut v| v.next());
+        parent.filter(|&p| p != NONE && p != client)
+    }
+
+    /// Whether its program takes nothing else until this one is answered.
+    fn is_modal(&self, client: Window) -> bool {
+        self.atom_list(client, self.atoms.net_wm_state).contains(&self.atoms.net_wm_state_modal)
+    }
+
+    /// Every dialog of a window, and theirs (Settings, and the folder picker
+    /// it opened), each after the one it belongs to.
+    fn dialogs_of(&self, frame_win: Window) -> Vec<Window> {
+        let links: Vec<_> = self.order.iter().filter_map(|f| self.windows.get(f)).map(|m| (m.frame, m.client, m.parent)).collect();
+        family(&links, frame_win)
+    }
+
+    /// Whether nothing of ours is over a window (but the taskbar, which has
+    /// to be, unless the window has the whole screen).
+    fn in_front(&self, frame_win: Window, fullscreen: bool) -> bool {
+        let Some(tree) = self.conn.query_tree(self.root).ok().and_then(|c| c.reply().ok()) else { return false };
+        let at = |w: Window| tree.children.iter().position(|&c| c == w);
+        let (Some(me), Some(bar)) = (at(frame_win), at(self.bar)) else { return false };
+        (fullscreen || bar > me) && !tree.children[me + 1..].iter().any(|w| self.windows.contains_key(w))
+    }
+
     fn atom_list(&self, win: Window, prop: Atom) -> Vec<Atom> {
         self.conn
             .get_property(false, win, prop, AtomEnum::ATOM, 0, 32)
@@ -3059,12 +3122,7 @@ impl Wm {
             return Ok(());
         }
 
-        let transient_for = self
-            .conn
-            .get_property(false, client, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, 0, 1)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .and_then(|r| r.value32().and_then(|mut v| v.next()));
+        let transient_for = self.transient_for(client);
         // Its desktop: a dialog its window's; a window there before us (the
         // desktop reloading) the one it says; one that asks to be on all of
         // them (the gate's Screen access question) on all; any other the one shown.
@@ -3199,6 +3257,7 @@ impl Wm {
             maximized: false,
             fullscreen: false,
             minimized: false,
+            with_parent: false,
             is_dialog,
             parent: transient_for,
             fixed,
@@ -3270,6 +3329,35 @@ impl Wm {
         }
     }
 
+    /// Puts a window's dialogs (see `dialogs_of`) over it, in order. One put
+    /// away with it, or that its program waits on, is shown again: left away,
+    /// the program would take no clicks with nothing there to say why. The
+    /// last of those it waits on, to have the keyboard.
+    fn raise_dialogs(&mut self, dialogs: &[Window]) -> Res<Option<(Window, Window)>> {
+        let mut waits_on = None;
+        for &d in dialogs {
+            let Some(m) = self.windows.get(&d) else { continue };
+            if !self.here(m.desktop) {
+                continue;
+            }
+            let (client, minimized, with_parent) = (m.client, m.minimized, m.with_parent);
+            let modal = self.is_modal(client);
+            if minimized {
+                if !modal && !with_parent {
+                    continue;
+                }
+                self.show_again(d)?;
+            }
+            self.order.retain(|f| *f != d);
+            self.order.push(d);
+            self.conn.configure_window(d, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+            if modal {
+                waits_on = Some((d, client));
+            }
+        }
+        Ok(waits_on)
+    }
+
     /// Brings a window to the front and gives it the keyboard.
     fn activate(&mut self, frame_win: Window) -> Res<()> {
         let Some(m) = self.windows.get_mut(&frame_win) else { return Ok(()) };
@@ -3277,24 +3365,22 @@ impl Wm {
         let (client, fullscreen) = (m.client, m.fullscreen);
         self.order.retain(|f| *f != frame_win);
         self.order.push(frame_win);
-        self.conn.configure_window(frame_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+        let dialogs = self.dialogs_of(frame_win);
+        // Already in front: left as it is. Raised again, it would cover the
+        // menu or pop-up its program has open over it, which then holds the
+        // mouse from behind where it can't be seen.
+        if !dialogs.is_empty() || !self.in_front(frame_win, fullscreen) {
+            self.conn.configure_window(frame_win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+        }
         // Its dialogs stay in front of it, as on Windows, and one that has to
         // be answered first (modal) gets the keyboard: clicking the window
         // brings its question back instead of hiding it behind.
-        let dialogs: Vec<Window> =
-            self.order.iter().copied().filter(|f| self.windows.get(f).is_some_and(|d| d.parent == Some(client) && !d.minimized)).collect();
         let (mut frame_win, mut client) = (frame_win, client);
-        for d in dialogs {
-            let dc = self.windows[&d].client;
-            self.order.retain(|f| *f != d);
-            self.order.push(d);
-            self.conn.configure_window(d, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
-            if self.atom_list(dc, self.atoms.net_wm_state).contains(&self.atoms.net_wm_state_modal) {
-                (frame_win, client) = (d, dc);
-            }
+        if let Some(modal) = self.raise_dialogs(&dialogs)? {
+            (frame_win, client) = modal;
         }
         // The taskbar stays on top of everything but a full-screen program.
-        if !fullscreen {
+        if !fullscreen && !self.in_front(frame_win, false) {
             self.conn.configure_window(self.bar, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
         }
         self.bar_stale = true;
@@ -3611,20 +3697,55 @@ impl Wm {
         // Over the taskbar while it has the whole screen, under it after.
         let top = if on { frame_win } else { self.bar };
         self.conn.configure_window(top, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+        if on {
+            // Not over its own dialogs, though.
+            let dialogs = self.dialogs_of(frame_win);
+            self.raise_dialogs(&dialogs)?;
+        }
         self.paint(frame_win, None)
     }
 
+    /// Puts a window away, its dialogs with it. A dialog its program waits on
+    /// takes its window along: on its own it would leave that one stuck.
     fn minimize(&mut self, frame_win: Window) -> Res<()> {
-        let Some(m) = self.windows.get_mut(&frame_win) else { return Ok(()) };
-        m.minimized = true;
-        let client = m.client;
+        let mut top = frame_win;
+        for _ in 0..16 {
+            let Some(m) = self.windows.get(&top) else { return Ok(()) };
+            match m.parent.filter(|_| self.is_modal(m.client)).and_then(|p| self.by_client(p)) {
+                Some(owner) => top = owner,
+                None => break,
+            }
+        }
+        let mut away = vec![top];
+        away.extend(self.dialogs_of(top));
+        for &f in &away {
+            let Some(m) = self.windows.get_mut(&f) else { continue };
+            if m.minimized {
+                continue;
+            }
+            m.minimized = true;
+            m.with_parent = f != top;
+            let client = m.client;
+            self.conn.unmap_window(f)?;
+            self.conn.change_property32(PropMode::REPLACE, client, self.atoms.wm_state, self.atoms.wm_state, &[3, NONE])?;
+        }
         self.bar_stale = true;
-        self.conn.unmap_window(frame_win)?;
-        self.conn.change_property32(PropMode::REPLACE, client, self.atoms.wm_state, self.atoms.wm_state, &[3, NONE])?;
-        if self.active == Some(frame_win) {
+        if self.active.is_some_and(|a| away.contains(&a)) {
             self.active = None;
             self.focus_top()?;
         }
+        Ok(())
+    }
+
+    /// On the screen again, no longer minimized (where it is among the
+    /// others is `activate`'s to say).
+    fn show_again(&mut self, frame_win: Window) -> Res<()> {
+        let Some(m) = self.windows.get_mut(&frame_win) else { return Ok(()) };
+        m.minimized = false;
+        m.with_parent = false;
+        let client = m.client;
+        self.conn.map_window(frame_win)?;
+        self.conn.change_property32(PropMode::REPLACE, client, self.atoms.wm_state, self.atoms.wm_state, &[1, NONE])?;
         Ok(())
     }
 
@@ -3660,11 +3781,7 @@ impl Wm {
         if let Some(desk) = self.windows.get(&frame_win).map(|m| m.desktop).filter(|&d| !self.here(d)) {
             self.switch_desktop(desk)?;
         }
-        let Some(m) = self.windows.get_mut(&frame_win) else { return Ok(()) };
-        m.minimized = false;
-        let client = m.client;
-        self.conn.map_window(frame_win)?;
-        self.conn.change_property32(PropMode::REPLACE, client, self.atoms.wm_state, self.atoms.wm_state, &[1, NONE])?;
+        self.show_again(frame_win)?;
         self.activate(frame_win)
     }
 
@@ -3903,6 +4020,19 @@ impl Wm {
                         }
                         self.bar_stale = true;
                         self.paint(f, None)?;
+                    }
+                } else if e.atom == Atom::from(AtomEnum::WM_TRANSIENT_FOR) {
+                    // Some programs say whose dialog it is only once it's shown.
+                    let parent = self.transient_for(e.window);
+                    if let Some(f) = self.by_client(e.window) {
+                        let m = self.windows.get_mut(&f).unwrap();
+                        if m.parent != parent {
+                            m.parent = parent;
+                            let owner = parent.and_then(|p| self.by_client(p));
+                            if let Some(a) = self.active.filter(|&a| a == f || Some(a) == owner) {
+                                self.activate(a)?;
+                            }
+                        }
                     }
                 } else if e.atom == self.atoms.ferro_switches {
                     if let Ok(cookie) = self.conn.get_property(false, self.root, self.atoms.ferro_switches, AtomEnum::CARDINAL, 0, 5) {
@@ -4938,8 +5068,9 @@ impl Wm {
             }
         } else {
             let mut to_minimize = Vec::new();
-            for (&f, m) in &self.windows {
-                if !m.minimized && self.here(m.desktop) {
+            // Back to front, so they come back as they were.
+            for &f in &self.order {
+                if self.windows.get(&f).is_some_and(|m| !m.minimized && self.here(m.desktop)) {
                     to_minimize.push(f);
                 }
             }
@@ -5220,6 +5351,18 @@ impl Wm {
 #[cfg(test)]
 mod fit_tests {
     use super::fit_rect;
+
+    #[test]
+    fn dialogs_come_after_their_windows() {
+        // Frames 1.., their programs' windows 11...
+        let links = [(1, 11, None), (4, 14, Some(13)), (3, 13, Some(11)), (2, 12, Some(11)), (5, 15, None)];
+        assert_eq!(super::family(&links, 1), [3, 4, 2]);
+        assert_eq!(super::family(&links, 3), [4]);
+        assert!(super::family(&links, 5).is_empty());
+        // Two that claim each other, and one that claims itself.
+        assert_eq!(super::family(&[(1, 11, Some(12)), (2, 12, Some(11))], 1), [2]);
+        assert!(super::family(&[(1, 11, Some(11))], 1).is_empty());
+    }
 
     #[test]
     fn windows_fit_above_the_taskbar() {
