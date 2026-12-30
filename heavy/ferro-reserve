@@ -15,6 +15,8 @@
 # Task Manager) is outside that, in ferrodesktop.slice, with its own memory.
 #
 #   ferro-reserve             sets it, until the computer is switched off
+#   ferro-reserve --running   the same with the desktop already running (an
+#                             update), and its memory kept where it runs now
 #   ferro-reserve --print     only says what it would be: "HIGH MAX", in bytes
 
 set -u
@@ -22,14 +24,23 @@ set -u
 value() { awk -v n="$1:" '$1 == n { print $2; exit }' "${FERRO_MEMINFO:-/proc/meminfo}"; }
 total=$(value MemTotal)
 free=$(value MemAvailable)
-used=$(cat "${FERRO_USER_SLICE:-/sys/fs/cgroup/user.slice}/memory.current" 2>/dev/null || echo 0)
+slice=${FERRO_USER_SLICE:-/sys/fs/cgroup/user.slice}
+# What the programs hold. Not files the kernel only keeps a copy of (the
+# cache): those are in MemAvailable already, and counted twice they made the
+# limit larger than the computer's memory after a day's use, so no limit.
+used=$(cat "$slice/memory.current" 2>/dev/null || echo 0)
+cache=$(awk '$1 == "inactive_file" || $1 == "active_file" || $1 == "slab_reclaimable" { n += $2 } END { printf "%.0f", n }' "$slice/memory.stat" 2>/dev/null)
 case "$total$free$used" in '' | *[!0-9]*) exit 1 ;; esac
 [ -n "$total" ] && [ -n "$free" ] || exit 1
+used=$((used - ${cache:-0}))
+[ $used -gt 0 ] || used=0
 
 reserve=$((total / 16))
 [ $reserve -lt 196608 ] && reserve=196608
 [ $reserve -gt 786432 ] && reserve=786432
 high=$((used / 1024 + free - reserve))
+# Never more than there is.
+[ $high -le $((total - reserve)) ] || high=$((total - reserve))
 max=$((high + reserve / 2))
 # Too little to share out (or next to nothing free as it's worked out):
 # better no limit than one the programs couldn't run in.
@@ -44,5 +55,17 @@ fi
 if [ "${1:-}" = --print ]; then
     echo "$high $max"
     exit 0
+fi
+if [ "${1:-}" = --running ]; then
+    # Started before the desktop had its own share: that comes with the next
+    # start of the computer. Until then its memory is kept where it is.
+    if [ "$(systemctl show -p Slice --value ferro-logon.service 2>/dev/null)" = system.slice ] ||
+        grep -qs '^0::/system.slice/' "/proc/$(systemctl show -p MainPID --value ferro-logon.service)/cgroup"; then
+        for unit in system.slice ferro-logon.service; do
+            systemctl set-property --runtime $unit MemoryMin=256M CPUWeight=1000
+        done
+    fi
+    # Limited already: left alone (the Task Manager may have shared it out).
+    [ "$(cat "$slice/memory.high" 2>/dev/null)" = max ] || exit 0
 fi
 exec systemctl set-property --runtime user.slice MemoryHigh=$high MemoryMax=$max

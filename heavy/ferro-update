@@ -660,16 +660,20 @@ if [ -x /usr/local/sbin/ferro-bootcheck ] && [ -f /usr/local/lib/ferro-heavy/fer
     echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/ferro-bootcheck ] && [ -s /var/lib/ferro/boot.sums ]; then /usr/local/sbin/ferro-bootcheck record; fi"; };' >/etc/apt/apt.conf.d/60-ferro-bootcheck
 fi
 # The desktop's own share of memory and processor, so the mouse, the window
-# manager and the Task Manager work when programs have filled the rest: from
-# the next start (see ferro-reserve and ferrodesktop.slice).
+# manager and the Task Manager work when programs have filled the rest (see
+# ferro-reserve and ferrodesktop.slice). The desktop moves into it at the
+# next start; programs are held back from now on.
 L=/usr/local/lib/ferro-heavy
 if [ -f $L/ferrodesktop.slice ] && [ -f $L/ferro-logon-share.conf ] && [ -f /etc/systemd/system/ferro-logon.service ]; then
     S=/etc/systemd/system/ferrodesktop.slice
     C=/etc/systemd/system/ferro-logon.service.d/60-ferro-share.conf
     if ! cmp -s $L/ferrodesktop.slice $S || ! cmp -s $L/ferro-logon-share.conf $C; then
         install -m 644 $L/ferrodesktop.slice $S && install -D -m 644 $L/ferro-logon-share.conf $C &&
-            echo "The mouse and the Task Manager keep working when memory is full, from the next start."
+            echo "The mouse and the Task Manager keep working when memory is full: partly from now, fully once you restart."
         systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+    if [ -d /run/systemd/system ] && [ -x $L/ferro-reserve ]; then
+        $L/ferro-reserve --running >/dev/null 2>&1 || true
     fi
 fi
 # Temporary files kept from filling the memory (see ferro-tmp-clean).
