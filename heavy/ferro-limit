@@ -214,10 +214,18 @@ case "$what" in
             [ -z "$(without "$(expand "$list")" "$all")" ] || { say "there's no such core"; exit 1; }
         done
         had=$(desktop_cores)
+        was=$(cat $KEPT 2>/dev/null) was_desk=$(cat $DESKTOP 2>/dev/null)
         mkdir -p -m 711 "${KEPT%/*}"
         if [ "$1" = all ]; then rm -f $KEPT; else echo "$1" >$KEPT && chmod 644 $KEPT; fi
         if [ "$2" = all ]; then rm -f $DESKTOP; else echo "$2" >$DESKTOP && chmod 644 $DESKTOP; fi
-        set_computer "$had" || { say "couldn't be set"; exit 1; }
+        if ! set_computer "$had"; then
+            # As it was, now and at the next start.
+            if [ -n "$was" ]; then echo "$was" >$KEPT; else rm -f $KEPT; fi
+            if [ -n "$was_desk" ]; then echo "$was_desk" >$DESKTOP; else rm -f $DESKTOP; fi
+            set_computer "${2#all}" 2>/dev/null
+            say "couldn't be set"
+            exit 1
+        fi
         exit
         ;;
     load)

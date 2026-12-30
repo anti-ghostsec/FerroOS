@@ -76,7 +76,7 @@ pub struct State {
     pub cpu_history: VecDeque<f32>,
     pub mem_history: VecDeque<f32>,
     /// A line in the status bar, e.g. why something couldn't be ended.
-    pub message: &'static str,
+    pub message: crate::limits::Said,
     /// In-window modal dialog for setting RAM quota.
     pub budget_dialog: Option<BudgetDialog>,
     /// Right-click process context menu.
@@ -171,7 +171,7 @@ impl Default for State {
             uptime_secs: None,
             cpu_history: VecDeque::with_capacity(HISTORY_LEN),
             mem_history: VecDeque::with_capacity(HISTORY_LEN),
-            message: "",
+            message: "".into(),
             budget_dialog: None,
             context_menu: None,
             tree_view: true,
@@ -578,7 +578,7 @@ pub fn draw(s: &mut Surface, w: i32, h: i32, st: &State) {
     // The status bar: three sunken fields.
     let cpu = st.cpu.map_or("--".into(), |c| format!("{c:.0}%"));
     let mem = st.mem.map_or("n/a".into(), |(u, t)| format!("{}M / {}M", mb(u), mb(t)));
-    let first = if st.message.is_empty() { format!("Processes: {}", st.rows.len()) } else { st.message.to_owned() };
+    let first = if st.message.is_empty() { format!("Processes: {}", st.rows.len()) } else { st.message.to_string() };
     // A message gets the room of two fields.
     let widths = if st.message.is_empty() { [1, 1, 1] } else { [2, 0, 1] };
     let unit = l.status.w / 3;

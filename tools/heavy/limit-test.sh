@@ -8,7 +8,7 @@
 fail() { echo "FERRO-BUILD-FAILED: $*"; exit 1; }
 
 apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
-    systemd systemd-sysv systemd-container dbus procps python3 >>/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; fail "apt-get install"; }
+    systemd systemd-sysv systemd-container dbus procps python3 sudo libpam-systemd dbus-user-session >>/tmp/apt.log 2>&1 || { tail -20 /tmp/apt.log; fail "apt-get install"; }
 useradd -m -u 1000 -s /bin/sh person && useradd -m -u 1001 -s /bin/sh other || fail "useradd"
 C=/srv/c
 mkdir -p $C
@@ -96,6 +96,21 @@ check "and programs and services not" "$(mask $a) $(mask $k) $(cat $G/system.sli
 check "no such core" "$(as cores 0 $n)" "ferro-limit: there's no such core"
 check "nothing but a list" "$(as cores '0;id' all | head -n1 | cut -c1-20)" "$(as nonsense | head -n1 | cut -c1-20)"
 as cores all all; check "all again, and nothing kept" "$(cat $G/user.slice/cpuset.cpus.effective) $(mask $a) $(mask $x) $(ls /var/lib/ferro/cores /var/lib/ferro/desktop-cores 2>/dev/null)" "0-$((n - 1)) 0-$((n - 1)) 0-$((n - 1)) "
+
+echo "== cores for all, logged in, asked as the Task Manager does"
+echo "person ALL=(root) NOPASSWD: $L priority *, $L cpu *, $L keep *, $L unfreeze *, $L cores *, $L load *, $L speed *" >/etc/sudoers.d/60-ferro-limit
+chmod 440 /etc/sudoers.d/60-ferro-limit; echo "127.0.1.1 $(hostname)" >>/etc/hosts
+systemctl start user@1000.service; check "the person's own services run" "$(systemctl is-active user@1000.service)" active
+asks() { person sudo -n $L "$@" 2>&1; }
+U=$G/user.slice/user-1000.slice/user@1000.service
+for want in "0 all" "all 1" "0 1" "1 0" "all all"; do check "cores $want" "$(asks cores $want)" ""; done
+asks cores 0 1; check "their own services too" "$(cat $U/cpuset.cpus.effective)" 0
+check "load" "$(asks load 90)$(asks load none)" ""
+asks cores all all
+as cores 0 all; mv /usr/bin/systemctl /usr/bin/systemctl.real; printf '#!/bin/sh\necho "systemctl: refused" >&2; exit 1\n' >/usr/bin/systemctl; chmod 755 /usr/bin/systemctl
+check "refused: says why" "$(asks cores 1 all | tr '\n' ' ')" "systemctl: refused ferro-limit: couldn't be set "
+check "and the choice before is kept" "$(cat /var/lib/ferro/cores)" 0
+mv -f /usr/bin/systemctl.real /usr/bin/systemctl; as cores all all
 
 echo "== load for all"
 as cores 0 all; as load 50; v=$(load $a); echo "   uses $v% of the one core, wanted about 50%"

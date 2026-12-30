@@ -184,7 +184,7 @@ struct Window {
     users: HashMap<u32, String>,
     /// What came of the last limit set: that's done beside the window,
     /// which mustn't wait for it.
-    told: std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
+    told: std::sync::Arc<std::sync::Mutex<Option<limits::Said>>>,
 }
 
 impl Window {
@@ -236,7 +236,7 @@ impl Window {
             self.state.chosen = Some((programs, desktop));
             return;
         }
-        self.state.message = "Setting it...";
+        self.state.message = "Setting it...".into();
         let told = std::sync::Arc::clone(&self.told);
         std::thread::spawn(move || {
             let said = limits::apply(&change);
@@ -246,7 +246,7 @@ impl Window {
 
     fn end_selected(&mut self) {
         if let (true, Some(pid)) = (self.state.can_end(), self.state.selected) {
-            self.state.message = end_process(pid);
+            self.state.message = end_process(pid).into();
             self.sample();
         }
     }
@@ -272,7 +272,7 @@ impl Window {
         match apply_budget(pid, parsed) {
             Ok(()) => {
                 self.state.budget_dialog = None;
-                self.state.message = "RAM budget updated.";
+                self.state.message = "RAM budget updated.".into();
                 self.sample();
             }
             Err(e) => {
@@ -311,7 +311,7 @@ impl Window {
                                 ProcessAction::RemoveBudget => {
                                     if let Some(pid) = st.selected {
                                         let _ = apply_budget(pid, None);
-                                        st.message = "RAM budget removed.";
+                                        st.message = "RAM budget removed.".into();
                                         self.sample();
                                     }
                                 }
@@ -333,7 +333,7 @@ impl Window {
                     Hit::Header(col) => st.sort_by(col),
                     Hit::Row(pid) => {
                         st.selected = Some(pid);
-                        st.message = "";
+                        st.message = "".into();
                     }
                     Hit::Change(i) => {
                         if let Some(change) = view::change(w, h, st, i) {

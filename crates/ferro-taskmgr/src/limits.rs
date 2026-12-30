@@ -4,7 +4,11 @@
 //! right here; the rest is root's (heavy/ferro-limit, through sudo without
 //! a password, for one's own programs only).
 
+use std::borrow::Cow;
 use std::fs;
+
+/// What to say to the person.
+pub type Said = Cow<'static, str>;
 
 const HELPER: &str = "/usr/local/sbin/ferro-limit";
 /// The priorities offered: what the helper calls each, what it's shown as.
@@ -229,9 +233,9 @@ fn own_family(pid: u32) -> Vec<u32> {
 }
 
 /// Runs the helper; what to say if it couldn't.
-fn helper(args: &[String]) -> Result<(), &'static str> {
+fn helper(args: &[String]) -> Result<(), Said> {
     if !std::path::Path::new(HELPER).exists() {
-        return Err("This needs a newer FerroOS: update it.");
+        return Err("This needs a newer FerroOS: update it.".into());
     }
     let done = std::process::Command::new("sudo")
         .args(["-n", HELPER])
@@ -240,28 +244,33 @@ fn helper(args: &[String]) -> Result<(), &'static str> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .output()
-        .map_err(|_| "It couldn't be set.")?;
+        .map_err(|e| format!("It couldn't be set: {e}"))?;
     if done.status.success() {
         return Ok(());
     }
-    let why = String::from_utf8_lossy(&done.stderr);
-    Err(if why.contains("part of the desktop") {
-        "The desktop itself has its own place already."
-    } else if why.contains("close it first") {
-        "Another program was unfrozen: close it first."
-    } else if why.contains("memory is free") {
-        "Not enough memory is free to keep that much."
-    } else if why.contains("stay everyone's") {
-        "Half of the cores at least stay everyone's."
-    } else if why.contains("speed can't be set") {
-        "This processor's speed can't be set."
-    } else if why.contains("next restart") {
-        "That works after the next restart."
-    } else if why.contains("password") {
-        "Only an administrator's account can set this."
-    } else {
-        "It couldn't be set."
-    })
+    Err(refusal(&String::from_utf8_lossy(&done.stderr)))
+}
+
+/// What the helper's (or sudo's) complaint means, in the window's words.
+fn refusal(why: &str) -> Said {
+    let known = [
+        ("part of the desktop", "The desktop itself has its own place already."),
+        ("close it first", "Another program was unfrozen: close it first."),
+        ("memory is free", "Not enough memory is free to keep that much."),
+        ("stay everyone's", "Half of the cores at least stay everyone's."),
+        ("speed can't be set", "This processor's speed can't be set."),
+        ("next restart", "That works after the next restart."),
+        ("password", "Only an administrator's account can set this."),
+    ];
+    if let Some((_, said)) = known.iter().find(|(part, _)| why.contains(part)) {
+        return (*said).into();
+    }
+    // Anything else as it was said, so what's wrong can be seen.
+    let line = |l: &str| l.trim().trim_start_matches("ferro-limit: ").chars().filter(|c| !c.is_control()).take(160).collect::<String>();
+    match why.lines().map(line).rfind(|l| !l.is_empty() && l != "couldn't be set") {
+        Some(reason) => format!("It couldn't be set: {reason}").into(),
+        None => "It couldn't be set.".into(),
+    }
 }
 
 /// What can be asked for.
@@ -283,11 +292,11 @@ pub enum Change {
 const NOT_YOURS: &str = "That one belongs to the system or another account.";
 
 /// Makes it so, for the program and everything it started; what to say.
-pub fn apply(change: &Change) -> &'static str {
-    let with = |first: &[&str], pid: u32| -> Result<(), &'static str> {
+pub fn apply(change: &Change) -> Said {
+    let with = |first: &[&str], pid: u32| -> Result<(), Said> {
         let family = own_family(pid);
         if family.is_empty() {
-            return Err(NOT_YOURS);
+            return Err(NOT_YOURS.into());
         }
         helper(&first.iter().map(|s| s.to_string()).chain(family.iter().map(u32::to_string)).collect::<Vec<_>>())
     };
@@ -311,17 +320,17 @@ pub fn apply(change: &Change) -> &'static str {
         Change::Load(load) => helper(&["load".into(), load.map_or("none".into(), |l| l.to_string())]).map(|()| "Set for the whole computer."),
         Change::Speed(k) => helper(&["speed".into(), SPEEDS[*k].0.into()]).map(|()| "Set for the whole computer."),
     };
-    done.unwrap_or_else(|e| e)
+    done.map_or_else(|e| e, Into::into)
 }
 
 /// The cores a program may use, each thread of it and of what it started.
-fn set_cores(pid: u32, cpus: &[usize]) -> Result<(), &'static str> {
+fn set_cores(pid: u32, cpus: &[usize]) -> Result<(), Said> {
     if cpus.is_empty() {
-        return Err("It needs one core at least.");
+        return Err("It needs one core at least.".into());
     }
     let family = own_family(pid);
     if family.is_empty() {
-        return Err(NOT_YOURS);
+        return Err(NOT_YOURS.into());
     }
     // SAFETY: an all-zero cpu_set_t is an empty set; CPU_SET stays within it.
     let set = unsafe {
@@ -331,15 +340,25 @@ fn set_cores(pid: u32, cpus: &[usize]) -> Result<(), &'static str> {
         }
         set
     };
-    let mut any = false;
+    let (mut any, mut why) = (false, None);
     for p in family {
         for task in fs::read_dir(format!("/proc/{p}/task")).into_iter().flatten().flatten() {
             let Some(tid) = task.file_name().to_str().and_then(|t| t.parse::<i32>().ok()) else { continue };
             // SAFETY: `set` is a cpu_set_t of the size given.
-            any |= unsafe { libc::sched_setaffinity(tid, std::mem::size_of::<libc::cpu_set_t>(), &set) } == 0;
+            if unsafe { libc::sched_setaffinity(tid, std::mem::size_of::<libc::cpu_set_t>(), &set) } == 0 {
+                any = true;
+            } else {
+                why = Some(std::io::Error::last_os_error());
+            }
         }
     }
-    any.then_some(()).ok_or("It couldn't be set.")
+    match why {
+        _ if any => Ok(()),
+        // None of them is a core programs may use now.
+        Some(e) if e.raw_os_error() == Some(libc::EINVAL) => Err("All programs are kept off that core: allow it for them first.".into()),
+        Some(e) => Err(format!("It couldn't be set: {e}").into()),
+        None => Err("It has ended.".into()),
+    }
 }
 
 #[cfg(test)]
@@ -391,6 +410,18 @@ mod tests {
         assert_eq!(now.cores.len(), cores.len());
         assert!(now.cores.contains(&true));
         assert!(set_cores(me, &[]).is_err(), "none at all");
-        assert_eq!(set_cores(1, &[0]), Err(NOT_YOURS));
+        assert_eq!(set_cores(1, &[0]), Err(NOT_YOURS.into()));
+        assert!(set_cores(me, &[MOST_CPUS - 1]).unwrap_err().contains("kept off"), "a core it can't have");
+    }
+
+    #[test]
+    fn says_why() {
+        assert_eq!(refusal("sudo: a password is required\n"), "Only an administrator's account can set this.");
+        assert_eq!(
+            refusal("Failed to set unit properties: Unit x is masked.\nferro-limit: couldn't be set\n"),
+            "It couldn't be set: Failed to set unit properties: Unit x is masked."
+        );
+        assert_eq!(refusal("ferro-limit: there's no such core\n"), "It couldn't be set: there's no such core");
+        assert_eq!(refusal("ferro-limit: couldn't be set\n"), "It couldn't be set.");
     }
 }
