@@ -60,6 +60,9 @@ pub fn ask(conn: &RustConnection, screen_num: usize, name: &str, pid: u32) -> An
     show(conn, screen_num, name, pid).unwrap_or(Answer::No)
 }
 
+/// What kind of window it is, for the taskbar's icon.
+const CLASS: &[u8] = b"ferro-xgate\0ferro-xgate\0";
+
 fn show(conn: &RustConnection, screen_num: usize, name: &str, pid: u32) -> Res<Answer> {
     let text = lines(name, pid);
     let screen = &conn.setup().roots[screen_num];
@@ -91,6 +94,7 @@ fn show(conn: &RustConnection, screen_num: usize, name: &str, pid: u32) -> Res<A
     let desktop = atom(b"_NET_WM_DESKTOP")?;
     let title = "Screen access";
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, CLASS)?;
     conn.change_property8(PropMode::REPLACE, win, wm_name, utf8, title.as_bytes())?;
     conn.change_property32(PropMode::REPLACE, win, wtype, AtomEnum::ATOM, &[dialog])?;
     conn.change_property32(PropMode::REPLACE, win, state, AtomEnum::ATOM, &[above, sticky])?;
@@ -176,6 +180,7 @@ pub fn tell(conn: &RustConnection, screen_num: usize, lines: &[String]) -> Res<(
     conn.create_window(screen.root_depth, win, screen.root, x, y, W as u16, H as u16, 0, WindowClass::INPUT_OUTPUT, screen.root_visual, &values)?;
     conn.create_gc(gc, win, &CreateGCAux::new())?;
     conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_NAME, AtomEnum::STRING, b"FerroOS")?;
+    conn.change_property8(PropMode::REPLACE, win, AtomEnum::WM_CLASS, AtomEnum::STRING, CLASS)?;
     conn.map_window(win)?;
     conn.flush()?;
     ferro_ui::sound("error");

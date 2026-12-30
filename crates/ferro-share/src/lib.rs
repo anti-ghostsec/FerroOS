@@ -457,6 +457,50 @@ pub fn entry_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// The program or script file an `Exec=` line starts, when it's written out
+/// in full and isn't there any more (moved, deleted, its drive taken out).
+/// `None`: it's there, or it can't be told.
+pub fn missing_file(exec: &str) -> Option<PathBuf> {
+    // The words, with quotes taken as the desktop does.
+    let (mut words, mut word, mut quote, mut any) = (Vec::new(), String::new(), None, false);
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => (quote, any) = (Some(c), true),
+            (None | Some('"'), '\\') => word.extend(chars.next()),
+            (None, c) if c.is_whitespace() => {
+                if any || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            (_, c) => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        words.push(word);
+    }
+    let mut words = words.into_iter().skip_while(|w| w == "env" || (!w.starts_with('/') && w.contains('=')));
+    let program = words.next()?;
+    let gone = |w: &str| Some(PathBuf::from(w)).filter(|p| p.is_absolute() && matches!(p.try_exists(), Ok(false)));
+    if program.starts_with('/') && gone(&program).is_some() {
+        return gone(&program);
+    }
+    let name = program.rsplit('/').next().unwrap_or("");
+    let runs_scripts = name.starts_with("python") || matches!(name, "sh" | "bash" | "dash" | "fish" | "perl" | "ruby" | "node" | "gjs");
+    // `-c`, `-m` and the like aren't followed by a script: only a file
+    // straight after it is.
+    words.next().filter(|_| runs_scripts).and_then(|w| gone(&w))
+}
+
+/// Whether the entry `id` in `dirs[at]`, which starts `exec`, stands aside
+/// for one of the same name in a later folder: its own program is gone, so
+/// it would only hide the one that works.
+pub fn stands_aside<P: AsRef<Path>>(exec: &str, id: &std::ffi::OsStr, dirs: &[P], at: usize) -> bool {
+    dirs[at + 1..].iter().any(|d| d.as_ref().join(id).is_file()) && missing_file(exec).is_some()
+}
+
 /// The programs that open files of `kind` (Open With), by name.
 pub fn programs(kind: &str, dirs: &[PathBuf]) -> Vec<Target> {
     find(&[kind.to_owned()], dirs, false)
@@ -470,16 +514,21 @@ pub fn targets(share: &Share, dirs: &[PathBuf]) -> Vec<Target> {
 fn find(kinds: &[String], dirs: &[PathBuf], share: bool) -> Vec<Target> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<Target> = Vec::new();
-    for dir in dirs {
+    for (at, dir) in dirs.iter().enumerate() {
         let Ok(rd) = fs::read_dir(dir) else { continue };
         let mut files: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "desktop")).collect();
         files.sort();
         for p in files {
             let id = p.file_name().map(|n| n.to_owned()).unwrap_or_default();
-            if !seen.insert(id) {
+            if seen.contains(&id) {
                 continue;
             }
-            let Some(t) = fs::read_to_string(&p).ok().and_then(|c| parse_program(&c, share)) else { continue };
+            let t = fs::read_to_string(&p).ok().and_then(|c| parse_program(&c, share));
+            if t.as_ref().is_some_and(|t| stands_aside(&t.exec, &id, dirs, at)) {
+                continue;
+            }
+            seen.insert(id);
+            let Some(t) = t else { continue };
             if kinds.iter().all(|k| t.takes(k)) && !out.iter().any(|o| o.name == t.name) {
                 out.push(t);
             }
@@ -573,6 +622,38 @@ pub fn remove(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dead_entry_doesnt_hide_the_one_that_works() {
+        let base = std::env::temp_dir().join(format!("ferro-share-aside-{}", std::process::id()));
+        let (own, system) = (base.join("own"), base.join("system"));
+        fs::create_dir_all(&own).unwrap();
+        fs::create_dir_all(&system).unwrap();
+        let script = base.join("my folio.py");
+        fs::write(&script, "").unwrap();
+        let here = script.to_str().unwrap();
+        for (exec, gone) in [
+            (format!("python3 \"{here}\" %F"), false),
+            (format!("env A=/no/b python3 '{here}x' %F"), true),
+            ("/no/such/program %F".into(), true),
+            ("folio %F".into(), false),
+            ("sh -c '/no/such %f'".into(), false),
+            ("viewer /no/such".into(), false),
+            (String::new(), false),
+        ] {
+            assert_eq!(missing_file(&exec).is_some(), gone, "{exec}");
+        }
+        let entry = |exec: &str| format!("[Desktop Entry]\nType=Application\nName=Folio\nMimeType=text/plain;\nExec={exec}\n");
+        fs::write(own.join("folio.desktop"), entry("python3 /no/such/folio.py %F")).unwrap();
+        // The only one there is: still listed.
+        assert_eq!(programs("text/plain", &[own.clone(), system.clone()]).len(), 1);
+        fs::write(system.join("folio.desktop"), entry("folio %F")).unwrap();
+        assert_eq!(programs("text/plain", &[own.clone(), system.clone()])[0].exec, "folio %F");
+        // One's own that works still comes before the system's.
+        fs::write(own.join("folio.desktop"), entry("mine %F")).unwrap();
+        assert_eq!(programs("text/plain", &[own, system])[0].exec, "mine %F");
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     fn target(kinds: &[&str], exec: &str) -> Target {
         Target { name: "T".into(), exec: exec.into(), kinds: kinds.iter().map(|s| s.to_string()).collect() }

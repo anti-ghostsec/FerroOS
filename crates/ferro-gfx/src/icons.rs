@@ -331,6 +331,86 @@ pub const CAMERA: Icon = &[
     "................",
 ];
 
+/// Archive: a folder with a zip fastener down it.
+pub const ARCHIVE: Icon = &[
+    "................",
+    "................",
+    "..kkkkk.........",
+    ".kyYyYyk........",
+    ".kkkkkkkkkkkkk..",
+    ".kywywdkywywyYk.",
+    ".kwyyykdyyyyyYk.",
+    ".kyyyydkyyyyyYk.",
+    ".kyyyykdyyyyyYk.",
+    ".kyyyydkyyyyyYk.",
+    ".kyyykkkkyyyyYk.",
+    ".kyyykwwkyyyyYk.",
+    ".kYYYkkkkYYYYYk.",
+    ".kkkkkkkkkkkkkk.",
+    "................",
+    "................",
+];
+
+/// Video Player: a strip of film, playing.
+pub const VIDEO: Icon = &[
+    "................",
+    "................",
+    ".kkkkkkkkkkkkkk.",
+    ".kwkwkwkwkwkwkk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kbbbbwbbbbbbbk.",
+    ".kbbbbwwbbbbbbk.",
+    ".kbbbbwwwbbbbbk.",
+    ".kbbbbwwwwbbbbk.",
+    ".kbbbbwwwbbbbbk.",
+    ".kbbbbwwbbbbbbk.",
+    ".kbbbbwbbbbbbbk.",
+    ".kkkkkkkkkkkkkk.",
+    ".kwkwkwkwkwkwkk.",
+    ".kkkkkkkkkkkkkk.",
+    "................",
+];
+
+/// The picture and comic viewer: a framed picture.
+pub const PICTURE: Icon = &[
+    "................",
+    "................",
+    ".kkkkkkkkkkkkkk.",
+    ".kwwwwwwwwwwwdk.",
+    ".kwccccccccccdk.",
+    ".kwcccccccyycdk.",
+    ".kwcccccccyycdk.",
+    ".kwcccYccccccdk.",
+    ".kwccYYYccccGdk.",
+    ".kwcYYYYYccGGdk.",
+    ".kwYYYYYYYGGGdk.",
+    ".kwGGGGGGGGGGdk.",
+    ".kddddddddddddk.",
+    ".kkkkkkkkkkkkkk.",
+    "................",
+    "................",
+];
+
+/// Something asked for: a key (Screen access, passwords, PawKey).
+pub const KEY: Icon = &[
+    "................",
+    "................",
+    "...kkkk.........",
+    "..kyyyYk........",
+    ".kyykkyYk.......",
+    ".kyk..kYkkkkkkk.",
+    ".kyk..kyyyyyyyk.",
+    ".kyykkyYkykYkYk.",
+    "..kyyyYk.kkykyk.",
+    "...kkkk....k.k..",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+];
+
 pub const GLYPH_CHECK: Icon = &["......k", ".....kk", "k...kkk", "kk.kkk.", "kkkkk..", ".kkk...", "..k...."];
 
 /// Task Manager window icon: a tiny green-on-black monitor graph.
@@ -464,12 +544,16 @@ mod tests {
             ("BROWSER", BROWSER),
             ("SPEAKER", SPEAKER),
             ("CLOCK", CLOCK),
+            ("ARCHIVE", ARCHIVE),
+            ("VIDEO", VIDEO),
+            ("PICTURE", PICTURE),
+            ("KEY", KEY),
         ];
         for &(name, icon) in all {
             let w = icon[0].len();
             assert!(icon.iter().all(|r| r.len() == w), "{name} has ragged rows");
         }
-        for icon in [COMPUTER, RECYCLE, FOLDER, FILE, DRIVE, PHONE, HELP, FERRO, TASKMGR, BROWSER, SPEAKER, CLOCK] {
+        for icon in [COMPUTER, RECYCLE, FOLDER, FILE, DRIVE, PHONE, HELP, FERRO, TASKMGR, BROWSER, SPEAKER, CLOCK, ARCHIVE, VIDEO, PICTURE, KEY] {
             assert_eq!((icon.len(), icon[0].len()), (16, 16));
         }
     }

@@ -11,7 +11,7 @@ mkdir -p /out
 
 echo "== installing a virtual screen and test programs"
 apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
-    xvfb xterm x11-apps x11-utils x11-xserver-utils xauth xclip xdotool wmctrl netpbm psmisc sudo argon2 file alsa-utils bubblewrap dbus dbus-x11 gnome-keyring libsecret-tools mpv mpv-mpris xdg-dbus-proxy socat >>/tmp/apt.log 2>&1 || {
+    xvfb xterm x11-apps x11-utils x11-xserver-utils xauth xclip xdotool wmctrl netpbm psmisc sudo argon2 file alsa-utils bubblewrap dbus dbus-x11 gnome-keyring libsecret-tools mpv mpv-mpris xdg-dbus-proxy socat dunst libnotify-bin >>/tmp/apt.log 2>&1 || {
     tail -20 /tmp/apt.log
     fail "apt-get install"
 }
@@ -153,29 +153,29 @@ xdotool key Escape
 sleep 1
 
 echo "== a folder added to the side, renamed there"
-# Pictures' menu: Open, Open in New Window, Add to archive..., Send To, Add to the side.
+# Pictures' menu: Open, Open in New Window | Send To, Add to archive... | Add to the side.
 xdotool mousemove 359 140 click 3
 sleep 1
 shot 13e-folder-menu-add-to-side
-xdotool mousemove 400 233 click 1
+xdotool mousemove 400 249 click 1
 sleep 1
 shot 13f-added-to-side
 # Documents too: third on the side, under Pictures.
 xdotool mousemove 271 140 click 3
 sleep 1
-xdotool mousemove 312 233 click 1
+xdotool mousemove 312 249 click 1
 sleep 1
-# Its menu on the side: Open, Open in New Window, Move Up, Rename..., Remove, Properties.
+# Its menu on the side: Open, Open in New Window | Move Up, Rename..., Remove | Properties.
 xdotool mousemove 120 177 click 3
 sleep 1
 shot 13g-added-place-menu
-xdotool mousemove 160 230 click 1
+xdotool mousemove 160 238 click 1
 sleep 1
 shot 13h-moved-up
-# Pictures, second now: Open, Open in New Window, Move Up, Rename... Typed over its name.
+# Pictures, second now: Open, Open in New Window | Move Up, Rename... Typed over its name.
 xdotool mousemove 120 177 click 3
 sleep 1
-xdotool mousemove 160 250 click 1
+xdotool mousemove 160 258 click 1
 sleep 1
 shot 13i-rename-on-side
 xdotool type Comics
@@ -1481,6 +1481,97 @@ printf 'Pass-1234' | session 4 0
 rcheck "a password not said to be the logon's: not used" "$(cat /tmp/kr.4.lookup 2>/dev/null)" ""
 rcheck "the keyring itself is unchanged by those" "$(grep -c -a kept-secret $kr 2>/dev/null) $(stat -c %U $kr)" "0 gatetest"
 rm -rf $K /tmp/kr.* /etc/X11/xinit/xinitrc
+
+echo "== a whole session of its own: pop-ups, sizes remembered, the battery"
+# A desktop with a session bus, as a person has (:8, no gate in between).
+install -m 755 /in/ferro-notifications /in/ferro-datetime /in/ferro-files /in/ferro-properties /usr/local/bin/
+mkdir -p /etc/xdg/dunst/dunstrc.d /tmp/s8/home /tmp/s8/run /tmp/s8/power/BAT0 "/tmp/s8/a dir"
+install -m 644 /in/heavy/dunst/50-ferro.conf /etc/xdg/dunst/dunstrc.d/50-ferro.conf
+printf 'Battery\n' >/tmp/s8/power/BAT0/type
+printf '37\n' >/tmp/s8/power/BAT0/capacity
+printf 'Discharging\n' >/tmp/s8/power/BAT0/status
+echo x >"/tmp/s8/a dir/f"
+mkdir -p /usr/local/share/dbus-1/services
+printf '[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=/usr/local/bin/ferro-files --bus\n' >/usr/local/share/dbus-1/services/org.freedesktop.FileManager1.service
+chown -R gatetest /tmp/s8 && chmod 700 /tmp/s8/run
+Xvfb :8 -screen 0 1024x768x24 >/dev/null 2>&1 &
+xvfb8=$!
+sleep 2
+cat >/tmp/s8/go.sh <<'XEOF'
+#!/bin/sh
+export HOME=/tmp/s8/home XDG_RUNTIME_DIR=/tmp/s8/run DISPLAY=:8 FERRO_POWER_SUPPLY=/tmp/s8/power PATH=/usr/local/bin:/usr/bin:/bin
+export XDG_DATA_DIRS=/usr/local/share:/usr/share
+say() { echo "$2" >"/tmp/s8/$1"; }
+shot8() { xwd -root -silent | xwdtopnm 2>/dev/null | pnmtopng >"/tmp/s8/$1.png"; }
+# The window of that title, once it's there.
+win() { for _ in $(seq 50); do w=$(xdotool search --onlyvisible --name "$1" 2>/dev/null | head -1); [ -n "$w" ] && { echo "$w"; return; }; sleep 0.2; done; }
+popup() { xdotool search --onlyvisible --class '^Dunst$' 2>/dev/null | head -1; }
+size() { eval "$(xdotool getwindowgeometry --shell "$1" 2>/dev/null)"; echo "${WIDTH}x$HEIGHT"; }
+ferro-wm >/tmp/s8/wm.log 2>&1 &
+sleep 3
+shot8 40-battery
+notify-send -t 0 -a 'Loud App' 'Loud App' 'one'
+notify-send -t 0 -a Quiet Quiet 'two'
+sleep 2
+p=$(popup)
+eval "$(xdotool getwindowgeometry --shell "$p")"
+xdotool mousemove $((X + 40)) $((Y + 15)) click 3
+sleep 1
+shot8 41-popup-menu
+say popup_kept "$([ -n "$(popup)" ] && echo kept)"
+# The menu is the topmost window: its first choice.
+m=$(xwininfo -root -children | grep -m1 -o '^ *0x[0-9a-f]*' | tr -d ' ')
+eval "$(xdotool getwindowgeometry --shell "$m")"
+xdotool mousemove $((X + 40)) $((Y + 12)) click 1
+sleep 3
+off=$HOME/.config/dunst/dunstrc.d/60-ferro-off.conf
+say off "$(grep -c '^# off: ' "$off" 2>/dev/null)"
+name=$(sed -n 's/^# off: //p' "$off" 2>/dev/null)
+say left "$(dunstctl count displayed)"
+notify-send -t 0 -a "$name" "$name" again
+sleep 1
+say after "$(dunstctl count displayed)"
+ferro-notifications --apps >/dev/null 2>&1 &
+w=$(win '^Notifications$')
+sleep 1
+shot8 42-notifications-apps
+xdotool windowkill "$w"
+ferro-notifications --on "$name"
+sleep 1
+notify-send -t 0 -a "$name" "$name" back
+sleep 1
+say on "$(dunstctl count displayed) $([ -e "$off" ] && echo there || echo gone)"
+dunstctl close-all
+# A window keeps the size it was given.
+for round in 1 2; do
+    ferro-notifications >/dev/null 2>&1 &
+    w=$(win '^Notifications$')
+    sleep 1
+    [ $round = 1 ] && { xdotool windowsize "$w" 700 520; sleep 1; shot8 43-notifications-wide; }
+    say "size$round" "$(size "$w")"
+    xdotool key --window "$w" Escape
+    xdotool windowactivate --sync "$w" key Escape
+    sleep 2
+done
+# A program asks for a folder to be shown.
+dbus-send --session --print-reply --reply-timeout=5000 --dest=org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowItems array:string:"file:///tmp/s8/a%20dir/f" string:x >/tmp/s8/fm.log 2>&1
+say folder "$([ -n "$(win 'a dir$')" ] && echo up)"
+sleep 1
+shot8 44-show-items
+XEOF
+chmod 755 /tmp/s8/go.sh
+su gatetest -s /bin/sh -c 'timeout 150 dbus-run-session -- /tmp/s8/go.sh' >/out/session8.log 2>&1
+kill $xvfb8 2>/dev/null
+cat /tmp/s8/wm.log >>/out/session8.log 2>/dev/null
+cp /tmp/s8/*.png /out/ 2>/dev/null
+s8() { cat "/tmp/s8/$1" 2>/dev/null; }
+pcheck "right-clicking a pop-up leaves it there" "$(s8 popup_kept)" kept
+pcheck "its menu turns that program's pop-ups off, and takes them down" "$(s8 off) $(s8 left)" "1 1"
+pcheck "a new one from it doesn't pop up" "$(s8 after)" 1
+pcheck "turned on again it does, and nothing's left behind" "$(s8 on)" "2 gone"
+pcheck "a window given another size has it, and has it next time" "$(s8 size1) $(s8 size2)" "700x520 700x520"
+pcheck "a program showing a file opens File Explorer" "$(s8 folder)" up
+rm -rf /tmp/s8
 
 tar -cf /dev/vda -C /out . || fail "write result"
 sync

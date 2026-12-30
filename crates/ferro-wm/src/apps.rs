@@ -154,13 +154,18 @@ pub fn installed<P: AsRef<std::path::Path>>(dirs: &[P]) -> Vec<App> {
     let overrides = load_categories();
     let mut seen = std::collections::HashSet::new();
     let mut apps = Vec::new();
-    for dir in dirs {
+    for (at, dir) in dirs.iter().enumerate() {
         for entry in std::fs::read_dir(dir.as_ref()).into_iter().flatten().flatten() {
             let file = entry.file_name().to_string_lossy().into_owned();
-            if !file.ends_with(".desktop") || !seen.insert(file.clone()) {
+            if !file.ends_with(".desktop") || seen.contains(&file) {
                 continue;
             }
-            if let Some(mut app) = std::fs::read_to_string(entry.path()).ok().and_then(|t| parse_desktop(&t)) {
+            let app = std::fs::read_to_string(entry.path()).ok().and_then(|t| parse_desktop(&t));
+            if app.as_ref().is_some_and(|a| ferro_share::stands_aside(&a.exec, &entry.file_name(), dirs, at)) {
+                continue;
+            }
+            seen.insert(file.clone());
+            if let Some(mut app) = app {
                 app.file = entry.path().to_string_lossy().into_owned();
                 if let Some(c) = overrides.get(&file) {
                     app.category = c.clone();
@@ -197,6 +202,20 @@ fn parse_categories(text: &str) -> std::collections::HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dead_shortcut_doesnt_hide_the_systems() {
+        let base = std::env::temp_dir().join(format!("ferro-wm-aside-{}", std::process::id()));
+        let dirs = [base.join("own"), base.join("system")];
+        for (dir, exec) in dirs.iter().zip(["python3 /no/such/folio.py %F", "folio %F"]) {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("folio.desktop"), format!("[Desktop Entry]\nType=Application\nName=Folio\nExec={exec}\n")).unwrap();
+        }
+        let apps = installed(&dirs);
+        assert_eq!(apps.len(), 1);
+        assert!(apps[0].file.starts_with(dirs[1].to_str().unwrap()), "{}", apps[0].file);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn hidden_programs_are_left_out() {

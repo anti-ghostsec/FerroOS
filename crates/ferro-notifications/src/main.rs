@@ -2,7 +2,9 @@
 //! first, as Windows' notification list has them. dunst shows them in the
 //! corner and keeps them in memory only, never on the disk, until you log
 //! off; this asks it for them (`dunstctl history`). Clear All forgets them;
-//! Do Not Disturb holds new ones back until it's turned off.
+//! Do Not Disturb holds new ones back until it's turned off, and Apps...
+//! has which programs' pop up in the corner at all (`--apps` opens there;
+//! `--off NAME` and `--on NAME` are the pop-ups' own right-click menu's).
 
 use ferro_gfx::{color, ellipsize, text_width, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{Key, Keymap, Res};
@@ -13,16 +15,36 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
 mod json;
+mod off;
 
-const W: i32 = 420;
+use off::Off;
+
+const W: i32 = 440;
 const H: i32 = 480;
 const ROW_H: i32 = 52;
 const LIST: Rect = Rect::new(10, 10, W - 20, H - 56);
 
 /// Where the notes go in it, and what takes up the room of a bigger window.
 const ROWS: Rect = Rect::new(LIST.x, LIST.y + 4, LIST.w, LIST.h - 4);
-const ZONES: Zones = &[(0, &[(200, 400)]), (H - 44, &[(292, 328)])];
+const ZONES: Zones = &[(0, &[(200, 400)]), (H - 44, &[(268, 290)])];
 const BANDS: Bands = &[(100, 400)];
+
+/// The programs, in the other view, under what it says of them.
+const APP_H: i32 = 24;
+const APPS: Rect = Rect::new(LIST.x, LIST.y + 40, LIST.w, LIST.h - 44);
+
+/// The programs heard from since logging in, and those that are off, by
+/// name; and whether each one's pop up.
+fn programs(notes: &[Note], off: &[String]) -> Vec<(String, bool)> {
+    let mut all: Vec<(String, bool)> = off.iter().map(|a| (a.clone(), false)).collect();
+    for n in notes.iter().filter(|n| !n.app.trim().is_empty()) {
+        if !all.iter().any(|(a, _)| *a == n.app) {
+            all.push((n.app.clone(), true));
+        }
+    }
+    all.sort_by_key(|(a, _)| a.to_lowercase());
+    all
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Note {
@@ -73,15 +95,39 @@ fn load() -> (Vec<Note>, bool) {
     (notes, paused)
 }
 
-fn buttons() -> (Rect, Rect, Rect) {
-    let y = H - 38;
-    (Rect::new(10, y, 120, 26), Rect::new(140, y, 150, 26), Rect::new(W - 90, y, 80, 26))
+/// Turns a program's pop-ups off or on, for dunst too.
+fn set(app: &str, off: bool) -> Result<(), String> {
+    let rules = Off::here().ok_or("There's no home folder to keep it in.")?;
+    rules.set(app, off).map_err(|e| format!("It couldn't be kept: {e}"))?;
+    dunstctl(&["reload"]).map(|_| ()).ok_or_else(|| "It counts from the next time you log in.".to_owned())
 }
 
-fn draw(s: &mut Surface, notes: &[Note], paused: bool, scroll: usize) {
+fn buttons() -> (Rect, Rect, Rect, Rect) {
+    let y = H - 38;
+    (Rect::new(10, y, 90, 26), Rect::new(106, y, 158, 26), Rect::new(294, y, 70, 26), Rect::new(W - 70, y, 60, 26))
+}
+
+fn draw_apps(s: &mut Surface, apps: &[(String, bool)], scroll: usize) {
+    let room = ((s.place(LIST).w - 20) / GLYPH_W) as usize;
+    let said = if apps.is_empty() { "No program has shown a notification yet." } else { "Checked programs pop up in the corner." };
+    s.text(LIST.x + 10, LIST.y + 10, &ellipsize(said, room), color::BLACK);
+    s.text(LIST.x + 10, LIST.y + 23, &ellipsize("The others' only go in the list.", room), color::SHADOW);
+    s.rows(APPS, APP_H, |s, rows| {
+        for (k, (app, on)) in apps.iter().skip(scroll).take(rows).enumerate() {
+            let line = format!("{} {app}", if *on { "[v]" } else { "[ ]" });
+            s.text(LIST.x + 10, APPS.y + k as i32 * APP_H + 8, &ellipsize(&line, room), color::BLACK);
+        }
+    });
+}
+
+fn draw(s: &mut Surface, notes: &[Note], paused: bool, scroll: usize, apps: Option<&[(String, bool)]>) {
     s.fill(Rect::new(0, 0, W, H), color::FACE);
+    draw_buttons(s, notes, paused, apps.is_some());
     s.fill(LIST, color::WHITE);
     s.bevel(LIST, Bevel::Sunken);
+    if let Some(apps) = apps {
+        return draw_apps(s, apps, scroll);
+    }
     let room = ((s.place(LIST).w - 20) / GLYPH_W) as usize;
     if notes.is_empty() {
         let said = "No new notifications";
@@ -98,13 +144,34 @@ fn draw(s: &mut Surface, notes: &[Note], paused: bool, scroll: usize) {
             s.hline(LIST.x + 6, y + ROW_H - 3, LIST.w - 12, color::LIGHT);
         }
     });
-    let (clear, dnd, close) = buttons();
+}
+
+fn draw_buttons(s: &mut Surface, notes: &[Note], paused: bool, in_apps: bool) {
+    let (clear, dnd, which, close) = buttons();
     ferro_ui::button(s, clear, "Clear All", !notes.is_empty());
     ferro_ui::button(s, dnd, if paused { "[v] Do Not Disturb" } else { "[  ] Do Not Disturb" }, true);
+    ferro_ui::button(s, which, if in_apps { "Back" } else { "Apps..." }, true);
     ferro_ui::button(s, close, "Close", true);
 }
 
 fn main() -> Res<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut in_apps = false;
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {}
+        ["--apps"] => in_apps = true,
+        [flag @ ("--off" | "--on"), app] if !app.trim().is_empty() => {
+            if let Err(e) = set(app, flag == "--off") {
+                eprintln!("ferro-notifications: {e}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        _ => {
+            eprintln!("usage: ferro-notifications [--apps | --off PROGRAM | --on PROGRAM]");
+            std::process::exit(2);
+        }
+    }
     let (conn, n) = RustConnection::connect(None)?;
     let screen = conn.setup().roots[n].clone();
     let (win, gc) = (conn.generate_id()?, conn.generate_id()?);
@@ -137,23 +204,25 @@ fn main() -> Res<()> {
     let keymap = Keymap::load(&conn)?;
     let (mut notes, mut paused) = load();
     let mut scroll = 0usize;
-    let paint = |notes: &[Note], paused: bool, scroll: usize| -> Res<()> {
+    let off = || Off::here().map(|o| o.apps()).unwrap_or_default();
+    let mut apps = programs(&notes, &off());
+    let paint = |notes: &[Note], paused: bool, scroll: usize, apps: Option<&[(String, bool)]>| -> Res<()> {
         let mut s = fit.surface(ZONES, BANDS);
-        draw(&mut s, notes, paused, scroll);
+        draw(&mut s, notes, paused, scroll, apps);
         fit.show(&conn, gc, screen.root_depth, &s)
     };
     loop {
         let event = fit.event(conn.wait_for_event()?);
-        let rows = fit.rows(ROWS, ROW_H);
+        let last = if in_apps { apps.len().saturating_sub(fit.rows(APPS, APP_H)) } else { notes.len().saturating_sub(fit.rows(ROWS, ROW_H)) };
         match event {
-            Event::Expose(e) if e.count == 0 => paint(&notes, paused, scroll)?,
+            Event::Expose(e) if e.count == 0 => paint(&notes, paused, scroll, in_apps.then_some(&apps[..]))?,
             Event::ClientMessage(cm) if cm.data.as_data32()[0] == wm_delete => return Ok(()),
             Event::ButtonPress(b) => {
                 let (px, py) = (i32::from(b.event_x), i32::from(b.event_y));
-                let (clear, dnd, close) = buttons();
+                let (clear, dnd, which, close) = buttons();
                 match b.detail {
                     4 => scroll = scroll.saturating_sub(1),
-                    5 => scroll = (scroll + 1).min(notes.len().saturating_sub(rows)),
+                    5 => scroll = (scroll + 1).min(last),
                     1 if clear.contains(px, py) => {
                         dunstctl(&["history-clear"]);
                         (notes, paused) = load();
@@ -163,20 +232,38 @@ fn main() -> Res<()> {
                         dunstctl(&["set-paused", "toggle"]);
                         (notes, paused) = load();
                     }
+                    1 if which.contains(px, py) => {
+                        in_apps = !in_apps;
+                        (notes, paused) = load();
+                        apps = programs(&notes, &off());
+                        scroll = 0;
+                    }
                     1 if close.contains(px, py) => return Ok(()),
+                    1 if in_apps && APPS.contains(px, py) => {
+                        let Some((app, on)) = fit.row(APPS, APP_H).and_then(|k| apps.get(scroll + k)) else { continue };
+                        if let Err(e) = set(app, *on) {
+                            eprintln!("ferro-notifications: {e}");
+                        }
+                        // As it's kept, whatever came of that. (Those on
+                        // again stay in the list, to be told apart.)
+                        let off = off();
+                        for (a, on) in &mut apps {
+                            *on = !off.contains(a);
+                        }
+                    }
                     _ => continue,
                 }
-                paint(&notes, paused, scroll)?;
+                paint(&notes, paused, scroll, in_apps.then_some(&apps[..]))?;
             }
             Event::KeyPress(k) => match keymap.typed(&k) {
                 Key::Escape | Key::Enter => return Ok(()),
                 Key::Up => {
                     scroll = scroll.saturating_sub(1);
-                    paint(&notes, paused, scroll)?;
+                    paint(&notes, paused, scroll, in_apps.then_some(&apps[..]))?;
                 }
                 Key::Down => {
-                    scroll = (scroll + 1).min(notes.len().saturating_sub(rows));
-                    paint(&notes, paused, scroll)?;
+                    scroll = (scroll + 1).min(last);
+                    paint(&notes, paused, scroll, in_apps.then_some(&apps[..]))?;
                 }
                 _ => {}
             },
@@ -196,6 +283,8 @@ mod tests {
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[0], Note { app: "Drives".into(), summary: "STICK is ready".into(), body: "Open it from My Computer.".into() });
         assert_eq!(notes[1].body, "a & b");
+        let named = |a: &str, on| (a.to_owned(), on);
+        assert_eq!(programs(&notes, &["Mail".into(), "Drives".into()]), [named("Drives", false), named("LibreWolf", true), named("Mail", false)]);
         assert!(parse("").is_empty());
         assert!(parse("{\"data\":[[]]}").is_empty());
     }

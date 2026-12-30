@@ -158,6 +158,11 @@ pub fn load_associations() -> Vec<AssociationEntry> {
                 if old_pdf_default(&ext, &cmd) && leaflet_installed() {
                     cmd = "leaflet %f".to_string();
                 }
+                // Folio or Leaflet run from a copy of its own that's gone: the
+                // installed one.
+                if let Some(own) = moved_app(&cmd) {
+                    cmd = own;
+                }
                 if let Some(entry) = map.get_mut(&ext) {
                     entry.command = cmd;
                 } else {
@@ -183,6 +188,18 @@ fn old_archive_default(ext: &str, cmd: &str) -> bool {
 /// Anything else there (a PDF program someone chose) is theirs, and kept.
 fn old_pdf_default(ext: &str, cmd: &str) -> bool {
     ext == "pdf" && cmd.split_whitespace().eq(["xdg-open", "%f"])
+}
+
+/// The command for Folio or Leaflet as installed, if `cmd` runs a copy of
+/// one from a folder it isn't in any more
+/// (`python3 /home/you/text/folio.py %f`, from before they came with FerroOS).
+fn moved_app(cmd: &str) -> Option<String> {
+    let gone = ferro_share::missing_file(cmd)?;
+    match gone.file_name()?.to_str()? {
+        "folio.py" => Some("folio %f".into()),
+        "leaflet.py" => Some("leaflet %f".into()),
+        _ => None,
+    }
 }
 
 /// Whether Leaflet is here (it can be uninstalled, or held back from an
@@ -877,6 +894,14 @@ pub fn resolve_command_for_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_of_folio_that_is_gone_becomes_the_installed_one() {
+        assert_eq!(moved_app("python3 /no/such/folder/folio.py %f").as_deref(), Some("folio %f"));
+        assert_eq!(moved_app("python3 \"/no/such folder/leaflet.py\" %f").as_deref(), Some("leaflet %f"));
+        assert_eq!(moved_app("python3 /no/such/folder/mine.py %f"), None, "someone's own program: left as it is");
+        assert_eq!(moved_app("folio %f"), None);
+    }
 
     #[test]
     fn old_archive_defaults_go_to_the_archive_window() {

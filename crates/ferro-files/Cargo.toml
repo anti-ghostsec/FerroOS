@@ -9,6 +9,7 @@ license.workspace = true
 ferro-gfx.workspace = true
 ferro-path.workspace = true
 ferro-ui.workspace = true
+ferro-bus.workspace = true
 ferro-associations.workspace = true
 ferro-meta.workspace = true
 ferro-restrict.workspace = true

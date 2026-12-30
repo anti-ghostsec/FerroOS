@@ -824,6 +824,7 @@ EOF
 mkdir -p /etc/xdg /etc/skel/.config
 cat >/etc/xdg/mimeapps.list <<'EOF'
 [Default Applications]
+inode/directory=ferro-files.desktop
 x-scheme-handler/http=wisp.desktop
 x-scheme-handler/https=wisp.desktop
 text/html=wisp.desktop
@@ -857,6 +858,11 @@ case "$TARGET" in
         fi
         ;;
 esac
+# A folder, by its path or as file:///...: File Explorer. (Handed on, it went
+# to the browser, or to GNOME's file manager, which isn't here.)
+if command -v ferro-files >/dev/null 2>&1 && ferro-files --is-folder "$TARGET"; then
+    exec ferro-files "$TARGET"
+fi
 # Files, and links while Wisp isn't installed: another browser may be.
 if [ -x /usr/bin/xdg-open ]; then
     exec /usr/bin/xdg-open "$@"

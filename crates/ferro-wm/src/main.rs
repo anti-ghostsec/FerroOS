@@ -21,6 +21,7 @@ mod battery;
 mod desktop;
 mod frame;
 mod idle;
+mod popups;
 mod search;
 mod tray;
 mod windows;
@@ -253,6 +254,10 @@ enum Drag {
 
 struct Wm {
     conn: RustConnection,
+    /// Whose notifications are popped up, for their right-click menu.
+    popups: popups::Popups,
+    /// The window they're shown in (dunst's).
+    popup_windows: Vec<Window>,
     root: Window,
     screen_w: i32,
     screen_h: i32,
@@ -439,6 +444,12 @@ enum Choice {
     WindowMaximize(Window),
     WindowClose(Window),
     ToggleShowDesktop,
+    /// The notification pop-up right-clicked, closed: its window, and where.
+    ClosePopup {
+        window: Window,
+        x: i16,
+        y: i16,
+    },
     /// A window to another desktop (or, `workspaces::ALL`, to all of them).
     MoveToDesktop {
         frame: Window,
@@ -531,6 +542,7 @@ impl Menu {
                 Choice::WindowRestore(_) => Item::entry("Restore", None, false),
                 Choice::WindowMinimize(_) => Item::entry("Minimize", None, false),
                 Choice::WindowMaximize(_) => Item::entry("Maximize", None, false),
+                Choice::ClosePopup { .. } => Item::entry("Close", None, false),
                 Choice::WindowClose(_) => Item::entry("Close", None, false),
                 Choice::ToggleShowDesktop => Item::entry("Show the desktop", Some(icons::COMPUTER), false),
                 Choice::MoveToDesktop { label, .. } => Item::entry(label, None, false),
@@ -1150,6 +1162,8 @@ fn run() -> Res<()> {
         window_store,
         pinned_apps,
         last_title_click: None,
+        popups: popups::Popups::start(),
+        popup_windows: Vec::new(),
         last_desktop_click: None,
         depth: screen.root_depth,
         visual: screen.root_visual,
@@ -1229,6 +1243,8 @@ fn run() -> Res<()> {
         // it ended): into the taskbar again, not framed as windows.
         if !attrs.override_redirect && wm.is_tray_icon(win) {
             wm.dock(win)?;
+        } else if attrs.map_state == MapState::VIEWABLE && attrs.override_redirect {
+            wm.popup_shown(win)?;
         } else if attrs.map_state == MapState::VIEWABLE && !attrs.override_redirect {
             wm.manage(win, true)?;
         }
@@ -2012,6 +2028,81 @@ impl Wm {
         self.spawn_menu(x, Some(y), choices, false, bar::CONTEXT_MENU_W, None)
     }
 
+    /// A window that isn't the desktop's to frame came up. If it's the
+    /// notifications' (dunst's), its right clicks come here: it can only
+    /// close what's clicked, where people expect a menu.
+    fn popup_shown(&mut self, window: Window) -> Res<()> {
+        // (Gone again already is nothing to mind.)
+        let class = self.conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 64)?.reply();
+        if !class.is_ok_and(|c| c.value.split(|&b| b == 0).nth(1) == Some(b"Dunst")) {
+            return Ok(());
+        }
+        let _ = self.conn.grab_button(
+            false,
+            window,
+            EventMask::BUTTON_PRESS,
+            GrabMode::ASYNC,
+            GrabMode::ASYNC,
+            NONE,
+            NONE,
+            ButtonIndex::M3,
+            ModMask::ANY,
+        )?;
+        if !self.popup_windows.contains(&window) {
+            self.popup_windows.push(window);
+        }
+        Ok(())
+    }
+
+    /// The menu of a notification popped up in the corner: no more from
+    /// that program, where to have them again, or close it.
+    fn open_popup_menu(&mut self, e: ButtonPressEvent) -> Res<()> {
+        let mut choices: Vec<Choice> = self
+            .popups
+            .apps()
+            .into_iter()
+            .map(|(app, ids)| Choice::Found {
+                label: format!("Turn off pop-ups from {}", ferro_gfx::ellipsize(app.trim(), 28)),
+                // No more of them, and the ones there now go.
+                command: format!("ferro-notifications --off {}", ferro_associations::shell_quote(&app))
+                    + &ids.iter().map(|id| format!("; dunstctl close {id}")).collect::<String>(),
+                icon: icons::GLYPH_CLOSE,
+                path: None,
+            })
+            .collect();
+        if !choices.is_empty() {
+            choices.push(Choice::Separator);
+        }
+        choices.extend([
+            Choice::Action { label: "Choose which programs pop up...", command: "ferro-notifications --apps".into(), icon: None },
+            Choice::Separator,
+            Choice::ClosePopup { window: e.event, x: e.event_x, y: e.event_y },
+        ]);
+        self.spawn_menu(i32::from(e.root_x), Some(i32::from(e.root_y)), choices, false, bar::CONTEXT_MENU_W, None)
+    }
+
+    /// Closes one: dunst does that itself on a right click let go over it,
+    /// so it's told of the one that was made.
+    fn close_popup(&mut self, window: Window, x: i16, y: i16) -> Res<()> {
+        let release = ButtonReleaseEvent {
+            response_type: BUTTON_RELEASE_EVENT,
+            detail: 3,
+            sequence: 0,
+            time: CURRENT_TIME,
+            root: self.root,
+            event: window,
+            child: NONE,
+            root_x: x,
+            root_y: y,
+            event_x: x,
+            event_y: y,
+            state: KeyButMask::BUTTON3,
+            same_screen: true,
+        };
+        self.conn.send_event(false, window, EventMask::BUTTON_RELEASE, release)?;
+        Ok(())
+    }
+
     fn spawn_menu(&mut self, x: i32, y: Option<i32>, choices: Vec<Choice>, with_band: bool, width: i32, kind: Option<SubmenuKind>) -> Res<()> {
         self.close_menu()?;
         let window = self.conn.generate_id()?;
@@ -2027,9 +2118,12 @@ impl Wm {
             kind: kind.clone(),
         };
         let items = dummy.items();
-        let layout = bar::menu_layout(&items, with_band, Some(self.work_h() - 20));
+        let mut layout = bar::menu_layout(&items, with_band, Some(self.work_h() - 20));
         let h = layout.height;
-        let w = layout.width.max(width);
+        let w = layout.width.max(width).max(if with_band || layout.cols > 1 { 0 } else { bar::menu_width(&items) });
+        if layout.cols == 1 {
+            layout.width = w;
+        }
         let pos_y = y.unwrap_or((self.work_h() - h).max(0)).clamp(0, (self.work_h() - h).max(0));
         let pos_x = x.clamp(0, (self.screen_w - w).max(0));
         let menu = Menu { window, x: pos_x, y: pos_y, choices, hover: None, with_band, width: w, layout, kind };
@@ -2356,6 +2450,10 @@ impl Wm {
                         }
                         _ => {}
                     }
+                }
+                if let Choice::ClosePopup { window, x, y } = menu.choices[i] {
+                    self.close_menu()?;
+                    return self.close_popup(window, x, y);
                 }
                 if let Choice::RefreshDesktop = menu.choices[i] {
                     self.close_menu()?;
@@ -4006,6 +4104,8 @@ impl Wm {
                 None => self.manage(e.window, false)?,
             },
             Event::ConfigureRequest(e) => self.configure_request(e)?,
+            Event::MapNotify(e) if e.override_redirect => self.popup_shown(e.window)?,
+            Event::DestroyNotify(e) if self.popup_windows.contains(&e.window) => self.popup_windows.retain(|&w| w != e.window),
             // A tray icon's own: its program hid or ended it.
             Event::UnmapNotify(e) if e.event == e.window && self.tray.has(e.window) => self.tray_unmapped(e.window)?,
             Event::DestroyNotify(e) if self.tray.has(e.window) => self.undock(e.window, false)?,
@@ -4542,6 +4642,9 @@ impl Wm {
         }
         if e.event == self.root || e.event == self.desktop_win {
             return self.root_click(e);
+        }
+        if self.popup_windows.contains(&e.event) {
+            return self.open_popup_menu(e);
         }
         // A click inside a program: forward it once its window is in front.
         if let Some(f) = self.by_client(e.event) {

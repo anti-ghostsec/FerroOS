@@ -12,6 +12,8 @@
 //! Like ferro-wm it speaks the X11 protocol itself: one static binary.
 
 mod added;
+#[cfg(unix)]
+mod bus;
 mod drives;
 mod ops;
 mod search;
@@ -1075,14 +1077,19 @@ impl Window {
             if let Some(dir) = path.parent() {
                 self.go(dir.to_path_buf())?;
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if let Some(i) = self.entries.iter().position(|e| e.real == name) {
-                    self.selected = Some(i);
-                    self.selected_set = std::iter::once(i).collect();
-                }
+                self.select_named(&name);
                 return self.paint();
             }
         }
         self.go(path)
+    }
+
+    /// Selects what's called `name` in this folder, if it's there.
+    fn select_named(&mut self, name: &str) {
+        if let Some(i) = self.entries.iter().position(|e| e.real == name) {
+            self.selected = Some(i);
+            self.selected_set = std::iter::once(i).collect();
+        }
     }
 
     /// A click on the address, or on a place down the left: true if it was.
@@ -1401,11 +1408,17 @@ impl Window {
                         if self.entries.get(i).is_some_and(|e| ops::is_archive(&e.real)) {
                             items.push(("Extract Here", MenuAction::ExtractHere));
                         }
-                        items.push(("Add to archive...", MenuAction::AddToArchive));
-                        if is_folder && self.get_clipboard().is_some() {
-                            items.push(("Paste", MenuAction::Paste));
-                        }
                         items.push(("Send To", MenuAction::Submenu(view::SUB_SEND)));
+                        items.push(("Add to archive...", MenuAction::AddToArchive));
+                        // Comic books, if turned on (View): a folder's
+                        // pictures, or the pictures selected.
+                        if self.cbz_menu {
+                            if self.selected_set.len() > 1 {
+                                items.push(("Add selection to CBZ", MenuAction::CbzSelection));
+                            } else if is_folder {
+                                items.push(("Add folder to CBZ", MenuAction::CbzFolder));
+                            }
+                        }
                         // One folder: onto the places down the left, if not there yet.
                         if is_folder && self.selected_set.len() <= 1 {
                             let path = self.entries.get(i).map(|e| self.dir.join(&e.real));
@@ -1420,21 +1433,14 @@ impl Window {
                                 }
                             }
                         }
-                        // Comic books, if turned on (View): a folder's
-                        // pictures, or the pictures selected.
-                        if self.cbz_menu {
-                            if self.selected_set.len() > 1 {
-                                items.push(("Add selection to CBZ", MenuAction::CbzSelection));
-                            } else if is_folder {
-                                items.push(("Add folder to CBZ", MenuAction::CbzFolder));
-                            }
+                        items.extend([("Cut", MenuAction::Cut), ("Copy", MenuAction::Copy)]);
+                        if is_folder && self.get_clipboard().is_some() {
+                            items.push(("Paste", MenuAction::Paste));
                         }
                         items.extend([
-                            ("Cut", MenuAction::Cut),
-                            ("Copy", MenuAction::Copy),
-                            ("Rename", MenuAction::Rename),
-                            ("Delete", MenuAction::Delete),
                             ("Create Shortcut", MenuAction::CreateShortcut),
+                            ("Delete", MenuAction::Delete),
+                            ("Rename", MenuAction::Rename),
                             ("Properties", MenuAction::Properties),
                         ]);
                         items
@@ -1444,19 +1450,22 @@ impl Window {
                 _ => {
                     self.selected = None;
                     self.selected_set.clear();
-                    // As Windows has it: View and Refresh first, then Paste
-                    // and New.
+                    // As Windows has it: View and Refresh first, then Paste,
+                    // then New.
                     let mut items = vec![
                         ("View", MenuAction::Submenu(view::SUB_VIEW)),
                         ("Sort by", MenuAction::Submenu(view::SUB_SORT)),
                         ("Refresh", MenuAction::Refresh),
                     ];
                     if !self.is_my_computer {
-                        items.push(("Find...", MenuAction::Find));
                         if self.get_clipboard().is_some() {
                             items.push(("Paste", MenuAction::Paste));
                         }
-                        items.extend([("New", MenuAction::Submenu(view::SUB_NEW)), ("Open in Terminal", MenuAction::Terminal)]);
+                        items.extend([
+                            ("New", MenuAction::Submenu(view::SUB_NEW)),
+                            ("Find...", MenuAction::Find),
+                            ("Open in Terminal", MenuAction::Terminal),
+                        ]);
                     }
                     self.menu = Some(view::make_menu(px, py, items, self.w, self.h));
                 }
@@ -2869,6 +2878,14 @@ fn run() -> Res<()> {
     if matches!(args.as_slice(), [flag] if flag == "--empty-recycle-bin") {
         return ferro_associations::trash::empty().map_err(|e| format!("Couldn't empty the Recycle Bin: {e}").into());
     }
+    // `ferro-files --bus`: the session bus started it, to show folders for
+    // other programs. `--is-folder ADDRESS`: whether that's one (xdg-open).
+    #[cfg(unix)]
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["--bus"] => return bus::serve().map_err(Into::into),
+        ["--is-folder", address] => std::process::exit(i32::from(!bus::path_of(address).is_some_and(|p| p.is_dir()))),
+        _ => {}
+    }
     if let [flag, archive] = args.as_slice() {
         if flag == "--extract" {
             return ops::extract_here(Path::new(archive)).map(|_| ()).map_err(Into::into);
@@ -2881,10 +2898,19 @@ fn run() -> Res<()> {
         _ => None,
     };
     let (drives, detected) = drives::system_drives_with_detected();
-    let raw_arg = match &delete {
-        Some(p) => p.parent().map(|d| d.to_string_lossy().into_owned()),
+    // `ferro-files --select PATH`: the folder it's in, with it selected (a
+    // folder too, which without this is opened itself).
+    let select = match args.as_slice() {
+        [flag, path] if flag == "--select" => Some(PathBuf::from(path)),
+        _ => None,
+    };
+    let raw_arg = match delete.as_ref().or(select.as_ref()) {
+        Some(p) => p.parent().or(Some(p)).map(|d| d.to_string_lossy().into_owned()),
         None => std::env::args().nth(1),
     };
+    // Another program's `file:///home/you/Documents` is that folder.
+    #[cfg(unix)]
+    let raw_arg = raw_arg.map(|a| if a.starts_with("file:") { bus::path_of(&a).map_or(a, |p| p.to_string_lossy().into_owned()) } else { a });
     let open_my_computer = match &raw_arg {
         None => true,
         Some(a) => a == "My Computer" || a == "::",
@@ -3017,6 +3043,10 @@ fn run() -> Res<()> {
     } else {
         // A file (Open file location): its folder, with it selected.
         window.go_typed(&start.unwrap_or_else(|| "/".into()))?;
+    }
+    if let Some(name) = select.as_ref().and_then(|p| p.file_name()) {
+        window.select_named(&name.to_string_lossy());
+        window.paint()?;
     }
     if let Some(path) = delete {
         window.recycle(vec![path])?;

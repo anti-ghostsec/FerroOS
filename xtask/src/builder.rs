@@ -730,6 +730,7 @@ pub fn wm_test() {
         "ferro-usbkill",
         "ferro-settings",
         "ferro-jail",
+        "ferro-notifications",
     ]
     .iter()
     .map(|name| (format!("in/{name}"), fs::read(crate::build_static(name)).unwrap_or_else(|e| panic!("{name}: {e}"))))
@@ -748,6 +749,7 @@ pub fn wm_test() {
             "mpv/ferro-delete.lua",
             "mpv/ferro-menu.lua",
             "mpv/ferro-awake.lua",
+            "dunst/50-ferro.conf",
             "ferro-vpn",
             "harden.sh",
             "ferro-update",

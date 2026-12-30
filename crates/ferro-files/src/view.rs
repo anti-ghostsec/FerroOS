@@ -430,7 +430,7 @@ fn draw_menu(s: &mut Surface, m: &ContextMenu) {
     s.fill(r, color::FACE);
     s.bevel(r, Bevel::Window);
     for (i, (label, action)) in m.items.iter().enumerate() {
-        let iy = r.y + 3 + i as i32 * MENU_ITEM_H;
+        let iy = r.y + item_y(&m.items, i);
         let item_r = Rect::new(r.x + 3, iy, r.w - 6, MENU_ITEM_H);
         let lit = m.hover == Some(i) || m.sub.as_ref().is_some_and(|(k, _)| *action == MenuAction::Submenu(*k));
         let fg = if lit {
@@ -448,8 +448,8 @@ fn draw_menu(s: &mut Surface, m: &ContextMenu) {
             s.sprite_mono(r.right() - 14, iy + (MENU_ITEM_H - 7) / 2, ferro_gfx::icons::GLYPH_SUBMENU, fg);
         }
         // A line over what starts another group.
-        if i > 0 && matches!(action, MenuAction::Cut | MenuAction::Rename | MenuAction::Properties | MenuAction::PlaceProperties) {
-            s.etched_hline(r.x + 4, iy - 1, r.w - 8);
+        if starts_group(&m.items, i) {
+            s.etched_hline(r.x + 4, iy - MENU_LINE_H / 2 - 1, r.w - 8);
         }
     }
 }
@@ -461,10 +461,55 @@ pub fn prompt_buttons(w: i32, h: i32) -> (Rect, Rect) {
 }
 
 const MENU_ITEM_H: i32 = 20;
+/// The room a line between two groups of items takes.
+const MENU_LINE_H: i32 = 8;
 pub const MENU_W: i32 = 170;
 
+/// Which group of its menu an item is in, as Windows keeps them: opening
+/// it, what's done with it, the clipboard, changing it, its Properties.
+/// Items of one group stand together, a line between it and the next.
+fn group(action: MenuAction) -> u8 {
+    use MenuAction as A;
+    match action {
+        A::Open | A::NewWindow | A::Install | A::ExtractHere | A::PlaceOpen | A::PlaceNewWindow => 0,
+        A::ShareOnDrive | A::StopSharing | A::AddToSide => 1,
+        A::Submenu(SUB_SEND) | A::AddToArchive | A::CbzFolder | A::CbzSelection => 2,
+        A::Cut | A::Copy | A::Paste | A::EditCut | A::EditCopy | A::EditPaste | A::EditDelete => 3,
+        A::Rename
+        | A::Delete
+        | A::DeleteForGood
+        | A::CreateShortcut
+        | A::PlaceMove(_)
+        | A::PlaceRename
+        | A::PlaceRemove
+        | A::DriveRename
+        | A::DriveFormat => 4,
+        A::Properties | A::PlaceProperties => 5,
+        // The empty part of a folder: how it's shown, then what's made there.
+        A::Submenu(SUB_VIEW | SUB_SORT) | A::Refresh => 6,
+        A::Submenu(_) | A::Find | A::Terminal => 7,
+        // The menus beside.
+        A::IconSize(_) | A::SortBy(_) | A::NewFolder | A::SendDesktop => 8,
+        A::ToggleHidden | A::ToggleCbzMenu | A::SortUp(_) | A::NewDocument | A::SendTo(_) => 9,
+        A::Share => 10,
+        A::EditUndo => 11,
+        A::EditSelectAll => 12,
+    }
+}
+
+/// Whether there's a line over item `i`.
+fn starts_group(items: &[(&'static str, MenuAction)], i: usize) -> bool {
+    i > 0 && group(items[i - 1].1) != group(items[i].1)
+}
+
+/// How far down its menu item `i` starts (one past the last: where they end).
+fn item_y(items: &[(&'static str, MenuAction)], i: usize) -> i32 {
+    let lines = (0..items.len().min(i + 1)).filter(|&k| starts_group(items, k)).count() as i32;
+    3 + i as i32 * MENU_ITEM_H + lines * MENU_LINE_H
+}
+
 pub fn make_menu(x: i32, y: i32, items: Vec<(&'static str, MenuAction)>, w: i32, h: i32) -> ContextMenu {
-    let mh = items.len() as i32 * MENU_ITEM_H + 6;
+    let mh = item_y(&items, items.len()) + 3;
     let mw = menu_width(&items);
     let mx = x.clamp(2, (w - mw - 4).max(2));
     let my = y.clamp(TOOLBAR_H, (h - mh - 4).max(TOOLBAR_H));
@@ -480,7 +525,7 @@ fn menu_width(items: &[(&'static str, MenuAction)]) -> i32 {
 /// Opens `items` beside item `idx` of `menu` (to its right, or its left
 /// where the window ends), ticking `checked`.
 pub fn open_sub(menu: &mut ContextMenu, idx: usize, kind: u8, items: Vec<(&'static str, MenuAction)>, checked: Vec<usize>, w: i32, h: i32) {
-    let y = menu.rect.y + idx as i32 * MENU_ITEM_H;
+    let y = menu.rect.y + item_y(&menu.items, idx) - 3;
     let right = menu.rect.right() - 3;
     let sw = menu_width(&items);
     let x = if right + sw <= w - 4 { right } else { menu.rect.x - sw + 3 };
@@ -494,8 +539,8 @@ pub fn menu_item_at(menu: &ContextMenu, x: i32, y: i32) -> Option<usize> {
     if !menu.rect.contains(x, y) {
         return None;
     }
-    let idx = ((y - menu.rect.y - 3) / MENU_ITEM_H).max(0) as usize;
-    (idx < menu.items.len()).then_some(idx)
+    let y = y - menu.rect.y;
+    (0..menu.items.len()).find(|&i| (0..MENU_ITEM_H).contains(&(y - item_y(&menu.items, i))))
 }
 
 /// What's at `(x, y)`: in the menu beside first, then this one.
@@ -503,11 +548,7 @@ pub fn menu_hit(menu: &ContextMenu, x: i32, y: i32) -> Option<(usize, MenuAction
     if let Some(hit) = menu.sub.as_ref().and_then(|(_, sub)| menu_hit(sub, x, y)) {
         return Some(hit);
     }
-    if !menu.rect.contains(x, y) {
-        return None;
-    }
-    let idx = ((y - menu.rect.y - 3) / MENU_ITEM_H).max(0) as usize;
-    menu.items.get(idx).map(|(_, act)| (idx, *act))
+    menu_item_at(menu, x, y).map(|i| (i, menu.items[i].1))
 }
 
 pub fn has_scrollbar(w: i32, h: i32, count: usize) -> bool {
@@ -1087,7 +1128,20 @@ mod tests {
     fn context_menu_hit_testing() {
         let menu = make_menu(50, 50, vec![("Open", MenuAction::Open), ("Delete", MenuAction::Delete)], 520, 360);
         assert_eq!(menu_hit(&menu, 60, 55), Some((0, MenuAction::Open)));
-        assert_eq!(menu_hit(&menu, 60, 75), Some((1, MenuAction::Delete)));
+        assert_eq!(menu_hit(&menu, 60, 77), None, "the line between two groups is nobody's");
+        assert_eq!(menu_hit(&menu, 60, 85), Some((1, MenuAction::Delete)));
         assert_eq!(menu_hit(&menu, 250, 55), None);
+    }
+
+    #[test]
+    fn a_line_between_groups_of_a_menu() {
+        let items = vec![("Open", MenuAction::Open), ("Cut", MenuAction::Cut), ("Copy", MenuAction::Copy), ("Properties", MenuAction::Properties)];
+        assert_eq!((0..4).map(|i| starts_group(&items, i)).collect::<Vec<_>>(), [false, true, false, true]);
+        let menu = make_menu(50, 50, items, 520, 360);
+        assert_eq!(menu.rect.h, 4 * MENU_ITEM_H + 2 * MENU_LINE_H + 6);
+        for i in 0..4 {
+            let y = menu.rect.y + item_y(&menu.items, i) + MENU_ITEM_H / 2;
+            assert_eq!(menu_item_at(&menu, 60, y), Some(i));
+        }
     }
 }

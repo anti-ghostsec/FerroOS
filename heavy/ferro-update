@@ -467,6 +467,29 @@ if [ -x /usr/local/bin/ferro-wisp-update ]; then
     /usr/local/bin/ferro-wisp-update || true
 fi
 
+# Folders other programs open, and "Show in folder" in them: File Explorer
+# (v1.0.150). Before, they went to the browser, or asked for GNOME's.
+if [ -f /usr/local/share/ferro/filemanager1.service ]; then
+    install -D -m 644 /usr/local/share/ferro/filemanager1.service \
+        /usr/local/share/dbus-1/services/org.freedesktop.FileManager1.service
+fi
+if [ -f /usr/local/share/applications/ferro-files.desktop ]; then
+    # FILE: File Explorer for folders, where nothing else is chosen.
+    folder_default='folder_default() {
+        [ -f "$1" ] && grep -q "^\[Default Applications\]" "$1" || return 0
+        grep -q "^inode/directory=" "$1" || sed -i "/^\[Default Applications\]/a inode/directory=ferro-files.desktop" "$1"
+    }'
+    eval "$folder_default"
+    folder_default /etc/xdg/mimeapps.list
+    folder_default /etc/skel/.config/mimeapps.list
+    # Each person's own, as them.
+    getent passwd | while IFS=: read -r name _ uid gid _ home _; do
+        [ "$uid" -ge 1000 ] 2>/dev/null && [ "$uid" -lt 60000 ] && [ -d "$home" ] || continue
+        as_owner "$uid" "$gid" sh -c "$folder_default"'
+            folder_default "$1/.config/mimeapps.list"' sh "$home"
+    done
+fi
+
 # Folio, FerroOS's own text editor, took Geany's place (v1.0.58): the
 # default for text files, everyone's file associations, then its own newest
 # build (signed, like Wisp's).

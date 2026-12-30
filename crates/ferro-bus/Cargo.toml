@@ -1,0 +1,10 @@
+[package]
+name = "ferro-bus"
+description = "The little of the session bus (D-Bus) FerroOS's own programs speak themselves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Who we are, for the bus to check.
+libc.workspace = true

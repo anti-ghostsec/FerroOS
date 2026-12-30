@@ -126,18 +126,24 @@ pub fn pinned_icon(exec: &str) -> Icon {
 pub fn task_icon(class: &str) -> Option<Icon> {
     let class = class.to_ascii_lowercase();
     match class.as_str() {
-        "ferro-files" | "ferro-archive" => Some(icons::FOLDER),
+        "ferro-files" | "ferro-share" => Some(icons::FOLDER),
+        "ferro-archive" => Some(icons::ARCHIVE),
+        "ferro-viewer" => Some(icons::PICTURE),
+        "ferro-xgate" | "ferro-askpass" => Some(icons::KEY),
+        "ferro-snip" => Some(icons::CAMERA),
         "ferro-network" => Some(icons::NETWORK),
         "ferro-taskmgr" => Some(icons::TASKMGR),
-        "ferro-drives" => Some(icons::DRIVE),
-        "ferro-info" | "ferro-appearance" | "ferro-updates" => Some(icons::COMPUTER),
-        "ferro-properties" | "ferro-notifications" => Some(icons::FILE),
+        "ferro-drives" | "ferro-backup" => Some(icons::DRIVE),
+        "ferro-info" | "ferro-appearance" | "ferro-updates" | "ferro-program-props" => Some(icons::COMPUTER),
+        "ferro-properties" | "ferro-notifications" | "ferro-associations" | "ferro-clipboard" => Some(icons::FILE),
         "ferro-datetime" => Some(icons::CLOCK),
         "ferro-volume" | "ferro-enhancer" => Some(icons::SPEAKER),
         _ if class.starts_with("ferro-settings") || class.starts_with("ferro-programs") => Some(icons::COMPUTER),
         "alacritty" | "lxterminal" | "xterm" => Some(icons::TERMINAL),
-        "folio" | "leaflet" | "ferro-viewer" => Some(icons::FILE),
-        "mpv" => Some(icons::SPEAKER),
+        // (As Python programs they call their windows by their file.)
+        "folio" | "folio.py" | "leaflet" | "leaflet.py" => Some(icons::FILE),
+        _ if class.starts_with("mpv") => Some(icons::VIDEO),
+        _ if class.contains("pawkey") => Some(icons::KEY),
         _ if class.ends_with("wisp") => Some(icons::BROWSER),
         _ => None,
     }
@@ -578,6 +584,16 @@ pub fn menu_layout(items: &[Item], with_band: bool, max_h: Option<i32>) -> MenuL
     MenuLayout { width, height, cols, items_per_col, col_width: CONTEXT_MENU_W }
 }
 
+/// How wide a right-click menu is, for its longest line to fit.
+pub fn menu_width(items: &[Item]) -> i32 {
+    let longest = items.iter().map(|i| match i {
+        // As they're drawn: the icon's side, and the arrow of one that opens.
+        Item::Entry(e) => text_width(e.label) + if e.icon.is_some() { 34 } else { 18 } + if e.submenu { 18 } else { 4 },
+        Item::Separator => 0,
+    });
+    longest.max().unwrap_or(0).clamp(CONTEXT_MENU_W, 440)
+}
+
 pub fn item_height(item: &Item, with_band: bool) -> i32 {
     match item {
         Item::Entry(_) => {
@@ -598,8 +614,8 @@ pub fn menu_height(items: &[Item], with_band: bool) -> i32 {
 
 /// Which item (by index) is at `(x, y)`, if it's one that can be chosen.
 #[allow(dead_code)]
-pub fn menu_hit(items: &[Item], x: i32, y: i32, with_band: bool) -> Option<usize> {
-    let (band_w, menu_w) = if with_band { (MENU_BANNER_W, START_MENU_W) } else { (0, CONTEXT_MENU_W) };
+pub fn menu_hit(items: &[Item], x: i32, y: i32, with_band: bool, menu_w: i32) -> Option<usize> {
+    let band_w = if with_band { MENU_BANNER_W } else { 0 };
     if !(band_w + 3..menu_w - 3).contains(&x) {
         return None;
     }
@@ -630,7 +646,7 @@ pub fn menu_hit_with_layout(items: &[Item], x: i32, y: i32, with_band: bool, lay
         }
         return None;
     }
-    menu_hit(items, x, y, with_band)
+    menu_hit(items, x, y, with_band, layout.width)
 }
 
 /// The middle of item `idx`, in menu coordinates: where a click on it
@@ -922,11 +938,11 @@ mod tests {
             Item::entry("Shut Down...", Some(icons::COMPUTER), false),
         ];
         assert_eq!(menu_height(&items, true), 3 * START_ITEM_H + MENU_SEP_H + 6);
-        assert_eq!(menu_hit(&items, 100, 5, true), Some(0));
-        assert_eq!(menu_hit(&items, 100, 3 + START_ITEM_H + 2, true), Some(1));
-        assert_eq!(menu_hit(&items, 100, 3 + 2 * START_ITEM_H + 3, true), None);
-        assert_eq!(menu_hit(&items, 100, 3 + 2 * START_ITEM_H + MENU_SEP_H + 2, true), Some(3));
-        assert_eq!(menu_hit(&items, 5, 5, true), None);
+        assert_eq!(menu_hit(&items, 100, 5, true, START_MENU_W), Some(0));
+        assert_eq!(menu_hit(&items, 100, 3 + START_ITEM_H + 2, true, START_MENU_W), Some(1));
+        assert_eq!(menu_hit(&items, 100, 3 + 2 * START_ITEM_H + 3, true, START_MENU_W), None);
+        assert_eq!(menu_hit(&items, 100, 3 + 2 * START_ITEM_H + MENU_SEP_H + 2, true, START_MENU_W), Some(3));
+        assert_eq!(menu_hit(&items, 5, 5, true, START_MENU_W), None);
         let mut s = Surface::new(START_MENU_W as usize, menu_height(&items, true) as usize);
         draw_menu(&mut s, &items, Some(0), true);
         assert_eq!(s.pixels()[5 * START_MENU_W as usize + 150], color::NAVY);
@@ -935,7 +951,7 @@ mod tests {
     #[test]
     fn context_menu_without_band() {
         let items = [Item::entry("New Folder", Some(icons::FOLDER), false), Item::entry("Open in Terminal", Some(icons::TERMINAL), false)];
-        assert_eq!(menu_hit(&items, 50, 8, false), Some(0));
+        assert_eq!(menu_hit(&items, 50, 8, false, CONTEXT_MENU_W), Some(0));
         let mut s = Surface::new(CONTEXT_MENU_W as usize, menu_height(&items, false) as usize);
         draw_menu(&mut s, &items, None, false);
         assert_eq!(s.pixels()[5 * CONTEXT_MENU_W as usize + 5], color::FACE);

@@ -517,6 +517,23 @@ Type=Application
 Name=My Computer
 Exec=ferro-files "My Computer"
 EOF
+# Folders other programs open (not in the Start menu: My Computer is).
+cat >$R/usr/local/share/applications/ferro-files.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=File Explorer
+Exec=ferro-files %u
+MimeType=inode/directory;
+NoDisplay=true
+EOF
+# "Show in folder" in other programs: the session bus starts File Explorer
+# to answer. (Kept in share/ferro too, which updates bring.)
+cat >$R/usr/local/share/ferro/filemanager1.service <<'EOF'
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=/usr/local/bin/ferro-files --bus
+EOF
+install -D -m 644 $R/usr/local/share/ferro/filemanager1.service $R/usr/local/share/dbus-1/services/org.freedesktop.FileManager1.service
 cat >$R/usr/local/share/applications/ferro-snip.desktop <<'EOF'
 [Desktop Entry]
 Type=Application

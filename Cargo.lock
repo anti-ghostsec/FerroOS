@@ -630,6 +630,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferro-bus"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "ferro-clipboard"
 version = "0.1.0"
 dependencies = [
@@ -696,6 +703,7 @@ name = "ferro-files"
 version = "0.1.0"
 dependencies = [
  "ferro-associations",
+ "ferro-bus",
  "ferro-gfx",
  "ferro-meta",
  "ferro-path",
@@ -1056,8 +1064,10 @@ name = "ferro-wm"
 version = "0.1.0"
 dependencies = [
  "ferro-associations",
+ "ferro-bus",
  "ferro-gfx",
  "ferro-sandbox",
+ "ferro-share",
  "ferro-sys",
  "ferro-ui",
  "libc",
