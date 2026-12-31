@@ -11,18 +11,31 @@
 # the same with those first, without the desktop's share, to compare.
 #
 # Last, the same with compressed memory (ferro-compress), at two moments: as
-# the programs start being compressed, and with that full too.
+# the programs start being compressed, and with that full too. And then as on
+# a computer whose owner has set up more: compressed memory without a limit
+# and a swap file, on an encrypted disk that isn't quick, with programs that
+# keep using more than there is memory for.
+#
+# FERRO_ONLY=disk: only that last one.
 
 fail() { echo "FERRO-BUILD-FAILED: $*"; exit 1; }
 
+# (init.sh takes a second disk for swap: here it's for the last round.)
+swapoff /dev/vdb && dd if=/dev/zero of=/dev/vdb bs=1M count=1 2>/dev/null || fail "the second disk"
+
 apt-get update -q >/tmp/apt.log 2>&1 && apt-get install -y -q --no-install-recommends \
-    xserver-xorg-core xserver-xorg-video-dummy xauth x11-apps x11-utils python3 python3-xlib squashfs-tools procps kmod >>/tmp/apt.log 2>&1 || {
+    xserver-xorg-core xserver-xorg-video-dummy xauth x11-apps x11-utils python3 python3-xlib squashfs-tools procps kmod cryptsetup-bin dmsetup e2fsprogs >>/tmp/apt.log 2>&1 || {
     tail -20 /tmp/apt.log
     fail "apt-get install"
 }
 # This kernel's driver for compressed memory, which the installer leaves out.
 mkdir /tmp/k && (cd /tmp/k && apt-get download -q "linux-image-$(uname -r)" >>/tmp/apt.log 2>&1 && dpkg-deb --fsys-tarfile *.deb | tar -xf - --wildcards '*/zram.ko*' '*/lz4*.ko*' '*/modules.builtin*' '*/modules.order') || { tail -5 /tmp/apt.log; fail "zram's driver"; }
-mkdir -p /lib/modules && cp -r "$(find /tmp/k -type d -path '*lib/modules/*' -name "$(uname -r)")" /lib/modules/ && depmod && rm -rf /tmp/k || fail "zram's driver: depmod"
+K=$(find /tmp/k -type d -path '*lib/modules/*' -name "$(uname -r)")
+mkdir -p /tmp/k2 && (cd /tmp/k && dpkg-deb --fsys-tarfile *.deb | tar -xf - -C /tmp/k2) && [ -e /tmp/k2/lib ] || ln -s usr/lib /tmp/k2/lib
+depmod -b /tmp/k2 "$(uname -r)"
+for m in dm-crypt xts aesni_intel ext4 loop; do modprobe -d /tmp/k2 $m 2>/dev/null; done
+rm -rf /tmp/k2
+mkdir -p /lib/modules && cp -r "$K" /lib/modules/ && depmod && rm -rf /tmp/k || fail "zram's driver: depmod"
 apt-get clean
 useradd -m -u 1000 -s /bin/sh person || fail "useradd"
 for p in ferro-xgate ferro-wm ferro-taskmgr; do install -m 755 /in/$p /usr/local/bin/$p || fail "install $p"; done
@@ -69,14 +82,50 @@ while True:
     for b in held[-64:]: b[::4096] = b"y" * len(b[::4096])
     if n == 1: time.sleep(0.02)
 P
+# Programs that together use more than there is, all of it over and over, as
+# many compilers at once do. Two thirds is noise: it hardly compresses.
+cat >/tmp/thrash.py <<'P'
+import os, random, sys
+held = []
+while True:
+    if len(held) < int(sys.argv[1]): held.append(bytearray(b"".join(os.urandom(2731) + b"x" * 1365 for _ in range(256))))
+    for _ in range(4):
+        b = random.choice(held)
+        for i in range(0, len(b), 4096): b[i] = (b[i] + 1) & 255
+P
+# What the desktop waits for, whenever it does: where in the kernel each of
+# its programs is, looked at 50 times a second.
+cat >/tmp/where.py <<'P'
+import collections, os, sys, time
+def rd(p):
+    try: return open(p).read()
+    except OSError: return ""
+pids = {rd(f"/proc/{p}/comm").strip(): p for p in rd("/sys/fs/cgroup/desktop/cgroup.procs").split()}
+seen = collections.Counter(); end = time.monotonic() + float(sys.argv[1]); n = 0
+def stalls(): return {l.split()[0]: int(l.split()[1]) for l in rd("/proc/vmstat").splitlines() if l.startswith(("allocstall", "pswp", "compact_stall"))}
+a = stalls()
+while time.monotonic() < end:
+    n += 1
+    for name, p in pids.items():
+        if rd(f"/proc/{p}/stat").rsplit(")", 1)[-1].split()[:1] == ["D"]:
+            seen[name + ": " + " < ".join(l.split()[-1].split("+")[0] for l in rd(f"/proc/{p}/stack").splitlines()[:14])] += 1
+    time.sleep(0.02)
+b = stalls()
+print("WAITS", n, "looks;", {k: b[k] - a[k] for k in b})
+print("WAITS desktop pressure:", rd("/sys/fs/cgroup/desktop/memory.pressure").replace("\n", " | "))
+for k, v in seen.most_common(8): print("WAITS", v, k)
+P
 mksquashfs / /dev/vda -noappend -comp gzip -quiet -no-progress -one-file-system \
     -p 'proc d 755 0 0' -p 'sys d 755 0 0' -p 'dev d 755 0 0' -p 'tmp d 1777 0 0' -p 'run d 755 0 0' \
     -e proc sys dev tmp in run builder var/lib/apt >/tmp/sq.log 2>&1 || { tail -5 /tmp/sq.log; fail "mksquashfs"; }
-mkdir -p /m && mount -t squashfs -o ro /dev/vda /m || fail "mount the disk"
-for d in proc sys dev tmp run; do mkdir -p /$d; done
-# (Folders left out of the disk need a place to mount on.)
-[ -d /m/proc ] || fail "no /proc on the disk"
-for d in proc sys dev tmp run; do mount --bind /$d /m/$d || fail "bind $d"; done
+use_disk() { # use_disk DEVICE: the programs are run from it
+    mkdir -p /m && mount -t squashfs -o ro "$1" /m || fail "mount the disk"
+    for d in proc sys dev tmp run; do mkdir -p /$d; done
+    # (Folders left out of the disk need a place to mount on.)
+    [ -d /m/proc ] || fail "no /proc on the disk"
+    for d in proc sys dev tmp run; do mount --bind /$d /m/$d || fail "bind $d"; done
+}
+use_disk /dev/vda
 mount -t cgroup2 -o memory_recursiveprot cgroup2 /sys/fs/cgroup 2>/dev/null
 mount --bind /sys/fs/cgroup /m/sys/fs/cgroup || fail "cgroups"
 echo 1 >/proc/sys/kernel/yama/ptrace_scope 2>/dev/null
@@ -161,7 +210,10 @@ print("RESULT %s: pointer usually %.1f ms, worst %s, stuck %.1f s in %d s; X clo
 if label.startswith("new"):
     def check(what, ok): print(("PASS " if ok else "FAIL ") + label + ": " + what)
     check("the pointer never waits half a second", s[-1] < 0.5)
-    check("X closes a window within 3 seconds", closed is not None and closed < 3)
+    # (The program closes the window itself: with swap on a disk it may have
+    # to be read back from there first.)
+    limit = 10 if "disk" in label else 3
+    check("X closes a window within %d seconds" % limit, closed is not None and closed < limit)
     check("the taskbar's menu opens within a second", menu is not None and menu < 1)
     check("the Task Manager opens within 3 seconds", opened is not None and opened < 3)
 P
@@ -202,7 +254,7 @@ usbkill() { # usbkill LABEL
     kill -9 "$k"; rm -rf /tmp/ports /run/ferro/usbkill-watching /etc/ferro/usbkill.conf
 }
 
-round() { # round LABEL old|new idle|full|packed (compressed memory full too)
+round() { # round LABEL old|new idle|full|packed (compressed memory full too)|disk
     mkdir -p $G/user $G/desktop
     if [ "$2" = new ]; then
         # As systemd sets them from these files.
@@ -240,7 +292,11 @@ round() { # round LABEL old|new idle|full|packed (compressed memory full too)
         rm -f /tmp/home/held /tmp/home/held.new
         for _ in 1 2 3 4 5 6 7 8; do person sh -c 'while :; do :; done' & done
         for _ in 1 2; do person sh -c 'while :; do cat /usr/lib/x86_64-linux-gnu/*.so* /usr/bin/* >/dev/null 2>&1; done' & done
-        person python3 /tmp/hog.py >/dev/null 2>&1 &
+        if [ "$3" = disk ]; then
+            for _ in 1 2 3 4 5 6 7 8; do person python3 /tmp/thrash.py 480 >/dev/null 2>&1 & done
+        else
+            person python3 /tmp/hog.py >/dev/null 2>&1 &
+        fi
         # Until it's full.
         for _ in $(seq 60); do
             hot=$(awk '/^high/ { print $2 }' $G/user/memory.events)
@@ -250,12 +306,21 @@ round() { # round LABEL old|new idle|full|packed (compressed memory full too)
         if [ "$3" = packed ]; then
             for _ in $(seq 240); do
                 [ "$(awk '/^SwapFree/ { print int($2 / 1024) }' /proc/meminfo)" -lt 150 ] || [ "$(awk '{ print ($3 > $4 * 0.95) }' /sys/block/zram0/mm_stat)" = 1 ] && break
-                [ "$(pgrep -fc hog.py)" -gt 0 ] || break
+                [ "$(pgrep -fc "hog.py|thrash.py")" -gt 0 ] || break
                 sleep 0.5
             done
         fi
-        echo "before the test: $(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MB free, filling: $(pgrep -fc hog.py)"
-        [ "$(pgrep -fc hog.py)" -gt 0 ] || echo "FAIL nothing is filling the memory"
+        if [ "$3" = disk ]; then
+            # Until the compressed memory is full and the disk is being used.
+            for _ in $(seq 120); do
+                [ "$(awk '$2 == "file" { print int($4 / 1024) }' /proc/swaps)" -gt 300 ] && break
+                sleep 0.5
+            done
+            cat /proc/swaps
+            python3 /tmp/where.py 24 &
+        fi
+        echo "before the test: $(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MB free, filling: $(pgrep -fc "hog.py|thrash.py")"
+        [ "$(pgrep -fc "hog.py|thrash.py")" -gt 0 ] || echo "FAIL nothing is filling the memory"
     fi
     XAUTHORITY=/tmp/auth timeout 120 python3 /tmp/probe.py 24 "$1" || echo "FAIL $1: the probe didn't finish"
     if [ "$2" = new ] && [ "$3" = idle ]; then
@@ -268,7 +333,7 @@ round() { # round LABEL old|new idle|full|packed (compressed memory full too)
         grep -q /desktop "/proc/$t/cgroup" 2>/dev/null && echo "PASS the Task Manager is in the desktop's share" || echo "FAIL the Task Manager's share: $(cat /proc/$t/cgroup 2>&1)"
         grep -E "ferro-taskmgr .*(connected)" /tmp/gate-new.log | grep -q "looked at" && echo "PASS the Task Manager isn't trusted with the screen" || echo "FAIL the Task Manager is trusted"
     fi
-    echo "free $(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MB; hog running: $(pgrep -fc hog.py); $(tr '\n' ' ' <$G/user/memory.events)"
+    echo "free $(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo) MB; hog running: $(pgrep -fc "hog.py|thrash.py"); $(tr '\n' ' ' <$G/user/memory.events)"
     [ "$3" = idle ] || echo "RESULT $1: the filling program held $(cat /tmp/home/held 2>/dev/null) MB"
     if grep -q zram0 /proc/swaps; then
         awk -v l="$1" '{ printf "RESULT %s: %d MB kept in %d MB of at most %d\n", l, $1 / 1048576, $3 / 1048576, $4 / 1048576 }' /sys/block/zram0/mm_stat
@@ -280,6 +345,8 @@ round() { # round LABEL old|new idle|full|packed (compressed memory full too)
     [ "$2" = old ] && umount /m/usr/local/bin
     return 0
 }
+only=$(cat /in/only 2>/dev/null)
+if [ "$only" != disk ]; then
 [ -d /in/old ] && round "old, full" old full
 round "new, idle" new idle
 round "new, full" new full
@@ -295,4 +362,24 @@ echo "the reserve before: $before; with it: $after"
 round "new, compressed, filling" new full
 round "new, compressed, full" new packed
 [ "$(cat /tmp/home/held)" -gt "$plain" ] && echo "PASS programs hold more: $(cat /tmp/home/held) MB, $plain without" || echo "FAIL programs hold no more: $(cat /tmp/home/held) MB, $plain without"
+swapoff /dev/zram0; echo 1 >/sys/block/zram0/reset
+fi
+
+# The owner's own: see the top. The kernel's settings are FerroOS's.
+sed -n 's/^\(vm\.[a-z_]*\) = \([0-9]*\)$/\1 \2/p' /in/heavy/harden.sh | while read -r k v; do echo "$v" >"/proc/sys/$(echo "$k" | tr . /)"; done
+modprobe zram num_devices=1 2>/dev/null
+echo zstd >/sys/block/zram0/comp_algorithm
+echo $(($(awk '/^MemTotal/ { print $2 }' /proc/meminfo) / 4 / 4 * 4096)) >/sys/block/zram0/disksize
+mkswap /dev/zram0 >/dev/null && swapon -p 100 /dev/zram0 || fail "their compressed memory"
+head -c 32 /dev/urandom >/tmp/key
+cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 256 --key-file /tmp/key /dev/vdb crypt </dev/null || fail "an encrypted disk"
+half=$(($(blockdev --getsz /dev/mapper/crypt) / 4))
+dmsetup create programs --table "0 $half linear /dev/mapper/crypt 0" && dmsetup create swap --table "0 $((half * 3)) linear /dev/mapper/crypt $half" || fail "its two halves"
+# (Nothing here makes their names in /dev by itself.)
+dmsetup mknodes; [ -b /dev/mapper/programs ] && [ -b /dev/mapper/swap ] || fail "the names of its two halves"
+umount -R /m && dd if=/dev/vda of=/dev/mapper/programs bs=1M count=$((half / 2048)) conv=fsync 2>/dev/null
+use_disk /dev/mapper/programs
+mount --bind /sys/fs/cgroup /m/sys/fs/cgroup
+mkfs.ext4 -q /dev/mapper/swap && mkdir -p /swap && mount /dev/mapper/swap /swap && fallocate -l 1536M /swap/file && chmod 600 /swap/file && mkswap /swap/file >/dev/null && swapon /swap/file || fail "a swap file"
+round "new, swap on a disk" new disk
 echo "== done"

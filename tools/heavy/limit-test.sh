@@ -69,12 +69,12 @@ echo "0 0 104857600 1073741824 0 0 0 0 0" >/tmp/day/zram0/mm_stat
 one=$(FERRO_USER_SLICE=/tmp/day FERRO_MEMINFO=/tmp/day/meminfo FERRO_SWAPS=/dev/null /usr/local/lib/ferro-heavy/ferro-reserve --print)
 two=$(FERRO_USER_SLICE=/tmp/day FERRO_MEMINFO=/tmp/day/meminfo FERRO_SWAPS=/tmp/day/swaps FERRO_BLOCKS=/tmp/day /usr/local/lib/ferro-heavy/ferro-reserve --print)
 check "compressed memory is allowed for" "$((${one% *} - ${two% *})) $((${one#* } - ${two#* }))" "$((924 << 20)) $((924 << 20))"
-# (The person's own, with no limit set: a third of what it holds. And a swap
+# (The person's own, with no limit set: half of what it holds. And a swap
 # file beside it takes no memory.)
 echo "0 0 104857600 0 0 0 0 0 0" >/tmp/day/zram0/mm_stat
 echo "/swapfile file 16777212 0 -2" >>/tmp/day/swaps
 two=$(FERRO_USER_SLICE=/tmp/day FERRO_MEMINFO=/tmp/day/meminfo FERRO_SWAPS=/tmp/day/swaps FERRO_BLOCKS=/tmp/day /usr/local/lib/ferro-heavy/ferro-reserve --print)
-check "and the person's own" "$((${one% *} - ${two% *})) $((${one#* } - ${two#* }))" "$((924 << 20)) $((924 << 20))"
+check "and the person's own" "$((${one% *} - ${two% *})) $((${one#* } - ${two#* }))" "$((1436 << 20)) $((1436 << 20))"
 printf 'MemTotal: 8000000 kB\n' >/tmp/day/small
 check "compressed memory: half, in at most a sixth" "$(FERRO_MEMINFO=/tmp/day/small /usr/local/lib/ferro-heavy/ferro-compress --print)" "$((4000000 << 10)) $((1333332 << 10))"
 check "nothing of the desktop's or the guards' is compressed" "$(systemctl show -p MemorySwapMax --value ferrodesktop.slice) $(systemctl show -p MemorySwapMax --value ferroguard.slice)" "0 0"

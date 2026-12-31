@@ -949,8 +949,11 @@ pub fn memory_test() {
         }
     }
     extra.push(("in/ferro-usbkill".to_owned(), fs::read(crate::build_static("ferro-usbkill")).expect("read ferro-usbkill")));
-    for name in ["ferro-reserve", "ferro-compress", "ferrodesktop.slice", "ferroguard.slice"] {
+    for name in ["ferro-reserve", "ferro-compress", "ferrodesktop.slice", "ferroguard.slice", "harden.sh"] {
         extra.push((format!("in/heavy/{name}"), fs::read(crate::root().join("heavy").join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))));
+    }
+    if let Ok(only) = std::env::var("FERRO_ONLY") {
+        extra.push(("in/only".to_owned(), only.into_bytes()));
     }
     let inst = debian::installer(&cache);
     let script = fs::read_to_string(crate::root().join("tools/heavy/memory-test.sh")).expect("read memory-test.sh");
@@ -959,8 +962,16 @@ pub fn memory_test() {
     let f = fs::File::create(&out_img).expect("create the programs' disk");
     f.set_len(2 << 30).expect("size the programs' disk"); // sparse
     drop(f);
+    // The encrypted disk, about as quick as a busy one, and not through this
+    // PC's own memory.
+    let slow_img = cache.join("memory-slow.img");
+    let f = fs::File::create(&slow_img).expect("create the encrypted disk");
+    f.set_len(3 << 30).expect("size the encrypted disk"); // sparse
+    drop(f);
+    let slow = format!("file={},format=raw,if=virtio,cache=none,discard=unmap,throttling.bps-total=80000000,throttling.iops-total=4000", slow_img.display());
     // Less memory than the other tests: it's filled.
-    run_builder_with(&inst, &initrd, &out_img, &[], &["-m", "3072"]);
+    run_builder_with(&inst, &initrd, &out_img, &[], &["-drive", &slow, "-m", "3072"]);
+    let _ = fs::remove_file(&slow_img);
     let _ = fs::remove_file(&initrd);
     let _ = fs::remove_file(&out_img);
 }

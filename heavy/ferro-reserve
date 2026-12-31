@@ -39,11 +39,12 @@ used=$((used - ${cache:-0}))
 
 # What compressed memory (ferro-compress, or the person's own zram) may still
 # take isn't counted as the programs': it's set aside here, or it would come
-# out of the reserve. With no limit of its own: a third of what it holds.
+# out of the reserve. With no limit of its own: half of what it holds (a third
+# is usual, but build tools' memory was seen to take two fifths).
 compressed=0
 blocks=${FERRO_BLOCKS:-/sys/block}
 for z in $(awk '$1 ~ /^\/dev\/zram[0-9]+$/ { print substr($1, 6) }' "${FERRO_SWAPS:-/proc/swaps}" 2>/dev/null); do
-    n=$(awk -v size="$(cat "$blocks/$z/disksize" 2>/dev/null)" '{ most = $4 > 0 ? $4 : size / 3; n = int((most - $3) / 1024); print (n > 0 ? n : 0) }' "$blocks/$z/mm_stat" 2>/dev/null)
+    n=$(awk -v size="$(cat "$blocks/$z/disksize" 2>/dev/null)" '{ most = $4 > 0 ? $4 : size / 2; n = int((most - $3) / 1024); print (n > 0 ? n : 0) }' "$blocks/$z/mm_stat" 2>/dev/null)
     compressed=$((compressed + ${n:-0}))
 done
 
