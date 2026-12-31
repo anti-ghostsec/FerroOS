@@ -17,7 +17,7 @@ ferro-heavy update          update everything that's installed
 ferro-heavy install <name>  install a Debian package
 ferro-heavy drivers         Mesa 3D, Vulkan and video acceleration for
                             Intel and AMD graphics
-ferro-heavy nvidia          NVIDIA's graphics driver (with CUDA support for
+ferro-heavy nvidia          NVIDIA's graphics driver (with Vulkan, and CUDA for
                             PyTorch and the like)
 ferro-heavy enroll-key      let Secure Boot load that driver (asks for a
                             one-time password; you type it again after restart)
@@ -93,6 +93,16 @@ apt_get() {
     else
         apt-get "$@"
     fi
+}
+
+# What NVIDIA's driver here still needs for Vulkan games (nothing without
+# that driver). Without it they run on another card, so it doesn't stop
+# what's being installed.
+nvidia_vulkan() {
+    # shellcheck disable=SC2046 # one package a word
+    set -- $(/usr/local/bin/ferro-gpu nvidia-vulkan)
+    [ $# -eq 0 ] || apt_get install "$@" ||
+        echo "NVIDIA's Vulkan driver couldn't be added, so games won't use the NVIDIA card yet. The next FerroOS update tries again."
 }
 
 # choose TITLE A B ...: the number chosen (1 for A) in $chosen, 0 for none.
@@ -279,19 +289,20 @@ nvidia)
             fail "Debian has no NVIDIA driver for this card (it's too old or too new). The free driver stays."
     fi
     if [ "$driver" = nvidia-tesla-535-driver ]; then
-        set -- libnvidia-tesla-535-cuda1 nvidia-tesla-535-smi
+        set -- libnvidia-tesla-535-cuda1 nvidia-tesla-535-smi nvidia-tesla-535-vulkan-icd
     else
-        set -- libcuda1 nvidia-smi
+        set -- libcuda1 nvidia-smi nvidia-vulkan-icd
     fi
     # The driver is built here (dkms) for the newest kernel, so the system is
     # brought up to date first: an older running kernel would be left
     # without it. It's signed with a key made on this machine; libcuda1 is
-    # what CUDA programs load.
+    # what CUDA programs load, and the vulkan-icd what most games do.
     step "Bringing the system up to date first"
     apt_get full-upgrade || fail "The system couldn't be updated: what went wrong is under Details."
     step "Installing NVIDIA's driver"
     apt_get install dkms linux-headers-amd64 "$driver" "$@" firmware-misc-nonfree ||
         fail "The driver couldn't be installed: what went wrong is under Details."
+    nvidia_vulkan # the 32-bit ones, with Steam or Wine here already
     # Monitors plugged into the card (off in the driver unless asked for).
     /usr/local/bin/ferro-gpu nvidia-screen ||
         fail "The driver is installed, but monitors on the card couldn't be turned on: what went wrong is under Details."
@@ -356,9 +367,7 @@ steam)
     step "Installing Vulkan drivers"
     apt_get install -y --install-recommends libvulkan1 libvulkan1:i386 mesa-vulkan-drivers mesa-vulkan-drivers:i386 libgl1-mesa-dri libgl1-mesa-dri:i386 ||
         fail "The Vulkan drivers couldn't be installed: what went wrong is under Details."
-    if command -v nvidia-smi >/dev/null 2>&1; then
-        apt_get install -y nvidia-driver-libs:i386 2>/dev/null || true
-    fi
+    nvidia_vulkan
     # In a terminal, not answered for you: apt shows Valve's licence and asks.
     step "Installing Steam"
     apt_get install --install-recommends steam || apt_get install --install-recommends steam-installer ||
@@ -436,11 +445,13 @@ wine)
     as_root "$@"
     # Debian's 64-bit Wine runs only 64-bit Windows programs; nearly every
     # older game is 32-bit (or 16-bit), which takes the 32-bit Wine beside
-    # it, built on Debian's 32-bit (i386) libraries.
+    # it, built on Debian's 32-bit (i386) libraries. libvulkan1:i386 (which
+    # Wine doesn't bring) lets those games use Vulkan.
     echo "Installing Wine with 32-bit support, for older Windows programs and games."
     step "Installing Wine"
     dpkg --add-architecture i386 && apt_get update || fail "Debian's 32-bit packages couldn't be added."
-    apt_get install wine wine64 wine32:i386 || fail "Wine couldn't be installed: what went wrong is under Details."
+    apt_get install wine wine64 wine32:i386 libvulkan1:i386 || fail "Wine couldn't be installed: what went wrong is under Details."
+    nvidia_vulkan
     echo
     echo "Double-click a Windows program (.exe) in your own folders to start it with Wine,"
     echo "or in a terminal: wine /path/to/SETUP.EXE"
@@ -482,7 +493,7 @@ menu)
  Add Programs
 
    1  Update everything
-   2  NVIDIA graphics driver (and CUDA support)
+   2  NVIDIA graphics driver (with Vulkan and CUDA)
    3  3D graphics and Vulkan (Intel & AMD)
    4  Steam (and Proton Vulkan drivers)
    5  LLM / AI training tools (Python 3, venv, PyTorch setup)

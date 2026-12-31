@@ -17,6 +17,7 @@
 #   ferro-gpu desktop auto|gpuN  (root) the card the desktop is drawn on
 #   ferro-gpu close [--print]    (root) cards nothing uses closed to programs
 #   ferro-gpu nvidia-screen      (root) NVIDIA's own driver told to run monitors
+#   ferro-gpu nvidia-vulkan      the Vulkan packages NVIDIA's driver here is missing
 #   ferro-gpu firmware           the firmware packages cards here are missing
 #
 # What programs use is each person's, in ~/.config/ferro/gpu.conf (Display
@@ -246,6 +247,31 @@ firmware() {
     done | sort -u
 }
 
+# The Debian packages with NVIDIA's Vulkan that its installed driver lacks,
+# one a line. Debian only recommends them, and FerroOS installs without
+# recommended packages: without them a game that asks for Vulkan gets
+# another card or the processor. The 32-bit ones (Steam, and Wine's older
+# games) once there's a 32-bit Vulkan here to load them.
+nvidia_vulkan() {
+    if has nvidia-driver; then
+        p=nvidia
+    elif has nvidia-tesla-535-driver; then
+        p=nvidia-tesla-535
+    else
+        return 0
+    fi
+    has "$p-vulkan-icd:amd64" || echo "$p-vulkan-icd"
+    has libvulkan1:i386 || return 0
+    for k in "$p-driver-libs:i386" "$p-vulkan-icd:i386"; do
+        has "$k" || echo "$k"
+    done
+}
+
+# Whether Debian's package $1 is installed.
+has() {
+    dpkg-query -W -f='${Status}\n' "$1" 2>/dev/null | grep -q 'ok installed'
+}
+
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -356,6 +382,9 @@ $rules"
             printf '# Written by ferro-gpu: monitors plugged into the NVIDIA card work.\n# From the next restart. (Debian names the module both ways.)\noptions nvidia-drm modeset=1\noptions nvidia-current-drm modeset=1\n' >"$MODPROBE/ferro-nvidia.conf.new" &&
                 chmod 644 "$MODPROBE/ferro-nvidia.conf.new" && mv -f "$MODPROBE/ferro-nvidia.conf.new" "$MODPROBE/ferro-nvidia.conf"
         fi
+        ;;
+    nvidia-vulkan)
+        nvidia_vulkan
         ;;
     firmware)
         firmware

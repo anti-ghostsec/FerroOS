@@ -4,6 +4,8 @@
 # kernel's, put over /sys/bus/pci/devices): an AMD one and an NVIDIA one
 # the firmware starts on. Which gets the desktop as the monitor moves, and
 # NVIDIA's driver told to run monitors without touching anyone's own setting.
+# Then its Vulkan packages: which are missing, that Debian has them, and
+# that an update adds each once.
 
 fail() { echo "FERRO-BUILD-FAILED: $*"; exit 1; }
 
@@ -80,5 +82,63 @@ sh "$GPU" nvidia-screen
 check "a comment isn't a setting" "$(ls $M | grep -c ferro-nvidia)" 1
 
 umount /sys/bus/pci/devices
+
+# dpkg-query and apt-get stand-ins: what's installed is a line each in $HAVE.
+HAVE=/tmp/have
+S=/tmp/stand-ins
+mkdir -p $S
+cat >$S/dpkg-query <<'EOF'
+#!/bin/sh
+for p; do :; done
+grep -qxF -e "$p" -e "$p:amd64" /tmp/have && echo "install ok installed"
+EOF
+cat >$S/apt-get <<'EOF'
+#!/bin/sh
+[ -e /tmp/offline ] && exit 100
+for p; do :; done
+case "$p" in *:i386) ;; *) p=$p:amd64 ;; esac
+echo "$p" | tee -a /tmp/have >>/tmp/asked
+EOF
+chmod 755 $S/*
+missing() {
+    printf '%s\n' "$@" >$HAVE
+    PATH=$S:$PATH sh "$GPU" nvidia-vulkan | tr '\n' ' '
+}
+check "no NVIDIA driver" "$(missing libvulkan1:amd64 libvulkan1:i386)" ""
+check "the driver alone" "$(missing nvidia-driver:amd64 libvulkan1:amd64)" "nvidia-vulkan-icd "
+check "with 32-bit Vulkan" "$(missing nvidia-driver:amd64 libvulkan1:i386)" "nvidia-vulkan-icd nvidia-driver-libs:i386 nvidia-vulkan-icd:i386 "
+check "only the 32-bit one there" "$(missing nvidia-driver:amd64 libvulkan1:i386 nvidia-driver-libs:i386 nvidia-vulkan-icd:i386)" "nvidia-vulkan-icd "
+check "the older driver" "$(missing nvidia-tesla-535-driver:amd64 libvulkan1:i386)" "nvidia-tesla-535-vulkan-icd nvidia-tesla-535-driver-libs:i386 nvidia-tesla-535-vulkan-icd:i386 "
+check "nothing missing" "$(missing nvidia-driver:amd64 nvidia-vulkan-icd:amd64)" ""
+
+# ferro-update's own lines.
+{
+    echo 'STATE=/tmp/state; APT=apt-get'
+    sed -n '/^record() {/,/^}/p' /in/heavy/ferro-update
+    sed -n '/# And without its Vulkan/,/^    done/p' /in/heavy/ferro-update | sed 's#/usr/local/bin/ferro-gpu#sh $GPU#'
+} >/tmp/catchup.sh
+grep -q 'nvidia-vulkan' /tmp/catchup.sh || fail "ferro-update's Vulkan lines weren't found"
+catchup() { : >/tmp/asked; GPU=$GPU PATH=$S:$PATH sh /tmp/catchup.sh >/dev/null; tr '\n' ' ' </tmp/asked; }
+printf '%s\n' nvidia-driver:amd64 >$HAVE
+touch /tmp/offline
+check "an update offline" "$(catchup)" ""
+rm /tmp/offline
+check "the next update adds it" "$(catchup)" "nvidia-vulkan-icd:amd64 "
+check "then nothing more" "$(catchup)" ""
+echo nvidia-driver:amd64 >$HAVE
+check "taken out by hand, it stays out" "$(catchup)" ""
+
+# Debian really has them all, and they go together (nothing is installed).
+sed -i 's/ main.*/ main contrib non-free non-free-firmware/' /etc/apt/sources.list
+dpkg --add-architecture i386
+apt-get update -q >/tmp/apt.log 2>&1 || { tail /tmp/apt.log; fail "apt update"; }
+for d in "nvidia libcuda1 nvidia-smi" "nvidia-tesla-535 libnvidia-tesla-535-cuda1 nvidia-tesla-535-smi"; do
+    set -- $d
+    apt-get -s install --no-install-recommends "$1-driver" "$2" "$3" "$1-vulkan-icd" libvulkan1:i386 \
+        "$1-driver-libs:i386" "$1-vulkan-icd:i386" >/tmp/apt.log 2>&1
+    check "Debian's $1 packages go together" "$? $(grep -cE "^Inst $1-vulkan-icd(:i386)? " /tmp/apt.log)" "0 2"
+done
+apt-get -s install --no-install-recommends wine wine64 wine32:i386 libvulkan1:i386 >/tmp/apt.log 2>&1
+check "Wine with 32-bit Vulkan" "$? $(grep -cE '^Inst (wine32|libvulkan1):i386 ' /tmp/apt.log)" "0 2"
 [ "$FAILS" -eq 0 ] || fail "$FAILS checks failed"
 echo "FERRO-BUILD-OK gpu test: 0 checks failed"

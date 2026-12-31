@@ -834,9 +834,10 @@ pub fn terminal_test() {
 }
 
 /// `cargo xtask gpu-test`: which card ferro-gpu gives the desktop as the
-/// monitor moves between two, and NVIDIA's driver told to run monitors.
+/// monitor moves between two, and NVIDIA's driver told to run monitors and
+/// given its Vulkan packages.
 pub fn gpu_test() {
-    script_test("gpu", "tools/heavy/gpu-test.sh", &["heavy/ferro-gpu"]);
+    script_test("gpu", "tools/heavy/gpu-test.sh", &["heavy/ferro-gpu", "heavy/ferro-update"]);
 }
 
 /// `cargo xtask grub-test`: the boot menu Debian's script makes with

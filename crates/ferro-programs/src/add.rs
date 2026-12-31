@@ -46,7 +46,7 @@ pub const ITEMS: [Item; 12] = [
     },
     Item {
         name: "NVIDIA graphics driver",
-        about: "NVIDIA's driver, with CUDA support for PyTorch and the like.",
+        about: "NVIDIA's driver, with Vulkan for games and CUDA for AI.",
         verb: Some("nvidia"),
         doing: "Installing the NVIDIA driver",
         root: true,
@@ -135,7 +135,7 @@ fn for_these(verb: &str, cards: &[Gpu]) -> Option<String> {
     match verb {
         "nvidia" => match nvidia {
             Some(g) if g.driver == "nvidia" => Some(format!("In use now, for your {}.", g.name)),
-            Some(g) => Some(format!("For your {}. With CUDA support.", g.name)),
+            Some(g) => Some(format!("For your {}. With Vulkan and CUDA.", g.name)),
             None if !cards.is_empty() => Some("Not needed here: this computer has no NVIDIA card.".to_owned()),
             None => None,
         },
@@ -294,7 +294,7 @@ pub(crate) mod tests {
     #[test]
     fn says_which_driver_is_for_this_computer() {
         let both = here();
-        assert_eq!(for_these("nvidia", &both).unwrap(), "For your NVIDIA GeForce GTX 1660. With CUDA support.");
+        assert_eq!(for_these("nvidia", &both).unwrap(), "For your NVIDIA GeForce GTX 1660. With Vulkan and CUDA.");
         assert_eq!(for_these("drivers", &both).unwrap(), "For your AMD Raphael: 3D, Vulkan and video decoding.");
         assert_eq!(for_these("nvidia", &both[1..]).unwrap(), "Not needed here: this computer has no NVIDIA card.");
         assert_eq!(for_these("drivers", &both[..1]), None);

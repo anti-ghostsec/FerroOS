@@ -1174,6 +1174,18 @@ if [ -x /usr/local/bin/ferro-gpu ] && [ -d /etc/sudoers.d ]; then
         /usr/local/bin/ferro-gpu nvidia-screen
         break
     done
+    # And without its Vulkan, so games ran on another card or the
+    # processor. Each package once: one taken out again stays out.
+    mkdir -p -m 755 "$STATE"
+    for pkg in $(/usr/local/bin/ferro-gpu nvidia-vulkan); do
+        grep -qxF "$pkg" "$STATE/packages-added" 2>/dev/null && continue
+        echo "Adding NVIDIA's Vulkan driver, for games ($pkg)..."
+        if $APT install --no-install-recommends "$pkg" >/dev/null 2>&1; then
+            record packages-added "$pkg"
+        else
+            echo "  (it couldn't be added now; the next update tries again)"
+        fi
+    done
 fi
 if [ -x /usr/local/sbin/ferro-portal ] && [ -d /etc/sudoers.d ]; then
     P=/usr/local/sbin/ferro-portal
