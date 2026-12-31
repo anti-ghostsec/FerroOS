@@ -833,6 +833,12 @@ pub fn terminal_test() {
     script_test("terminal", "tools/heavy/terminal-test.sh", &["heavy/ferro-terminal", "heavy/alacritty.toml", "heavy/harden.sh"]);
 }
 
+/// `cargo xtask gpu-test`: which card ferro-gpu gives the desktop as the
+/// monitor moves between two, and NVIDIA's driver told to run monitors.
+pub fn gpu_test() {
+    script_test("gpu", "tools/heavy/gpu-test.sh", &["heavy/ferro-gpu"]);
+}
+
 /// `cargo xtask grub-test`: the boot menu Debian's script makes with
 /// FerroOS's settings has no recovery-mode entry, and ferro-update's
 /// catch-up adds the setting safely. Prints PASS/FAIL lines.

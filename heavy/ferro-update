@@ -1167,6 +1167,13 @@ if [ -x /usr/local/bin/ferro-gpu ] && [ -d /etc/sudoers.d ]; then
     # Graphics cards nothing is set to use, closed to programs now (they
     # left Chromium and Electron apps with a white window).
     /usr/local/bin/ferro-gpu close
+    # NVIDIA's own driver, installed before FerroOS turned on its monitor
+    # sockets: a monitor on the card stayed on one frozen picture.
+    for f in /lib/modules/*/updates/dkms/nvidia*drm.ko*; do
+        [ -e "$f" ] || continue
+        /usr/local/bin/ferro-gpu nvidia-screen
+        break
+    done
 fi
 if [ -x /usr/local/sbin/ferro-portal ] && [ -d /etc/sudoers.d ]; then
     P=/usr/local/sbin/ferro-portal

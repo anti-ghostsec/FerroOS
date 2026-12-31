@@ -292,6 +292,9 @@ nvidia)
     step "Installing NVIDIA's driver"
     apt_get install dkms linux-headers-amd64 "$driver" "$@" firmware-misc-nonfree ||
         fail "The driver couldn't be installed: what went wrong is under Details."
+    # Monitors plugged into the card (off in the driver unless asked for).
+    /usr/local/bin/ferro-gpu nvidia-screen ||
+        fail "The driver is installed, but monitors on the card couldn't be turned on: what went wrong is under Details."
     if secure_boot_on; then
         echo
         echo "Secure Boot is on, so one more step before the driver can load:"

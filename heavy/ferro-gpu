@@ -16,6 +16,7 @@
 #   ferro-gpu xorg [--print]     (root) the display server's card, for the logon
 #   ferro-gpu desktop auto|gpuN  (root) the card the desktop is drawn on
 #   ferro-gpu close [--print]    (root) cards nothing uses closed to programs
+#   ferro-gpu nvidia-screen      (root) NVIDIA's own driver told to run monitors
 #   ferro-gpu firmware           the firmware packages cards here are missing
 #
 # What programs use is each person's, in ~/.config/ferro/gpu.conf (Display
@@ -23,7 +24,8 @@
 #   apps = gpu0          every program, unless a line below names it
 #   wine = gpu1          a program by name; wine* matches wine64 and the rest
 # The desktop's card is the computer's, in /etc/ferro/gpu.conf, and changes
-# at the next log on.
+# at the next log on. If the monitor has been moved to another card since,
+# the desktop follows it.
 #
 # A card nothing is set to use (not gpu0, not the desktop's, not named in
 # anyone's gpu.conf) is closed to programs: only root may open it. Pointing
@@ -39,6 +41,7 @@ SYSCONF=/etc/ferro/gpu.conf
 USERCONF="${HOME:-/nonexistent}/.config/ferro/gpu.conf"
 XORGCONF=/etc/X11/xorg.conf.d/20-modesetting.conf
 CLOSEDRULES=/etc/udev/rules.d/71-ferro-gpu-closed.rules
+MODPROBE=/etc/modprobe.d
 
 fail() {
     echo "ferro-gpu: $*" >&2
@@ -101,6 +104,18 @@ resolve() {
             [ -e "/sys/bus/pci/devices/$1" ] && echo "$1"
             ;;
     esac
+}
+
+# The card the desktop is drawn on: the one chosen in Display Properties,
+# unless it has no monitor and another card has (the cable was moved): the
+# desktop would be drawn where nobody sees it.
+desktop_card() {
+    want=$(conf desktop "$SYSCONF")
+    first=$(resolve gpu0)
+    a=""
+    [ -n "$want" ] && [ "$want" != auto ] && a=$(resolve "$want")
+    if [ -z "$a" ] || { ! has_monitor "$a" && has_monitor "$first"; }; then a=$first; fi
+    echo "$a"
 }
 
 # The value of KEY in FILE (key = value lines; # starts a comment).
@@ -265,10 +280,7 @@ case "$cmd" in
         ;;
     xorg)
         [ "${1:-}" = --print ] || [ "$(id -u)" = 0 ] || fail "only root writes the display server's settings"
-        want=$(conf desktop "$SYSCONF")
-        a=""
-        [ -n "$want" ] && [ "$want" != auto ] && a=$(resolve "$want")
-        [ -n "$a" ] || a=$(resolve gpu0)
+        a=$(desktop_card)
         out="# Written by ferro-gpu at each logon: the desktop is drawn on the card
 # below (Display Properties, Graphics). Edits here are replaced.
 Section \"Device\"
@@ -332,6 +344,18 @@ $rules"
                 chown root:root "$dev" && chmod 600 "$dev"
             done
         done
+        ;;
+    nvidia-screen)
+        # Without modeset NVIDIA's driver shows Linux none of the card's
+        # sockets: a monitor there keeps the last picture from before the
+        # driver loaded, and the card is never taken for the desktop.
+        # Someone's own setting, on or off, is left as it is.
+        [ "$(id -u)" = 0 ] || fail "only root changes the driver's settings"
+        if ! grep -Eqs '^[[:space:]]*options[[:space:]]+nvidia[-_a-z0-9]*drm[[:space:]].*modeset=' "$MODPROBE"/*.conf; then
+            mkdir -p -m 755 "$MODPROBE"
+            printf '# Written by ferro-gpu: monitors plugged into the NVIDIA card work.\n# From the next restart. (Debian names the module both ways.)\noptions nvidia-drm modeset=1\noptions nvidia-current-drm modeset=1\n' >"$MODPROBE/ferro-nvidia.conf.new" &&
+                chmod 644 "$MODPROBE/ferro-nvidia.conf.new" && mv -f "$MODPROBE/ferro-nvidia.conf.new" "$MODPROBE/ferro-nvidia.conf"
+        fi
         ;;
     firmware)
         firmware

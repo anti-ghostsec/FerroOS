@@ -61,6 +61,7 @@ fn main() {
         Some("terminal-test") => builder::terminal_test(),
         Some("viewer-test") => builder::viewer_test(),
         Some("grub-test") => builder::grub_test(),
+        Some("gpu-test") => builder::gpu_test(),
         Some("memory-test") => builder::memory_test(),
         Some("screen-test") => builder::screen_test(),
         Some("snip-test") => builder::snip_test(),
@@ -82,7 +83,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <kernel-build|kernel|build|initramfs|run [extra qemu args]|tor-build|debian-build|iso|heavy-iso|wm-test|vpn-test|shared-test|switch-test|terminal-test|viewer-test|grub-test|memory-test|limit-test|screen-test|snip-test|apps-test|keywipe-test|usblock-test|echo-test|wifi-test|wg-test-server>"
+                "usage: cargo xtask <kernel-build|kernel|build|initramfs|run [extra qemu args]|tor-build|debian-build|iso|heavy-iso|wm-test|vpn-test|shared-test|switch-test|terminal-test|viewer-test|grub-test|gpu-test|memory-test|limit-test|screen-test|snip-test|apps-test|keywipe-test|usblock-test|echo-test|wifi-test|wg-test-server>"
             );
             exit(2);
         }
