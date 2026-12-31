@@ -107,16 +107,19 @@ install -m 755 /in/heavy/ferro-mem-encrypt /usr/local/sbin/ferro-mem-encrypt
 mkdir -p /usr/local/sbin
 printf '#!/bin/sh\necho run >>/tmp/update-grub.runs\nexit 0\n' >/tmp/stub/update-grub
 chmod 755 /tmp/stub/update-grub
-me() { # me CPU CMDLINE ARGS...: CPU amd, amd-sme or intel; CMDLINE on or off
+me() { # me CPU CMDLINE ARGS...: CPU amd, amd-sme, amd-tsme or intel; CMDLINE on or off
     cpu=$1 line=$2
     shift 2
     case "$cpu" in
     intel) printf 'vendor_id\t: GenuineIntel\nflags\t\t: fpu tme\n' ;;
-    amd) printf 'vendor_id\t: AuthenticAMD\nflags\t\t: fpu sev\n' ;;
+    amd | amd-tsme) printf 'vendor_id\t: AuthenticAMD\nflags\t\t: fpu sev\n' ;;
     amd-sme) printf 'vendor_id\t: AuthenticAMD\nflags\t\t: fpu sme sev\n' ;;
     esac >/tmp/cpuinfo
+    # What the security processor's driver says of the firmware.
+    mkdir -p /tmp/pci/0000:0a:00.2
+    if [ "$cpu" = amd-tsme ]; then echo 1; else echo 0; fi >/tmp/pci/0000:0a:00.2/tsme_status
     if [ "$line" = on ]; then echo "BOOT_IMAGE=/vmlinuz quiet mem_encrypt=on" >/tmp/cmdline; else echo "BOOT_IMAGE=/vmlinuz quiet" >/tmp/cmdline; fi
-    PATH=/tmp/stub:$PATH unshare -m sh -c 'mount --bind /tmp/cpuinfo /proc/cpuinfo && mount --bind /tmp/cmdline /proc/cmdline && exec /usr/local/sbin/ferro-mem-encrypt "$@"' sh "$@"
+    PATH=/tmp/stub:$PATH unshare -m sh -c 'mount --bind /tmp/cpuinfo /proc/cpuinfo && mount --bind /tmp/cmdline /proc/cmdline && mount --bind /tmp/pci /sys/bus/pci/devices && exec /usr/local/sbin/ferro-mem-encrypt "$@"' sh "$@"
 }
 M=/etc/default/grub.d/61-ferro-mem-encrypt.cfg
 check "memory: Intel can't" "$(me intel off status)" unsupported
@@ -128,6 +131,8 @@ check "memory: the menu remade" "$(wc -l </tmp/update-grub.runs)" 1
 check "memory: asked, not started yet" "$(me amd-sme off status)" restart
 check "memory: started, firmware not allowing" "$(me amd on status)" firmware
 check "memory: started, encrypting" "$(me amd-sme on status)" active
+check "memory: started, the firmware encrypting" "$(me amd-tsme on status)" tsme
+check "memory: not asked, the firmware encrypting" "$(me amd-tsme off status)" tsme
 menu >/tmp/menu-mem.cfg
 check "memory: in the menu's kernel line" "$(grep -c 'linux.*lockdown=confidentiality.* mem_encrypt=on' /tmp/menu-mem.cfg)" "$(entries </tmp/menu-mem.cfg)"
 check "memory: FerroOS's options kept" "$(grep -c 'mem_encrypt=on' /tmp/menu-mem.cfg)" "$(grep -c 'lockdown=confidentiality' /tmp/menu-mem.cfg)"

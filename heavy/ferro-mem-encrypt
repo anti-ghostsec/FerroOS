@@ -5,6 +5,7 @@
 #   ferro-mem-encrypt off      not asked any more
 #   ferro-mem-encrypt status   one word, for Settings > Security:
 #     active      encrypted now
+#     tsme        encrypted now by the firmware itself (TSME), asked or not
 #     restart     asked for, from the next start
 #     firmware    asked for, but the firmware hasn't turned it on (SMEE)
 #     off         an AMD processor that can, not asked
@@ -30,12 +31,17 @@ fail() {
 amd() { grep -q '^vendor_id[[:space:]]*:[[:space:]]*AuthenticAMD' /proc/cpuinfo; }
 # The processor says SME is there only when the firmware allows it.
 sme() { grep -qw sme /proc/cpuinfo; }
+# The firmware encrypts it all by itself; the processor then has no sme to
+# offer. The security processor's driver (ccp) says so.
+tsme() { cat /sys/bus/pci/devices/*/tsme_status 2>/dev/null | grep -qx 1; }
 asked_now() { tr ' ' '\n' </proc/cmdline | grep -qx 'mem_encrypt=on'; }
 asked() { [ -f "$CFG" ]; }
 
 status() {
     if asked_now && sme; then
         echo active
+    elif tsme; then
+        echo tsme
     elif asked && ! asked_now; then
         echo restart
     elif asked; then
@@ -74,7 +80,9 @@ EOF
         rebuild
         fail "couldn't change how FerroOS starts; nothing was changed"
     fi
-    if sme; then
+    if tsme; then
+        echo "The firmware already encrypts the memory (TSME)."
+    elif sme; then
         echo "Memory encryption is on from the next restart."
     else
         echo "Memory encryption is on from the next restart, once the firmware allows it: turn on SMEE (or TSME) in its settings."

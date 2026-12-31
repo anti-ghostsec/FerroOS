@@ -260,6 +260,7 @@ FerroOS Heavy embeds layered defense-in-depth across the entire operating system
 
 ### What FerroOS Can't Protect Against
 FerroOS protects what runs on it. Some things run under it, or around it:
+- **Secure Boot and memory encryption**: Settings > Security shows whether Secure Boot is on, and whether the memory is encrypted: by FerroOS (AMD's SME, `ferro-mem-encrypt on`) or by the firmware on its own (TSME), which needs nothing turned on here.
 - **Remote management in the firmware**: Intel AMT (vPro), and the BMC (IPMI, iDRAC, iLO) on servers, run beside the system on their own, can read memory over the network, and work with the computer "off". Nothing the system does reaches them. Settings > Security shows **Remote management (Intel AMT)** as needing attention when it finds AMT on; turn it off in the firmware's settings (or MEBx, Ctrl+P at start), and on a server give the BMC its own network and a strong password, or turn it off.
 - **The firmware itself**, and the Intel ME or AMD PSP inside every recent processor: they're beneath the system. Keep the firmware updated, and set a firmware password.
 - **A virtual machine's host**: whoever runs the host can read the machine's memory at any time. FerroOS in a virtual machine is as safe as its host.

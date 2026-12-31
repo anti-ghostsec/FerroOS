@@ -54,6 +54,7 @@ pub fn checks(mounts: &str, switches: &str, firewall: bool, updated_days: Option
         Check { name: "Microphone", ok: !mic, said: if mic { "On".into() } else { "Off".into() }, fix: privacy },
         Check { name: "Camera", ok: !cam, said: if cam { "On".into() } else { "Off".into() }, fix: privacy },
         Check { name: "VPN", ok: vpn, said: if vpn { "On".into() } else { "Off".into() }, fix: privacy },
+        secure_boot_check(more.secure_boot),
         Check {
             name: "Kernel lockdown",
             ok: lockdown.contains("[integrity]") || lockdown.contains("[confidentiality]"),
@@ -97,7 +98,25 @@ pub fn checks(mounts: &str, switches: &str, firewall: bool, updated_days: Option
     ]
 }
 
-/// Memory encryption (AMD's SME), from `ferro-mem-encrypt status`: memory
+/// Secure Boot, as the firmware says it: only signed boot loaders and
+/// kernels start. None on a computer started the old BIOS way, where
+/// there's nothing to turn on.
+fn secure_boot_check(on: Option<bool>) -> Check {
+    let said = match on {
+        Some(true) => "On",
+        Some(false) => "Off: turn it on in the firmware's settings",
+        None => "None: this computer started the old BIOS way",
+    };
+    Check { name: "Secure Boot", ok: on != Some(false), said: said.into(), fix: None }
+}
+
+/// What the firmware's SecureBoot variable holds: four bytes of flags, then
+/// 1 for on.
+fn secure_boot_on(var: &[u8]) -> bool {
+    var.get(4) == Some(&1)
+}
+
+/// Memory encryption (AMD's SME, or the firmware's own TSME), from `ferro-mem-encrypt status`: memory
 /// taken out of the computer reads as noise. Off unless turned on, as some
 /// graphics drivers black out with it, so off isn't shown as a problem;
 /// asked for but not allowed by the firmware is.
@@ -106,6 +125,8 @@ pub fn memory_check(status: &str) -> Check {
     const OFF: &str = "ferro-programs --run 'Memory encryption' --root -- /usr/local/sbin/ferro-mem-encrypt off";
     let (ok, said, fix) = match status.trim() {
         "active" => (true, "On", Some(("Turn off", OFF))),
+        // The firmware's alone: nothing here turns it off.
+        "tsme" => (true, "On, by the firmware (TSME)", None),
         "restart" => (true, "On from the next restart", Some(("Turn off", OFF))),
         "firmware" => (false, "Turn on SMEE (or TSME) in the firmware's settings", Some(("Turn off", OFF))),
         "off" => (true, "Off (some NVIDIA cards go black with it on)", Some(("Turn on", ON))),
@@ -126,6 +147,8 @@ pub struct More {
     /// device. It reads memory over the network on its own, under the
     /// system, and only the firmware's settings switch it off.
     pub amt: bool,
+    /// Whether Secure Boot is on; None when started the old BIOS way.
+    pub secure_boot: Option<bool>,
     /// What `ferro-mem-encrypt status` says.
     pub mem_encrypt: String,
 }
@@ -151,8 +174,12 @@ fn read_more() -> More {
         .arg("status")
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "on");
+    let secure_boot = std::path::Path::new("/sys/firmware/efi")
+        .exists()
+        .then(|| std::fs::read("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c").is_ok_and(|v| secure_boot_on(&v)));
     More {
         usb_kill,
+        secure_boot,
         boot_password: std::path::Path::new("/etc/grub.d/01_ferro-password").exists(),
         amt: amt_on(&uuids, (!vendor.is_empty()).then_some((vendor.as_str(), class.as_str()))),
         mem_encrypt: std::process::Command::new("/usr/local/sbin/ferro-mem-encrypt")
@@ -281,19 +308,21 @@ mod tests {
     #[test]
     fn says_what_needs_a_look() {
         let mounts = "/dev/mapper/ferro-system / ext4 rw 0 0\n";
-        let good = More { usb_kill: true, boot_password: true, amt: false, mem_encrypt: "off".into() };
+        let good = More { usb_kill: true, boot_password: true, amt: false, secure_boot: Some(true), mem_encrypt: "off".into() };
         let c = checks(mounts, "microphone = false\ncamera = true\nvpn = true\n", true, Some(2), "none [integrity] confidentiality", "Y\n", &good);
         let bad: Vec<&str> = c.iter().filter(|c| !c.ok).map(|c| c.name).collect();
         assert_eq!(bad, ["Camera"]);
-        let c = checks(mounts, "vpn = true\n", true, Some(2), "[confidentiality]", "Y", &More { amt: true, ..More::default() });
+        let c =
+            checks(mounts, "vpn = true\n", true, Some(2), "[confidentiality]", "Y", &More { amt: true, secure_boot: Some(false), ..More::default() });
         let bad: Vec<&str> = c.iter().filter(|c| !c.ok).map(|c| c.name).collect();
-        assert_eq!(bad, ["USB Kill", "Boot menu password", "Remote management (Intel AMT)"]);
+        assert_eq!(bad, ["Secure Boot", "USB Kill", "Boot menu password", "Remote management (Intel AMT)"]);
         let c = checks("/dev/sda1 / ext4 rw 0 0\n", "", false, None, "[none] integrity", "N", &More::default());
         assert!(c.iter().all(|c| !c.ok
             || c.name == "Microphone"
             || c.name == "Camera"
             || c.name == "Boot menu password"
             || c.name.starts_with("Remote")
+            || c.name == "Secure Boot"
             || c.name == "Memory encryption"));
         assert!(c.iter().find(|c| c.name == "Boot menu password").is_some_and(|c| c.fix.is_none()));
         assert_eq!(c[2].said, "Never checked");
@@ -306,14 +335,23 @@ mod tests {
     #[test]
     fn memory_encryption() {
         let room = ((row(0).w - 32 - 124) / GLYPH_W) as usize;
-        for st in ["active", "restart", "firmware", "off", "unsupported", ""] {
+        for st in ["active", "tsme", "restart", "firmware", "off", "unsupported", ""] {
             let c = memory_check(st);
             assert!(c.said.len() <= room, "{st}: {}", c.said);
             assert_eq!(c.ok, st != "firmware", "{st}");
         }
         assert!(memory_check("off").fix.is_some_and(|(l, run)| l == "Turn on" && run.ends_with("ferro-mem-encrypt on")));
         assert!(memory_check("active").fix.is_some_and(|(l, run)| l == "Turn off" && run.ends_with("ferro-mem-encrypt off")));
+        assert!(memory_check("tsme").fix.is_none());
         assert!(memory_check("unsupported").fix.is_none());
+    }
+
+    #[test]
+    fn reads_secure_boot() {
+        assert!(secure_boot_on(&[6, 0, 0, 0, 1]));
+        assert!(!secure_boot_on(&[6, 0, 0, 0, 0]));
+        assert!(!secure_boot_on(&[]));
+        assert!(secure_boot_check(Some(true)).ok && secure_boot_check(None).ok && !secure_boot_check(Some(false)).ok);
     }
 
     #[test]
