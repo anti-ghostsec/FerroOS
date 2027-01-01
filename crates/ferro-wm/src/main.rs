@@ -821,7 +821,17 @@ fn restart_wm() -> ! {
     std::process::exit(1);
 }
 
+/// Asked to start again by a signal: done by the main loop, within half a
+/// second (the clock's tick wakes it).
+static RELOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 extern "C" fn handle_reload(_: libc::c_int) {
+    // What's still to be saved can't be waited for in here: the signal may
+    // have come in the middle of that. Asked a second time, the main loop is
+    // stuck: at once then, without it.
+    if !RELOAD.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let bin = std::ffi::CString::new("/usr/local/bin/ferro-wm").unwrap();
     let args = [bin.as_ptr(), std::ptr::null()];
     // Asks the gate from the person's share: that's where what the new one
@@ -1272,6 +1282,9 @@ fn run() -> Res<()> {
     // Screens plugged in from now on.
     ferro_ui::screens::start();
     loop {
+        if RELOAD.load(std::sync::atomic::Ordering::Relaxed) {
+            restart_wm();
+        }
         let event = wm.conn.wait_for_event()?;
         let mut events = Vec::with_capacity(16);
         events.push(event);

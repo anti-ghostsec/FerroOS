@@ -1096,14 +1096,11 @@ fw=""
 for _ in $(seq 100); do fw=$(real xdotool search --name 'Scripts$' 2>/dev/null | head -1); [ -n "$fw" ] && break; sleep 0.2; done
 pcheck "File Explorer, in Scripts" "$([ -n "$fw" ] && echo up)" up
 sleep 1
-# Its first icon: 214,86 from the window's top left corner (right of the
-# folder tree), where the window opens in this VM.
-eval "$(real xdotool getwindowgeometry --shell "$fw" 2>/dev/null)"
-# Where the icon is from where the window is: the same in the next one.
-dx=$((296 - X)) dy=$((168 - Y))
-echo "window at $X,$Y; the icon at +$dx,+$dy" >>/out/script-files.log
+# Its first icon, from the corner of what's inside the window's frame (right
+# of the folder tree), wherever the window opens.
+icon="210 51"
 real xdotool windowactivate --sync "$fw" 2>/dev/null
-real xdotool mousemove 296 168 click --repeat 2 --delay 120 1 2>/dev/null
+real xdotool mousemove --window "$fw" $icon click --repeat 2 --delay 120 1 2>/dev/null
 sleep 0.5
 shot5 38c2-script-clicked
 ran=none
@@ -1123,7 +1120,7 @@ sleep 1
 eval "$(real xdotool getwindowgeometry --shell "$fw" 2>/dev/null)"
 echo "window at $X,$Y" >>/out/script-files.log
 real xdotool windowactivate --sync "$fw" 2>/dev/null
-real xdotool mousemove $((X + dx)) $((Y + dy)) click --repeat 2 --delay 120 1 2>/dev/null
+real xdotool mousemove --window "$fw" $icon click --repeat 2 --delay 120 1 2>/dev/null
 ran=none
 for _ in $(seq 60); do [ -e /home/gatetest/script-ran ] && { ran=ran; break; }; sleep 0.5; done
 pcheck "the session's folder full: double-clicked, it still runs" "$ran" ran
@@ -1144,7 +1141,7 @@ for _ in $(seq 100); do fw=$(real xdotool search --name 'Scripts$' 2>/dev/null |
 sleep 1
 eval "$(real xdotool getwindowgeometry --shell "$fw" 2>/dev/null)"
 real xdotool windowactivate --sync "$fw" 2>/dev/null
-real xdotool mousemove $((X + dx)) $((Y + dy)) click --repeat 2 --delay 120 1 2>/dev/null
+real xdotool mousemove --window "$fw" $icon click --repeat 2 --delay 120 1 2>/dev/null
 ran=none
 for _ in $(seq 60); do [ -e /home/gatetest/script-ran ] && { ran=ran; break; }; sleep 0.5; done
 pcheck "on another drive under /media, marked: double-clicked, it runs" "$ran" ran
@@ -1189,12 +1186,12 @@ as_user "mkdir -p .config/ferro && printf 'screensaver = blank\nscreensaver_time
 printf '#!/bin/sh\nif [ "$1" = is-paused ]; then echo false; else echo "$(id -un) $*" >>/tmp/dunstctl.log; fi\n' >/usr/local/bin/dunstctl
 chmod 755 /usr/local/bin/dunstctl
 : >/tmp/dunstctl.log && chmod 666 /tmp/dunstctl.log
-idle_for=0
-while [ $idle_for -lt 90 ] && [ -z "$(pids ferro-screensaver)" ]; do sleep 5; idle_for=$((idle_for + 5)); done
-pcheck "left alone a minute: the screen saver starts" "$([ -n "$(pids ferro-screensaver)" ] && echo yes)" yes
-sleep 25
 # (The test's first desktop, root's on :1, has its own, after 5 minutes.)
 savers_here() { for p in $(pids ferro-screensaver); do tr '\0' '\n' </proc/$p/environ | grep -qx 'DISPLAY=:7' && echo "$p"; done; }
+idle_for=0
+while [ $idle_for -lt 90 ] && [ -z "$(savers_here)" ]; do sleep 5; idle_for=$((idle_for + 5)); done
+pcheck "left alone a minute: the screen saver starts" "$([ -n "$(savers_here)" ] && echo yes)" yes
+sleep 25
 pcheck "and only once, however long it's left" "$(savers_here | wc -l)" 1
 # A program that opens while it's up opens behind it, as one must while
 # the screen is locked: with a compositor X never says a window was
@@ -1506,6 +1503,7 @@ win() { for _ in $(seq 50); do w=$(xdotool search --onlyvisible --name "$1" 2>/d
 popup() { xdotool search --onlyvisible --class '^Dunst$' 2>/dev/null | head -1; }
 size() { WIDTH=gone HEIGHT=; eval "$(xdotool getwindowgeometry --shell "$1" 2>/dev/null)"; echo "${WIDTH}x$HEIGHT"; }
 ferro-wm >/tmp/s8/wm.log 2>&1 &
+wm=$!
 sleep 3
 shot8 40-battery
 notify-send -t 0 -a 'Loud App' 'Loud App' 'one'
@@ -1604,6 +1602,46 @@ say full "$(($(left) - X)) $([ "$(cksum <$c/windows.conf)" = "$before" ] && echo
 rm $c/fill
 for s in $(seq 40); do [ "$(cksum <$c/windows.conf)" = "$before" ] || break; sleep 1; done
 say room "$([ "$(cksum <$c/windows.conf)" = "$before" ] || grep -c '^x = ' $c/windows.conf)"
+# Told to start again (a signal) while a new place still waits for the disk:
+# it's saved first. Told twice, it doesn't wait. (Two places each time: the
+# first goes into the pipe, which then has the name of the file.)
+rm "${c:?}"
+mkdir $c
+cp /tmp/s8/small/windows.conf $c/
+moved() {
+    X=$(left)
+    Y=$(xwininfo -id "$w" | sed -n 's/.*Absolute upper-left Y: *//p')
+    xdotool mousemove $((X + 60)) $((Y - 12)) mousedown 1
+    for s in 20 40 60; do xdotool mousemove $((X + 60 + s)) $((Y - 12)); sleep 0.1; done
+    xdotool mouseup 1
+    sleep 1
+}
+thread() { grep -lx settings /proc/$wm/task/*/comm 2>/dev/null | head -1; }
+before=$(cksum <$c/windows.conf)
+mkfifo $c/.windows.conf.new
+t=$(thread)
+moved
+moved
+kill -USR1 $wm
+sleep 1.5
+waits=$([ -n "$t" ] && [ -e "$t" ] && [ "$(cksum <$c/windows.conf)" = "$before" ] && echo waits)
+timeout 3 cat $c/.windows.conf.new >/dev/null
+sleep 2
+say reload "$waits $([ "$(cksum <$c/windows.conf)" = "$before" ] || echo saved) $([ -e "$t" ] || echo again)"
+mkfifo $c/.windows.conf.new
+t=$(thread)
+X0=$(left)
+moved
+moved
+say reloaded "$(($(left) - X0))"
+kill -USR1 $wm
+sleep 1
+waits=$([ -n "$t" ] && [ -e "$t" ] && echo waits)
+kill -USR1 $wm
+sleep 1
+say twice "$waits $([ -e "$t" ] || echo again)"
+rm $c/.windows.conf.new
+sleep 2
 xdotool windowkill "$w"
 # A program asks for a folder to be shown.
 dbus-send --session --print-reply --reply-timeout=5000 --dest=org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowItems array:string:"file:///tmp/s8/a%20dir/f" string:x >/tmp/s8/fm.log 2>&1
@@ -1617,7 +1655,7 @@ mount -t tmpfs -o size=128k,mode=1777 tmpfs /tmp/s8/small || fail "a small disk"
 # The bus has the screen and the rest from the start, as at a logon: what it
 # starts itself (dunst, File Explorer) gets them from it.
 su gatetest -s /bin/sh -c 'export HOME=/tmp/s8/home XDG_RUNTIME_DIR=/tmp/s8/run DISPLAY=:8 FERRO_POWER_SUPPLY=/tmp/s8/power PATH=/usr/local/bin:/usr/bin:/bin XDG_DATA_DIRS=/usr/local/share:/usr/share
-timeout 220 dbus-run-session -- /tmp/s8/go.sh' >/out/session8.log 2>&1
+timeout 250 dbus-run-session -- /tmp/s8/go.sh' >/out/session8.log 2>&1
 kill $xvfb8 2>/dev/null
 cat /tmp/s8/wm.log >>/out/session8.log 2>/dev/null
 cp /tmp/s8/*.png /out/ 2>/dev/null
@@ -1631,6 +1669,9 @@ pcheck "windows move while the disk doesn't answer" "$(s8 stuck)" 120
 pcheck "their place is kept once it does" "$([ "$(s8 unstuck)" -ge 1 ] 2>/dev/null && echo kept)" kept
 pcheck "a full disk: windows move, and the saved places stay whole" "$(s8 full)" "-60 whole clean"
 pcheck "with room again the new place is saved" "$([ "$(s8 room)" -ge 1 ] 2>/dev/null && echo saved)" saved
+pcheck "told to start again, what waits for the disk is saved first" "$(s8 reload)" "waits saved again"
+pcheck "windows move after that" "$(s8 reloaded)" 120
+pcheck "told twice, it starts again at once" "$(s8 twice)" "waits again"
 pcheck "a program showing a file opens File Explorer" "$(s8 folder)" up
 umount /tmp/s8/small
 rm -rf /tmp/s8
