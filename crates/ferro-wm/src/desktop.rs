@@ -413,7 +413,7 @@ impl DesktopManager {
         let mut hidden = HashSet::new();
         let mut auto_arrange = false;
         let mut align_to_grid = true;
-        if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(content) = crate::later::read(&path) {
             for line in content.lines().map(str::trim) {
                 if line.is_empty() || line.starts_with('#') {
                     continue;
@@ -448,9 +448,6 @@ impl DesktopManager {
     /// Saves icon positions, hidden item list, and layout settings to `desktop.conf`.
     pub fn save_positions(&self) {
         let path = config_path();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let mut lines = vec!["# FerroOS Desktop Settings and Icon Positions".to_string()];
         lines.push(format!("auto_arrange = {}", self.auto_arrange));
         lines.push(format!("align_to_grid = {}", self.align_to_grid));
@@ -465,7 +462,7 @@ impl DesktopManager {
         for h in &self.hidden {
             lines.push(format!("{}.hidden = true", h.to_lowercase()));
         }
-        let _ = fs::write(&path, lines.join("\n") + "\n");
+        crate::later::write(&path, lines.join("\n") + "\n");
     }
 
     /// Scans the Desktop directory and rebuilds the items list.

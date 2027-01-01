@@ -4,7 +4,6 @@
 use crate::battery::Battery;
 use ferro_gfx::icons::{self, Icon};
 use ferro_gfx::{color, ellipsize, text_width, Bevel, Rect, Surface, GLYPH_H, GLYPH_W};
-use std::fs;
 use std::path::PathBuf;
 
 pub const HEIGHT: i32 = 40;
@@ -155,7 +154,7 @@ pub fn default_pinned() -> Vec<PinnedApp> {
 
 pub fn load_pinned() -> Vec<PinnedApp> {
     let path = pinned_config_path();
-    if let Ok(content) = fs::read_to_string(&path) {
+    if let Ok(content) = crate::later::read(&path) {
         let mut apps = Vec::new();
         for line in content.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
@@ -175,14 +174,11 @@ pub fn load_pinned() -> Vec<PinnedApp> {
 
 pub fn save_pinned(apps: &[PinnedApp]) {
     let path = pinned_config_path();
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let mut lines = vec!["# FerroOS Pinned Applications".to_string()];
     for app in apps {
         lines.push(format!("{} = {}", app.name, app.exec));
     }
-    let _ = fs::write(&path, lines.join("\n") + "\n");
+    crate::later::write(&path, lines.join("\n") + "\n");
 }
 
 pub const PINNED_W: i32 = 28;

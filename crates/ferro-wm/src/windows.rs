@@ -7,7 +7,6 @@
 //! would otherwise be a list of every program ever used.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::PathBuf;
 
 /// Programs not opened for this long are dropped from the file.
@@ -36,7 +35,7 @@ fn config_path() -> PathBuf {
 impl WindowStore {
     pub fn load() -> Self {
         let path = config_path();
-        if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(content) = crate::later::read(&path) {
             let mut store = Self::parse(&content);
             if store.forget_older(today(), FORGET_AFTER_DAYS) {
                 store.save();
@@ -143,9 +142,6 @@ impl WindowStore {
 
     pub fn save(&self) {
         let path = config_path();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
         let mut lines = Vec::new();
         lines.push("# FerroOS Window Placement Preferences".to_string());
         let mut keys: Vec<&String> = self.geometries.keys().collect();
@@ -161,7 +157,7 @@ impl WindowStore {
             }
         }
         let content = lines.join("\n") + "\n";
-        let _ = fs::write(&path, content);
+        crate::later::write(&path, content);
     }
 }
 

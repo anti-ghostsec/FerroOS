@@ -111,7 +111,7 @@ fn hidden_list() -> Option<std::path::PathBuf> {
 
 pub fn hidden() -> std::collections::HashSet<String> {
     hidden_list()
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| crate::later::read(&p).ok())
         .unwrap_or_default()
         .lines()
         .map(str::trim)
@@ -131,15 +131,12 @@ pub fn hide(file: &str) {
     list.insert(hide_key(file));
     let mut lines: Vec<String> = list.into_iter().collect();
     lines.sort();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(path, lines.join("\n") + "\n");
+    crate::later::write(&path, lines.join("\n") + "\n");
 }
 
 pub fn show_all_hidden() {
     if let Some(path) = hidden_list() {
-        let _ = std::fs::remove_file(path);
+        crate::later::remove(&path);
     }
 }
 

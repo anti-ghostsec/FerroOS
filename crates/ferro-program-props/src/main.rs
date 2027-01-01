@@ -10,6 +10,10 @@
 #[path = "../../ferro-wm/src/apps.rs"]
 #[allow(dead_code)]
 mod apps;
+// (What `apps` reads and writes the list of hidden programs with.)
+#[path = "../../ferro-wm/src/later.rs"]
+#[allow(dead_code)]
+mod later;
 
 use ferro_gfx::{color, ellipsize, icons, text_width, Bands, Bevel, Rect, Surface, Zones, GLYPH_H, GLYPH_W};
 use ferro_ui::{button, default_button, dialog_answer, FocusKey, Key, Keymap, Res};

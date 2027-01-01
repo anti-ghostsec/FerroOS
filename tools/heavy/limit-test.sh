@@ -48,6 +48,7 @@ s=$(systemctl show -p MainPID --value ferro-logon.service)
 check "the logon runs in the desktop's share" "$(sed 's/^0:://' /proc/$s/cgroup)" /ferrodesktop.slice/ferro-logon.service
 check "its memory is kept" "$(cat $G/ferrodesktop.slice/memory.min) $(cat $G/ferrodesktop.slice/ferro-logon.service/memory.min)" "402653184 402653184"
 check "it goes ahead" "$(cat $G/ferrodesktop.slice/cpu.weight)" 1000
+check "for the disk too" "$(systemctl show -p IOWeight --value ferrodesktop.slice)" 1000
 
 echo "== the reserve"
 /usr/local/lib/ferro-heavy/ferro-reserve || echo "FAIL ferro-reserve"

@@ -21,6 +21,7 @@ mod battery;
 mod desktop;
 mod frame;
 mod idle;
+mod later;
 mod popups;
 mod search;
 mod tray;
@@ -808,6 +809,7 @@ fn launch(command: &str) {
 }
 
 fn restart_wm() -> ! {
+    later::finish();
     let bin = std::ffi::CString::new("/usr/local/bin/ferro-wm").unwrap();
     let args = [bin.as_ptr(), std::ptr::null()];
     // Asks the gate from the person's share: that's where what the new one
@@ -1036,7 +1038,10 @@ fn main() {
     // Windows still move, close and open when memory is full.
     #[cfg(unix)]
     ferro_ui::steady::stay_in_memory();
-    if let Err(e) = run() {
+    let ended = run();
+    // (The screen is gone: what was still to be saved is, all the same.)
+    later::finish();
+    if let Err(e) = ended {
         eprintln!("ferro-wm: {e}");
         std::process::exit(1);
     }
@@ -2465,6 +2470,7 @@ impl Wm {
         if (menu.x..menu.x + menu.width).contains(&rx) && (menu.y..menu.y + menu_h).contains(&ry) {
             let chosen = bar::menu_hit_with_layout(&menu.items(), rx - menu.x, ry - menu.y, menu.with_band, &menu.layout);
             if chosen.is_some_and(|i| matches!(menu.choices[i], Choice::LogOff)) {
+                later::finish();
                 std::process::exit(0);
             }
             if let Some(i) = chosen {

@@ -1565,6 +1565,46 @@ for round in 1 2; do
     wait $!
     sleep 1
 done
+# The disk doesn't answer when a window's new place is written (both names
+# are pipes nobody reads): windows still move. Once it does, it's kept.
+c=$HOME/.config/ferro
+rm -f $c/windows.conf $c/.windows.conf.new
+mkfifo $c/windows.conf $c/.windows.conf.new
+ferro-notifications >&2 &
+w=$(win '^Notifications$')
+sleep 1
+left() { xwininfo -id "$w" | sed -n 's/.*Absolute upper-left X: *//p'; }
+X0=$(left)
+for d in 1 2; do
+    X=$(left)
+    Y=$(xwininfo -id "$w" | sed -n 's/.*Absolute upper-left Y: *//p')
+    xdotool mousemove $((X + 60)) $((Y - 12)) mousedown 1
+    for s in 20 40 60; do xdotool mousemove $((X + 60 + s)) $((Y - 12)); sleep 0.1; done
+    xdotool mouseup 1
+    sleep 1
+done
+say stuck "$(($(left) - X0))"
+timeout 5 cat $c/.windows.conf.new >/dev/null
+sleep 1
+say unstuck "$([ -f $c/windows.conf ] && grep -c '^x = ' $c/windows.conf)"
+# The disk is full: the old file stays whole, windows still move, and the new
+# place is saved by itself once there's room (tried every 30 seconds).
+cp $c/* /tmp/s8/small/
+rm -rf "${c:?}"
+ln -s /tmp/s8/small $c
+dd if=/dev/zero of=$c/fill bs=4k 2>/dev/null
+before=$(cksum <$c/windows.conf)
+X=$(left)
+Y=$(xwininfo -id "$w" | sed -n 's/.*Absolute upper-left Y: *//p')
+xdotool mousemove $((X + 60)) $((Y - 12)) mousedown 1
+for s in 20 40 60; do xdotool mousemove $((X + 60 - s)) $((Y - 12)); sleep 0.1; done
+xdotool mouseup 1
+sleep 2
+say full "$(($(left) - X)) $([ "$(cksum <$c/windows.conf)" = "$before" ] && echo whole) $([ -e $c/.windows.conf.new ] && echo leftover || echo clean)"
+rm $c/fill
+for s in $(seq 40); do [ "$(cksum <$c/windows.conf)" = "$before" ] || break; sleep 1; done
+say room "$([ "$(cksum <$c/windows.conf)" = "$before" ] || grep -c '^x = ' $c/windows.conf)"
+xdotool windowkill "$w"
 # A program asks for a folder to be shown.
 dbus-send --session --print-reply --reply-timeout=5000 --dest=org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1.ShowItems array:string:"file:///tmp/s8/a%20dir/f" string:x >/tmp/s8/fm.log 2>&1
 say folder "$([ -n "$(win 'a dir$')" ] && echo up)"
@@ -1572,10 +1612,12 @@ sleep 1
 shot8 44-show-items
 XEOF
 chmod 755 /tmp/s8/go.sh
+mkdir -p /tmp/s8/small
+mount -t tmpfs -o size=128k,mode=1777 tmpfs /tmp/s8/small || fail "a small disk"
 # The bus has the screen and the rest from the start, as at a logon: what it
 # starts itself (dunst, File Explorer) gets them from it.
 su gatetest -s /bin/sh -c 'export HOME=/tmp/s8/home XDG_RUNTIME_DIR=/tmp/s8/run DISPLAY=:8 FERRO_POWER_SUPPLY=/tmp/s8/power PATH=/usr/local/bin:/usr/bin:/bin XDG_DATA_DIRS=/usr/local/share:/usr/share
-timeout 150 dbus-run-session -- /tmp/s8/go.sh' >/out/session8.log 2>&1
+timeout 220 dbus-run-session -- /tmp/s8/go.sh' >/out/session8.log 2>&1
 kill $xvfb8 2>/dev/null
 cat /tmp/s8/wm.log >>/out/session8.log 2>/dev/null
 cp /tmp/s8/*.png /out/ 2>/dev/null
@@ -1585,7 +1627,12 @@ pcheck "its menu turns that program's pop-ups off, and takes them down" "$(s8 of
 pcheck "a new one from it doesn't pop up" "$(s8 after)" 1
 pcheck "turned on again it does, and nothing's left behind" "$(s8 on)" "2 gone"
 pcheck "a window given another size has it, and has it next time" "$(s8 size0) $(s8 size1) $(s8 size2)" "440x480 640x480 640x480"
+pcheck "windows move while the disk doesn't answer" "$(s8 stuck)" 120
+pcheck "their place is kept once it does" "$([ "$(s8 unstuck)" -ge 1 ] 2>/dev/null && echo kept)" kept
+pcheck "a full disk: windows move, and the saved places stay whole" "$(s8 full)" "-60 whole clean"
+pcheck "with room again the new place is saved" "$([ "$(s8 room)" -ge 1 ] 2>/dev/null && echo saved)" saved
 pcheck "a program showing a file opens File Explorer" "$(s8 folder)" up
+umount /tmp/s8/small
 rm -rf /tmp/s8
 
 tar -cf /dev/vda -C /out . || fail "write result"

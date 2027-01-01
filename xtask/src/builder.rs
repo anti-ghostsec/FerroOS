@@ -968,7 +968,8 @@ pub fn memory_test() {
     let f = fs::File::create(&slow_img).expect("create the encrypted disk");
     f.set_len(3 << 30).expect("size the encrypted disk"); // sparse
     drop(f);
-    let slow = format!("file={},format=raw,if=virtio,cache=none,discard=unmap,throttling.bps-total=80000000,throttling.iops-total=4000", slow_img.display());
+    let slow =
+        format!("file={},format=raw,if=virtio,cache=none,discard=unmap,throttling.bps-total=80000000,throttling.iops-total=4000", slow_img.display());
     // Less memory than the other tests: it's filled.
     run_builder_with(&inst, &initrd, &out_img, &[], &["-drive", &slow, "-m", "3072"]);
     let _ = fs::remove_file(&slow_img);
